@@ -9,9 +9,9 @@
 
 ## 2. 報告契約與 `contracts/`
 
-- [ ] 2.1 先寫失敗的測試：[REPORT-10] 未知版本、缺少版本的報告被 schema 拒絕，[REPORT-12] 帶結算序號欄位的報告被 schema 拒絕（strict），[REPORT-03] 結果與隊伍的組合（作廢報告全部無結果、正常報告沒有無結果）；再在 `@platform/protocol` 新增 `MatchReport` 的 zod schema 與 `MATCH_REPORT_FORMAT = 1`；用 `pnpm test` 確認通過
-- [ ] 2.2 先寫失敗的測試：[REPORT-10a] 重新產生的契約檔與已提交的相同、合法報告通過而缺座位清單的報告不通過；再建立 `scripts/contracts/generate.ts`、`contracts/match-report.schema.json`、`pnpm contracts` 與 `pnpm contracts:check`；用 `pnpm test` 確認通過
-- [ ] 2.3 在 `.github/workflows/ci.yml` 的 `check` job 加一步 `pnpm contracts:check`；用 `pnpm contracts:check` 在本機確認通過
+- [x] 2.1 先寫失敗的測試：[REPORT-10] 未知版本、缺少版本的報告被 schema 拒絕，[REPORT-12] 帶結算序號欄位的報告被 schema 拒絕（strict），[REPORT-03] 結果與隊伍的組合（作廢報告全部無結果、正常報告沒有無結果）；再在 `@platform/protocol` 新增 `MatchReport` 的 zod schema 與 `MATCH_REPORT_FORMAT = 1`；用 `pnpm test` 確認通過
+- [x] 2.2 先寫失敗的測試：[REPORT-10a] 重新產生的契約檔與已提交的相同、合法報告通過而缺座位清單的報告不通過；再建立 `scripts/contracts/generate.ts`、`contracts/match-report.schema.json`、`pnpm contracts` 與 `pnpm contracts:check`；用 `pnpm test` 確認通過
+- [x] 2.3 在 `.github/workflows/ci.yml` 的 `check` job 加一步 `pnpm contracts:check`；用 `pnpm contracts:check` 在本機確認通過
 
 ## 3. 資料庫與結算入口
 

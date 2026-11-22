@@ -15,7 +15,9 @@
     "build:games": "pnpm --filter \"./games/*/bundle\" build && node scripts/collect-games.mjs",
     "start": "node apps/server/dist/main.js",
     "e2e": "playwright test",
-    "trace": "tsx scripts/traceability/check.ts"
+    "trace": "tsx scripts/traceability/check.ts",
+    "contracts": "tsx scripts/contracts/generate.ts",
+    "contracts:check": "tsx scripts/contracts/generate.ts --check"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
@@ -25,6 +27,7 @@
     "fast-check": "^4.10.2",
     "tsx": "^4.23.15",
     "typescript": "5.9.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.0",
+    "zod": "^4.6.7"
   }
 }

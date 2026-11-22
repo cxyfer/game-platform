@@ -200,6 +200,7 @@ export type ServerMsg =
 /** 快捷短語（P-CHAT-02）；文字在前端 i18n */
 export { QUICK_PHRASES } from './phrases';
 export { PLATFORM_PATHS } from './routes';
+export * from './report';
 
 // ─── HTTP ───────────────────────────────────────────────
 

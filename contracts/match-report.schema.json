@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "format": {
+      "type": "number",
+      "const": 1
+    },
+    "matchId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "gameId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "rulesVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "rulesetId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "options": {},
+    "startedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "endedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "endReason": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "abandoned"
+      ]
+    },
+    "ranked": {
+      "type": "boolean"
+    },
+    "ladder": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "family": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "seasonId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "family",
+            "seasonId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "versus",
+        "other"
+      ]
+    },
+    "seats": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "seat": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "participant": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "user"
+                  },
+                  "userId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "kind",
+                  "userId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "bot"
+                  },
+                  "level": {
+                    "type": "string",
+                    "enum": [
+                      "easy",
+                      "normal",
+                      "hard"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "level"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "win",
+              "loss",
+              "draw",
+              "none"
+            ]
+          },
+          "team": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stats": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "seat",
+          "participant",
+          "result",
+          "team",
+          "stats"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "format",
+    "matchId",
+    "gameId",
+    "rulesVersion",
+    "rulesetId",
+    "options",
+    "startedAt",
+    "endedAt",
+    "endReason",
+    "ranked",
+    "ladder",
+    "category",
+    "seats"
+  ],
+  "additionalProperties": false,
+  "title": "MatchReport",
+  "description": "Match settlement report, format 1. Generated from packages/protocol/src/report.ts; do not edit by hand. Cross-field rules (seat numbering, void reports, ranked/ladder) are documented in the source and enforced by the platform."
+}
