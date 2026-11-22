@@ -1,9 +1,20 @@
 import type { StatKeyDef, StatValue } from './types';
 
+/**
+ * 報告裡文字欄位（識別字、隊伍代號、類別統計值）的長度上限。
+ * 與報告契約（`@platform/protocol` 的 `matchReport`）一致，兩邊以測試對照（SDK-07c、SDK-07d）。
+ */
+export const REPORT_TEXT_MAX = 64;
+
+/** 是不是合法的報告文字（隊伍代號、識別字）：字串，1 到 `REPORT_TEXT_MAX` 個字元 */
+export function isReportText(v: unknown): v is string {
+  return typeof v === 'string' && v.length >= 1 && v.length <= REPORT_TEXT_MAX;
+}
+
 export interface StatProblem {
   key: string;
-  /** `undeclared`＝沒有宣告；`kind`＝值的種類與宣告不符 */
-  reason: 'undeclared' | 'kind';
+  /** `undeclared`＝沒有宣告；`kind`＝值的種類與宣告不符；`length`＝類別值超過長度上限 */
+  reason: 'undeclared' | 'kind' | 'length';
   /** 宣告的種類（`undeclared` 時沒有） */
   expected?: StatKeyDef['kind'];
 }
@@ -15,7 +26,7 @@ export function statValueMatches(kind: StatKeyDef['kind'], value: unknown): bool
 
 /**
  * 檢查一個座位的統計：回傳所有違規（空陣列＝合格）。
- * 平台（結算入口、託管模組組報告）與測試工具共用這一個判斷（SDK-07a、REPORT-04）。
+ * 平台（結算入口、託管模組組報告）與測試工具共用這一個判斷（SDK-07a、SDK-07d、REPORT-04）。
  */
 export function statProblems(defs: readonly StatKeyDef[] | undefined, stats: Record<string, unknown> | undefined): StatProblem[] {
   const out: StatProblem[] = [];
@@ -23,6 +34,7 @@ export function statProblems(defs: readonly StatKeyDef[] | undefined, stats: Rec
     const def = defs?.find((d) => d.key === key);
     if (!def) out.push({ key, reason: 'undeclared' });
     else if (!statValueMatches(def.kind, value)) out.push({ key, reason: 'kind', expected: def.kind });
+    else if (typeof value === 'string' && value.length > REPORT_TEXT_MAX) out.push({ key, reason: 'length', expected: def.kind });
   }
   return out;
 }
@@ -38,5 +50,7 @@ export function keepDeclaredStats(defs: readonly StatKeyDef[] | undefined, stats
 
 /** 違規的文字描述，給測試工具與 log 用 */
 export function describeStatProblem(p: StatProblem): string {
-  return p.reason === 'undeclared' ? `${p.key} is not declared` : `${p.key} must be ${p.expected}`;
+  if (p.reason === 'undeclared') return `${p.key} is not declared`;
+  if (p.reason === 'length') return `${p.key} is too long (max ${REPORT_TEXT_MAX} characters)`;
+  return `${p.key} must be ${p.expected}`;
 }

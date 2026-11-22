@@ -132,7 +132,7 @@ describe('遊戲套件載入（ADR-0005）', () => {
   });
 
   it('入口形狀檢查：bots 與模組的 id 必須一致', () => {
-    const ok = { modules: [{ module: { id: 'toy', rulesVersion: '1', rulesets: [{}], commandSchema: { safeParse() {} }, ...fns() }, bots: { gameId: 'toy', policies: {} } }] };
+    const ok = { modules: [{ module: { id: 'toy', rulesVersion: '1', rulesets: [{ id: 'toy/basic@1', family: 'toy/basic' }], commandSchema: { safeParse() {} }, ...fns() }, bots: { gameId: 'toy', policies: {} } }] };
     expect(() => checkServerEntry(ok, 'toy')).not.toThrow();
     expect(() => checkServerEntry({ modules: [{ ...ok.modules[0], bots: { gameId: 'other', policies: {} } }] }, 'toy')).toThrow(/bots.gameId/);
     expect(() => checkServerEntry({ modules: [{ ...ok.modules[0], module: { ...ok.modules[0]!.module, apply: 1 } }] }, 'toy')).toThrow(/apply/);
@@ -246,3 +246,66 @@ describe('平台名稱與網址（D-PLAT-36、D-PLAT-37、D-OPS-03）', () => {
     expect((await rawGet(port, '/api/session', 'toy.localhost', 'POST')).status).toBe(403);
   });
 });
+
+describe('載入時拒絕識別字不合法的遊戲（SDK-07c）', () => {
+  const LONG = 'x'.repeat(65);
+  // 在玩具遊戲的模組上疊加欄位，產生各種不合法的宣告
+  const serverWith = (patch: string) => TOY_SERVER.replace("export default", `Object.assign(module, ${patch});\nexport default`);
+
+  it('[SDK-07c] 過長或為空的規則版本、規則組 id、規則組家族、統計鍵名稱與重複的統計鍵：套件被跳過並記錄錯誤，合格的照常上架', async () => {
+    const dir = tmp();
+    writePackage({ dir, name: 'toy' });
+    const cases: Record<string, string> = {
+      longkey: serverWith(`{ statKeys: [{ key: '${LONG}', kind: 'number', labelKey: 'k' }] }`),
+      emptykey: serverWith(`{ statKeys: [{ key: '', kind: 'number', labelKey: 'k' }] }`),
+      dupkey: serverWith(`{ statKeys: [{ key: 'a', kind: 'number', labelKey: 'k' }, { key: 'a', kind: 'category', labelKey: 'k' }] }`),
+      longversion: serverWith(`{ rulesVersion: '${LONG}' }`),
+      emptyrsid: serverWith(`{ rulesets: [{ ...module.rulesets[0], id: '' }] }`),
+      longfamily: serverWith(`{ rulesets: [{ ...module.rulesets[0], family: '${LONG}' }] }`),
+    };
+    for (const [name, server] of Object.entries(cases)) {
+      // 套件 id 要等於目錄名稱，模組的 id 也要跟著換
+      writePackage({ dir, name, manifest: { id: name }, server: server.replace("id: 'toy', rulesVersion", `id: '${name}', rulesVersion`).replace("gameId: 'toy'", `gameId: '${name}'`) });
+    }
+
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id)).toEqual(['toy']);
+    const skipped = Object.fromEntries(
+      lines.filter((l) => l.msg === 'game package skipped').map((l) => [String(l.data?.dir).split(/[\\/]/).pop(), String(l.data?.error)]),
+    );
+    expect(Object.keys(skipped).sort()).toEqual(Object.keys(cases).sort());
+    expect(skipped.longkey).toMatch(/statKeys/);
+    expect(skipped.dupkey).toMatch(/duplicate/);
+    expect(skipped.longversion).toMatch(/rulesVersion/);
+    expect(skipped.emptyrsid).toMatch(/ruleset/);
+    expect(skipped.longfamily).toMatch(/family/);
+  });
+
+  it('[SDK-07c] 剛好 64 個字元的識別字通過', () => {
+    const edge = 'x'.repeat(64);
+    const e = checkServerEntry(
+      {
+        modules: [
+          {
+            module: {
+              ...TOY_MODULE_SHAPE,
+              rulesVersion: edge,
+              statKeys: [{ key: edge, kind: 'category', labelKey: 'k' }],
+              rulesets: [{ id: edge, family: edge }],
+            },
+            bots: { gameId: 'toy', policies: {} },
+          },
+        ],
+      },
+      'toy',
+    );
+    expect(e.modules).toHaveLength(1);
+  });
+});
+
+const TOY_MODULE_SHAPE = Object.fromEntries([
+  ['id', 'toy'],
+  ['commandSchema', { safeParse: () => ({ success: true }) }],
+  ...['setup', 'pending', 'apply', 'view', 'redact', 'legal', 'onTimeout', 'outcome'].map((fn) => [fn, () => null]),
+]);

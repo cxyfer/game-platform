@@ -159,6 +159,39 @@ describe('對局結束產生報告', () => {
     for (const s of report.seats) expect(s.stats).toEqual({});
     expect(lines.some((l) => l.level === 'error' && /stat/.test(l.msg))).toBe(true);
   });
+
+  it('[REPORT-04b] 結果的隊伍代號是空字串、類別統計值超過 64 字元：正規化後對局照常結算', async () => {
+    const w = await world(FAST);
+    const { log, lines } = recordingLog();
+    w.deps.log = log;
+    const sloppy = {
+      ...sample,
+      id: 'sample-y',
+      statKeys: [...(sample.statKeys ?? []), { key: 'style', kind: 'category' as const, labelKey: 'sample.stat.style' }],
+      outcome: (s: Parameters<typeof sample.outcome>[0]) => {
+        const o = sample.outcome(s);
+        return (
+          o && {
+            ...o,
+            seats: o.seats.map((x) => ({ ...x, team: '' })),
+            stats: Object.fromEntries(Object.entries(o.stats ?? {}).map(([seat, st]) => [seat, { ...st, style: 'x'.repeat(65) }])),
+          }
+        );
+      },
+    };
+    w.registry.register(sloppy, { ...sampleBots, gameId: 'sample-y' });
+    const m = await start(w, [bot(0), bot(1), bot(2)], CASUAL, 'sample/solo@1', 'sample-y');
+    for (let i = 0; i < 3000 && m.status === 'playing'; i++) await w.clock.advance(1_000);
+    expect(m.status).toBe('finished');
+    const report = await reportOf(w, m.id);
+    expect(report.endReason).toBe('completed');
+    for (const s of report.seats) {
+      expect(s.team).toBe(`seat:${s.seat}`);
+      expect(s.stats).not.toHaveProperty('style');
+      expect(s.stats).toHaveProperty('score'); // 合法的統計保留
+    }
+    expect(lines.some((l) => l.level === 'error')).toBe(true);
+  });
 });
 
 describe('對局作廢', () => {

@@ -2,7 +2,7 @@ import { canonical, deepFreeze, stateHash } from '../canonical';
 import { makeRng, rngFromInt, type Rng } from '../rng';
 import type { GameModule, Pending, SeatId, SeatInit } from '../types';
 import { seatViewer } from '../types';
-import { describeStatProblem, statProblems } from '../stats';
+import { describeStatProblem, isReportText, REPORT_TEXT_MAX, statProblems } from '../stats';
 import { checkRedaction } from './redaction';
 import { replay, type LoggedCommand, type MatchSpec } from './replay';
 
@@ -169,7 +169,10 @@ export function fuzz<S, C, V, E>(m: GameModule<S, C, V, E>, opts: FuzzOptions<S,
       if (outcome) {
         if (pending.length) fail('SDK-INV-08', step, `outcome set but ${pending.length} pending`);
         report.summaries[outcome.summaryKey] = (report.summaries[outcome.summaryKey] ?? 0) + 1;
-        // 統計鍵檢查（SDK-07a）：獨立的名稱，不併入 SDK-INV 表
+        // 統計鍵與報告欄位長度檢查（SDK-07a、SDK-07d）：獨立的名稱，不併入 SDK-INV 表
+        for (const o of outcome.seats) {
+          if (!isReportText(o.team)) fail('SDK-STAT', step, `seat ${o.seat} team must be 1 to ${REPORT_TEXT_MAX} characters (seed ${opts.seed ?? 1}, game ${g})`);
+        }
         for (const [seat, stats] of Object.entries(outcome.stats ?? {})) {
           const problems = statProblems(m.statKeys, stats);
           if (problems.length) fail('SDK-STAT', step, `seat ${seat} stats: ${problems.map(describeStatProblem).join(', ')} (seed ${opts.seed ?? 1}, game ${g})`);

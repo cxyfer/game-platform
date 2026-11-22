@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GameRegistry, type Logger } from '@platform/core';
-import { SDK_VERSION, gameManifest, type GameServerEntry } from '@platform/game-sdk';
+import { REPORT_TEXT_MAX, SDK_VERSION, gameManifest, isReportText, type GameServerEntry } from '@platform/game-sdk';
 import { PLATFORM_PATHS } from '@platform/protocol/routes';
 import { DEV_GAMES } from './dev-games';
 
@@ -101,6 +101,26 @@ async function loadPackage(dir: string, name: string): Promise<LoadedGame> {
 
 const MODULE_FNS = ['setup', 'pending', 'apply', 'view', 'redact', 'legal', 'onTimeout', 'outcome'] as const;
 
+/**
+ * 規則版本、規則組與統計鍵的識別字會進入結算報告，必須符合報告契約的長度限制（SDK-07c）：
+ * 載入時擋下，避免對局終局時才發現報告不合法。統計鍵不能重複，否則統計的種類不明確。
+ */
+function checkIdentifiers(module: GameServerEntry['modules'][number]['module']): void {
+  if (!isReportText(module.rulesVersion)) throw new Error(`module.rulesVersion must be 1 to ${REPORT_TEXT_MAX} characters`);
+  for (const r of module.rulesets) {
+    if (!isReportText(r?.id)) throw new Error(`ruleset id must be 1 to ${REPORT_TEXT_MAX} characters`);
+    if (!isReportText(r?.family)) throw new Error(`ruleset family of "${r.id}" must be 1 to ${REPORT_TEXT_MAX} characters`);
+  }
+  if (module.statKeys === undefined) return;
+  if (!Array.isArray(module.statKeys)) throw new Error('module.statKeys must be an array');
+  const seen = new Set<string>();
+  for (const k of module.statKeys) {
+    if (!isReportText(k?.key)) throw new Error(`statKeys key must be 1 to ${REPORT_TEXT_MAX} characters`);
+    if (seen.has(k.key)) throw new Error(`statKeys has duplicate key "${k.key}"`);
+    seen.add(k.key);
+  }
+}
+
 /** 入口的形狀檢查：型別在執行期不存在，載入陌生套件時至少確認合約的骨架 */
 export function checkServerEntry(x: unknown, id: string): GameServerEntry {
   const e = x as Partial<GameServerEntry> | undefined;
@@ -113,6 +133,7 @@ export function checkServerEntry(x: unknown, id: string): GameServerEntry {
     for (const fn of MODULE_FNS) if (typeof module[fn] !== 'function') throw new Error(`module.${fn} is not a function`);
     if (typeof module.commandSchema?.safeParse !== 'function') throw new Error('module.commandSchema must be a zod schema');
     if (!bots || bots.gameId !== id || typeof bots.policies !== 'object') throw new Error(`bots.gameId must be "${id}"`);
+    checkIdentifiers(module);
   }
   return e as GameServerEntry;
 }

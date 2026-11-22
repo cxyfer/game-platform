@@ -7,7 +7,11 @@ import { fuzz } from './fuzz';
 type State = { n: number; turn: number };
 type View = { n: number; turn: number; done: boolean };
 
-function makeToy(statKeys: readonly StatKeyDef[] | undefined, stats: (seat: number) => Record<string, string | number>): GameModule<State, { t: 'pass' }, View, never> {
+function makeToy(
+  statKeys: readonly StatKeyDef[] | undefined,
+  stats: (seat: number) => Record<string, string | number>,
+  team: (seat: number) => string = (seat) => `p${seat}`,
+): GameModule<State, { t: 'pass' }, View, never> {
   return {
     id: 'toy-stats',
     rulesVersion: '1',
@@ -27,7 +31,7 @@ function makeToy(statKeys: readonly StatKeyDef[] | undefined, stats: (seat: numb
     outcome(s): Outcome | null {
       if (s.turn < s.n) return null;
       return {
-        seats: Array.from({ length: s.n }, (_, seat) => ({ seat, result: 'draw' as const, team: `p${seat}` })),
+        seats: Array.from({ length: s.n }, (_, seat) => ({ seat, result: 'draw' as const, team: team(seat) })),
         stats: Object.fromEntries(Array.from({ length: s.n }, (_, seat) => [seat, stats(seat)])),
         summaryKey: 'toy.done',
       };
@@ -71,5 +75,34 @@ describe('統計鍵檢查（SDK-07a）', () => {
     expect(asNumber.failures.find((x) => x.invariant === 'SDK-STAT')!.detail).toMatch(/style.*category/);
     const infinite = run(makeToy(DECLARED, () => ({ score: Number.POSITIVE_INFINITY })));
     expect(infinite.failures.some((x) => x.invariant === 'SDK-STAT')).toBe(true);
+  });
+});
+
+describe('結果符合報告契約的限制（SDK-07d）', () => {
+  const LONG = 'x'.repeat(65);
+
+  it('[SDK-07d] 隊伍代號與類別統計值剛好 64 個字元：通過檢查', () => {
+    const edge = 'x'.repeat(64);
+    expect(run(makeToy(DECLARED, () => ({ style: edge }), () => edge)).failures).toEqual([]);
+  });
+
+  it('[SDK-07d] 隊伍代號是空字串：檢查失敗，指出座位的隊伍代號不合法並回報重現用的 seed', () => {
+    const f = run(makeToy(DECLARED, () => ({}), () => '')).failures.find((x) => x.invariant === 'SDK-STAT');
+    expect(f).toBeDefined();
+    expect(f!.detail).toMatch(/team/);
+    expect(f!.detail).toMatch(/seed/);
+  });
+
+  it('[SDK-07d] 隊伍代號超過 64 個字元：檢查失敗', () => {
+    const f = run(makeToy(DECLARED, () => ({}), () => LONG)).failures.find((x) => x.invariant === 'SDK-STAT');
+    expect(f).toBeDefined();
+    expect(f!.detail).toMatch(/team/);
+  });
+
+  it('[SDK-07d] 類別統計值超過 64 個字元：檢查失敗，指出該鍵的值過長；數值鍵不受影響', () => {
+    const f = run(makeToy(DECLARED, () => ({ style: LONG }))).failures.find((x) => x.invariant === 'SDK-STAT');
+    expect(f).toBeDefined();
+    expect(f!.detail).toMatch(/style.*too long/);
+    expect(run(makeToy(DECLARED, () => ({ score: 1e12 }))).failures).toEqual([]);
   });
 });
