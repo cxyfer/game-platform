@@ -31,8 +31,8 @@
 
 - [x] 5.1 先寫失敗的測試：[RATE-08] 類別統計分項、沒有宣告類別統計鍵的遊戲沒有分項、作廢局不計入；[RATE-04] 第 9 局與第 10 局的上榜與「定級中」；[RATE-03] 不同家族分開；再把 `profileOf` 改成讀 `report_seats`，`ProfileResponse` 改成 `byStat`、`recent[]` 加 `gameId` 並移除 `faction`；用 `pnpm test` 確認通過
 - [x] 5.2 先寫失敗的測試：[REC-05] 91 天前的休閒局被清除、積分局保留；[REC-05a] 清除後報告與個人頁的總局數、勝場不變；再改 `purgeOldMatches` 不碰報告與投影表；用 `pnpm test` 確認通過
-- [ ] 5.3 先寫失敗的測試：[REPORT-13] 換季紀錄的序號順序、[RATE-05a] 換季前後各一場榜單分開、[RATE-05] 換季後的積分；再讓 `nextSeason` 的交易以取得序號開頭並寫入 `season_changes`；用 `pnpm test` 確認通過
-- [ ] 5.4 先寫失敗的測試：[REPORT-09] 重算與當初一致（含新賽季沒有對局的玩家，見 [REPORT-13]）、不一致時先比對再套用、非管理員 403；[REPORT-09a] 有結算序號為 0 的積分紀錄時拒絕套用；再寫 `recomputeRatings` 與 `POST /api/admin/ratings/recompute`；另用 `fast-check` 寫 property test：隨機的報告與換季序列（含全和局、單一隊伍、同名次），重算與即時結算相同、同一位玩家的紀錄首尾相接（不斷言和局該不該動積分，見 design 第 5 點）；用 `pnpm test` 確認通過
+- [x] 5.3 先寫失敗的測試：[REPORT-13] 換季紀錄的序號順序、[RATE-05a] 換季前後各一場榜單分開、[RATE-05] 換季後的積分；再讓 `nextSeason` 的交易以取得序號開頭並寫入 `season_changes`；用 `pnpm test` 確認通過
+- [x] 5.4 先寫失敗的測試：[REPORT-09] 重算與當初一致（含新賽季沒有對局的玩家，見 [REPORT-13]）、不一致時先比對再套用、非管理員 403；[REPORT-09a] 有結算序號為 0 的積分紀錄時拒絕套用；再寫 `recomputeRatings` 與 `POST /api/admin/ratings/recompute`；另用 `fast-check` 寫 property test：隨機的報告與換季序列（含全和局、單一隊伍、同名次），重算與即時結算相同、同一位玩家的紀錄首尾相接（不斷言和局該不該動積分，見 design 第 5 點）；用 `pnpm test` 確認通過
 
 ## 6. 前端
 

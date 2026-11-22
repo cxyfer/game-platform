@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { seatViewer } from '@platform/game-sdk';
-import { silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
+import { ladderFor, settle, silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
 import type { ServerMsg } from '@platform/protocol';
 import { sample } from '@sample/rules';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -401,6 +401,87 @@ describe('玩家資料（ID-11 系列、REC-06、SDK-06）', () => {
     expect(replay.json.seatInit).toEqual([{ attributes: { gender: 'female' } }, { attributes: {} }, { attributes: {} }]);
     expect(JSON.stringify(replay.json.seats)).not.toMatch(/gender|attributes|female/);
     s.close();
+  });
+});
+
+describe('積分重算與個人戰績（REPORT-09、REPORT-09a、RATE-08）', () => {
+  /** 兩位訪客與一場已結算的積分局（直接走結算入口） */
+  async function playedRanked(server: PlatformServer) {
+    const { db, identity } = server.ctx;
+    const a = await identity.createGuest();
+    const b = await identity.createGuest();
+    await ladderFor(db, 'sample', 'sample/solo', 'sample:s1');
+    const seat = (seat: number, userId: string, result: 'win' | 'loss') => ({ seat, participant: { kind: 'user' as const, userId }, result, team: `p${seat}`, stats: { score: 3 - seat } });
+    const report = {
+      format: 1,
+      matchId: 'm1',
+      gameId: 'sample',
+      rulesVersion: '1',
+      rulesetId: 'sample/solo@1',
+      options: {},
+      startedAt: 1000,
+      endedAt: 2000,
+      endReason: 'completed',
+      ranked: true,
+      ladder: { family: 'sample/solo', seasonId: 'sample:s1' },
+      category: 'versus',
+      seats: [seat(0, a.id, 'win'), seat(1, b.id, 'loss')],
+    };
+    await settle(db, report, { now: 3000, statKeys: () => sample.statKeys });
+    return { a, b };
+  }
+
+  async function adminClient(server: PlatformServer, base: string) {
+    const c = new Client(base);
+    const guest = (await c.req('POST', '/api/session', {})).json.user;
+    await c.req('POST', '/api/auth/register', { email: 'root@example.com', password: 'correct horse' });
+    await server.ctx.db.updateTable('users').set({ role: 'admin' }).where('id', '=', guest.id).execute();
+    return c;
+  }
+
+  it('[REPORT-09] 非管理員被拒絕；管理員預設只比對，不一致時回報、套用後修正', async () => {
+    const { server, base } = await boot();
+    const { a } = await playedRanked(server);
+    const guest = new Client(base);
+    await guest.req('POST', '/api/session', {});
+    expect((await guest.req('POST', '/api/admin/ratings/recompute', {})).status).toBe(403);
+
+    const admin = await adminClient(server, base);
+    expect((await admin.req('POST', '/api/admin/ratings/recompute', {})).json).toEqual({ ok: true, applied: false, legacy: false, count: 0, mismatches: [] });
+
+    await server.ctx.db.updateTable('ratings').set({ mu: 99 }).where('user_id', '=', a.id).execute();
+    const dry = (await admin.req('POST', '/api/admin/ratings/recompute', { apply: false })).json;
+    expect(dry).toMatchObject({ applied: false, count: 1 });
+    expect((await server.ctx.db.selectFrom('ratings').select('mu').where('user_id', '=', a.id).executeTakeFirstOrThrow()).mu).toBe(99);
+
+    const applied = (await admin.req('POST', '/api/admin/ratings/recompute', { apply: true })).json;
+    expect(applied).toMatchObject({ applied: true, count: 1 });
+    expect((await server.ctx.db.selectFrom('ratings').select('mu').where('user_id', '=', a.id).executeTakeFirstOrThrow()).mu).toBeLessThan(99);
+    expect((await admin.req('POST', '/api/admin/ratings/recompute', {})).json).toMatchObject({ count: 0 });
+  });
+
+  it('[REPORT-09a] 有沒有對應報告的積分紀錄時，套用回 409 legacy-history 且積分不變；只比對仍可執行', async () => {
+    const { server, base } = await boot();
+    const { a } = await playedRanked(server);
+    await server.ctx.db
+      .insertInto('rating_events')
+      .values({ seq: 0, games_after: 1, match_id: 'legacy', user_id: a.id, ladder_id: 'sample/solo:s1', mu_before: 25, sigma_before: 8, mu_after: 26, sigma_after: 7, created_at: 1 })
+      .execute();
+    const admin = await adminClient(server, base);
+    const res = await admin.req('POST', '/api/admin/ratings/recompute', { apply: true });
+    expect(res.status).toBe(409);
+    expect(res.json).toMatchObject({ error: 'legacy-history' });
+    expect((await admin.req('POST', '/api/admin/ratings/recompute', {})).json).toMatchObject({ applied: false, legacy: true });
+  });
+
+  it('[RATE-08] 公開個人頁的戰績從報告算出：總局數、勝場、積分與最近對局', async () => {
+    const { server, base } = await boot();
+    const { a } = await playedRanked(server);
+    const p = (await new Client(base).req('GET', `/api/users/${a.id}`)).json;
+    expect(p.totals).toEqual({ games: 1, wins: 1 });
+    expect(p.byStat).toEqual([]);
+    expect(p.ratings).toMatchObject([{ ladderId: 'sample/solo:s1', games: 1, provisional: true }]);
+    expect(p.recent).toMatchObject([{ matchId: 'm1', gameId: 'sample', rulesetId: 'sample/solo@1', result: 'win', ranked: true, status: 'finished' }]);
   });
 });
 

@@ -2,6 +2,7 @@ import type { RulesetDef } from '@platform/game-sdk';
 import type { MatchReport, RatingChange, ReportSeat } from '@platform/protocol';
 import { ordinal, rate, rating } from 'openskill';
 import type { Db, DbOrTx, Tx } from './db/schema';
+import { nextSettlementSeq } from './sequence';
 import { uuid } from './util';
 
 /** OpenSkill 預設值：μ = 25、σ = 25/3 */
@@ -178,11 +179,14 @@ export async function applyRatings(tx: Tx, report: MatchReport, seq: number, now
   if (report.endReason !== 'completed' || !report.ranked || !report.ladder) return [];
   const ladderId = await ladderFor(tx, report.gameId, report.ladder.family, report.ladder.seasonId);
   const prev = new Map<string, RatingState>();
+  // 已有積分列的玩家：換季軟重置會替每位玩家建一列（局數為 0），所以「第一局」不等於「沒有列」
+  const hasRow = new Set<string>();
   for (const s of report.seats) {
     if (s.participant.kind !== 'user') continue;
     const userId = s.participant.userId;
     const r = await tx.selectFrom('ratings').selectAll().where('user_id', '=', userId).where('ladder_id', '=', ladderId).executeTakeFirst();
     prev.set(userId, r ? { mu: r.mu, sigma: r.sigma, games: r.games, wins: r.wins } : DEFAULT_RATING_STATE);
+    if (r) hasRow.add(userId);
   }
   const events = rateSeats(report.seats, (id) => prev.get(id) ?? DEFAULT_RATING_STATE);
   const changes: RatingChange[] = [];
@@ -202,7 +206,7 @@ export async function applyRatings(tx: Tx, report: MatchReport, seq: number, now
         created_at: now,
       })
       .execute();
-    if (e.gamesAfter === 1) {
+    if (!hasRow.has(e.userId)) {
       await tx.insertInto('ratings').values({ user_id: e.userId, ladder_id: ladderId, mu: e.muAfter, sigma: e.sigmaAfter, games: e.gamesAfter, wins: e.winsAfter, updated_at: now }).execute();
     } else {
       await tx
@@ -217,9 +221,14 @@ export async function applyRatings(tx: Tx, report: MatchReport, seq: number, now
   return changes;
 }
 
-/** 管理員切換賽季：舊賽季唯讀保留，新賽季的積分由舊值軟重置（P-RATE-05） */
+/**
+ * 管理員切換賽季：舊賽季停用但榜單保留，新賽季的積分由舊值軟重置（RATE-05）。
+ * 換季記錄成換季紀錄，與報告共用結算序號（REPORT-13）；序號必須在讀 `ratings` 之前取得，與結算交易一樣先拿全域鎖。
+ * 軟重置的邏輯必須與 `recompute.ts` 的重播一致（同一個 `seasonReset`，每位在舊天梯有積分的玩家都得到新天梯的一列）。
+ */
 export async function nextSeason(db: Db, gameId: string, now: number, actorId: string | null): Promise<string> {
   return db.transaction().execute(async (tx) => {
+    const seq = await nextSettlementSeq(tx);
     const cur = await activeSeason(tx, gameId);
     const n = cur ? Number(cur.id.split(':s').pop()) + 1 : 1;
     const id = `${gameId}:s${n}`;
@@ -237,6 +246,7 @@ export async function nextSeason(db: Db, gameId: string, now: number, actorId: s
         }
       }
     }
+    await tx.insertInto('season_changes').values({ seq, game_id: gameId, from_season_id: cur?.id ?? null, to_season_id: id, at: now }).execute();
     await tx.insertInto('audit_log').values({ id: uuid(), actor_id: actorId, action: 'season.next', detail: JSON.stringify({ gameId, from: cur?.id ?? null, to: id }), created_at: now }).execute();
     return id;
   });

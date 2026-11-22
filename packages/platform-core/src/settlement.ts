@@ -2,6 +2,7 @@ import { canonical, statProblems, describeStatProblem, type StatKeyDef } from '@
 import { MATCH_REPORT_FORMAT, matchReport, type MatchReport, type RatingChange } from '@platform/protocol';
 import type { Db, Tx } from './db/schema';
 import { applyRatings, ladderIdOf, ratingChangeOf } from './rating';
+import { nextSettlementSeq } from './sequence';
 
 export type SettleErrorCode = 'unsupported-format' | 'bad-report' | 'undeclared-stat' | 'report-conflict';
 
@@ -29,23 +30,6 @@ export interface SettleResult {
   ratings: RatingChange[];
   /** 這份報告之前已經結算過（REPORT-05）：回傳的是原本的結果 */
   duplicate: boolean;
-}
-
-/**
- * 取得下一個結算序號。**必須在結算（與換季）交易讀任何 `ratings` 之前取得，寫報告與積分之前也一樣。**
- *
- * 這個 UPDATE 同時是全平台的鎖：交易提交前，其他想結算的交易會卡在這一步。Postgres 預設的 READ COMMITTED 下，
- * 同一位玩家同時有兩場對局結算時，只有先拿鎖、後讀積分，後者讀到的才是前者提交後的值，積分紀錄才會首尾相接（REPORT-12a）。
- * SQLite 只有單一寫入者，測試抓不到順序錯誤，所以這件事只能靠這裡的順序保證。序號在交易內取得，交易回滾時序號一起回滾，所以沒有缺號。
- */
-export async function nextSettlementSeq(tx: Tx): Promise<number> {
-  const row = await tx
-    .updateTable('platform_counters')
-    .set((eb) => ({ value: eb('value', '+', 1) }))
-    .where('name', '=', 'settlement')
-    .returning('value')
-    .executeTakeFirstOrThrow();
-  return Number(row.value);
 }
 
 /**

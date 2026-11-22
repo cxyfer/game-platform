@@ -24,6 +24,8 @@ import {
   MatchManager,
   migrate,
   nextSeason,
+  recomputeRatings,
+  RecomputeError,
   profileOf,
   publicUser,
   purgeOldMatches,
@@ -586,6 +588,18 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     const { gameId } = await body(c, z.strictObject({ gameId: z.string().min(1).max(32) }));
     if (!registry.current(gameId)) throw new HttpError(404, 'not-found');
     return c.json({ ok: true, season: await nextSeason(db, gameId, clock.now(), admin.id) });
+  });
+
+  /** 從歷史報告與換季紀錄重算積分（REPORT-09）：預設只比對，`apply: true` 才寫入；歷史不完整時拒絕套用（REPORT-09a） */
+  app.post('/api/admin/ratings/recompute', async (c) => {
+    needAdmin(c);
+    const { apply } = await body(c, z.strictObject({ apply: z.boolean().optional() }));
+    try {
+      return c.json({ ok: true, ...(await recomputeRatings(db, { apply })) });
+    } catch (e) {
+      if (e instanceof RecomputeError) throw new HttpError(409, e.code);
+      throw e;
+    }
   });
 
   app.get('/api/admin/stats', (c) => {
