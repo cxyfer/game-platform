@@ -33,7 +33,7 @@
 ### 追溯
 
 - 測試標題帶需求編號：`[ROOM-04] 房主離開時移交給最早入座的真人`。
-- CI 檢查（待建立）：spec 裡每個編號至少有一個測試引用；測試引用的編號必須存在於 spec。
+- CI 檢查（`pnpm trace`，見 `scripts/traceability/`）：spec 裡每個編號至少有一個測試引用；測試引用的編號必須存在於 spec。
 - 規則與計算類（積分、成就）用 vitest 加 `fast-check`；跨頁面流程用 Playwright。
 
 ### 契約

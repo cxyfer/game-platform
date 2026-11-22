@@ -1,0 +1,83 @@
+# CI（變更 extract-platform-from-fogport 任務 4）：型別檢查、測試、建置、OpenSpec 驗證、需求追溯；
+# e2e 與 Docker 各自是獨立的 job，可以單獨重跑。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # OpenSpec 固定版本並關閉 telemetry
+  OPENSPEC_VERSION: 2.1.1
+  OPENSPEC_TELEMETRY: '0'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 追溯檢查要和 base 比較，需要完整歷史
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - name: OpenSpec 驗證
+        run: |
+          npm install -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
+          openspec validate --all --strict
+      - name: 需求追溯檢查
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="origin/${{ github.base_ref }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          pnpm trace --base "$base"
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+
+  docker:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [platform, bundled]
+    steps:
+      - uses: actions/checkout@v4
+      - name: 建置並冒煙測試（/healthz、遊戲清單）
+        run: scripts/docker-smoke.sh "${{ matrix.target }}"

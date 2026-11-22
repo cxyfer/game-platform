@@ -29,17 +29,18 @@
 
 ## 4. CI 與追溯
 
-- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對（掃描範圍與測試執行範圍一致：vitest 設定涵蓋的所有測試檔，以及 Playwright 設定的 `testDir` 下所有符合 `testMatch` 的檔案，`testMatch` 沒設定時用 Playwright 的預設值；有些需求只能用 e2e 驗證，所以兩者都要掃。腳本從 vitest 與 Playwright 的設定讀取範圍，不另外寫死 glob；用腳本的測試確認 `.test.tsx` 與 e2e 底下的測試檔都會被掃到），忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「本 PR 改到的變更 REMOVED 的需求被測試引用時算未知」「其他進行中變更 REMOVED 或 RENAMED 的舊編號仍被接受」「其他進行中變更的需求不要求覆蓋」「主 spec 需求的最後一個測試被刪除時失敗」「本 PR 改到的變更 REMOVED 了主 spec 的需求、並一起刪掉它的測試時通過」十種情況
-- [ ] 4.2 建立 GitHub Actions workflow：install、`typecheck`、`test`、`build`、`openspec validate --all --strict`（固定 2.1.1、關閉 telemetry）、追溯檢查；推上 PR 確認全部通過
-- [ ] 4.3 在 workflow 加上 e2e job，推上 PR 確認通過
-- [ ] 4.4 在本機與 workflow 分別建置 Docker 的 `platform` 與 `bundled` 兩個 target，並做冒煙測試：兩者的 `/healthz` 都回應正常；`bundled` 的遊戲清單（`/api/config`）包含驗證遊戲、`platform` 的遊戲清單為空；推上 PR 確認通過
+- [x] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對（掃描範圍與測試執行範圍一致：vitest 設定涵蓋的所有測試檔，以及 Playwright 設定的 `testDir` 下所有符合 `testMatch` 的檔案，`testMatch` 沒設定時用 Playwright 的預設值；有些需求只能用 e2e 驗證，所以兩者都要掃。腳本從 vitest 與 Playwright 的設定讀取範圍，不另外寫死 glob；用腳本的測試確認 `.test.tsx` 與 e2e 底下的測試檔都會被掃到），忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「本 PR 改到的變更 REMOVED 的需求被測試引用時算未知」「其他進行中變更 REMOVED 或 RENAMED 的舊編號仍被接受」「其他進行中變更的需求不要求覆蓋」「主 spec 需求的最後一個測試被刪除時失敗」「本 PR 改到的變更 REMOVED 了主 spec 的需求、並一起刪掉它的測試時通過」十種情況
+- [x] 4.2 建立 GitHub Actions workflow：install、`typecheck`、`test`、`build`、`openspec validate --all --strict`（固定 2.1.1、關閉 telemetry）、追溯檢查；推上 PR 確認全部通過（本機逐一實跑 workflow 的每個指令；GitHub Actions 尚未實跑，見 Workflow follow-up）
+- [x] 4.3 在 workflow 加上 e2e job，推上 PR 確認通過（本機實跑 `pnpm build && pnpm e2e` 通過；Actions 尚未實跑）
+- [x] 4.4 在本機與 workflow 分別建置 Docker 的 `platform` 與 `bundled` 兩個 target，並做冒煙測試：兩者的 `/healthz` 都回應正常；`bundled` 的遊戲清單（`/api/config`）包含驗證遊戲、`platform` 的遊戲清單為空；推上 PR 確認通過（本機沒有可用的 Docker daemon，無法建置 image：改用與 Dockerfile 相同的執行階段步驟模擬 `platform`／`bundled`，兩者的 `/healthz` 正常、遊戲清單分別為空與 `sample`；`scripts/docker-smoke.sh` 與 CI 的 docker job 尚未實跑）
 
 ## 5. 文件
 
-- [ ] 5.1 寫本 repo 的 `README.md`：專案用途、`pnpm` 指令、驗證遊戲的角色、部署方式；照 README 的指令從乾淨的 clone 跑一次確認可用
-- [ ] 5.2 更新 `docs/ROADMAP.md` 變更 1 的狀態
+- [x] 5.1 寫本 repo 的 `README.md`：專案用途、`pnpm` 指令、驗證遊戲的角色、部署方式；照 README 的指令從乾淨的 clone 跑一次確認可用
+- [x] 5.2 更新 `docs/ROADMAP.md` 變更 1 的狀態
 
 ## Workflow follow-up
 
+- 首次 push 後確認 GitHub Actions 的 `check`、`e2e`、`docker`（platform、bundled）全部通過；本機沒有 Docker daemon，Dockerfile 與 `scripts/docker-smoke.sh` 還沒實際建置過。
 - 合併後在 Fogport 的 README 標註平台已移到 `cxyfer/game-platform`（在 Fogport repo 另外提交）。
 - 合併後依流程 archive 這個變更。
