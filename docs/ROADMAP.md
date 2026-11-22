@@ -27,7 +27,7 @@
 | 1 | `extract-platform-from-fogport` | P0 | 沒有行為變更 | 輕量 | 已實作並 archive（Actions 與 Docker 建置待首次 push 確認） |
 | 2 | `make-turn-timer-optional` | P1 | MATCH | 完整（改到房間設定 API） | 已實作並 archive（本機驗證；Actions 尚未跑） |
 | 3 | `generalize-player-attributes` | P1 | ID（新）、REC（新）、SDK 契約 | 完整 | 已實作並 archive（本機驗證；Actions 尚未跑） |
-| 4 | `add-match-report` | P2 | REPORT（新）、REC、RATE | 完整 | 草稿（見下） |
+| 4 | `add-match-report` | P2 | REPORT（新）、RATE（新）、REC、SDK | 完整 | 實作中（spec 在 `openspec/changes/add-match-report/`；下方草稿在 archive 時刪除） |
 | 5 | `add-achievements` | P2 | ACH（新） | 完整 | 草稿（見下） |
 | 6 | `add-external-game-servers` | P3 | EXT（新） | 完整 | 未開始 |
 | 7 | `add-suspend-resume` | P4 | MATCH、PKG（新） | 完整 | 草稿（見下） |
