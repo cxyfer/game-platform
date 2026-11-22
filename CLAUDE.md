@@ -29,7 +29,8 @@
 - 需求標題以編號開頭：`### Requirement: ROOM-04 房主離開時移交`。
 - 格式 `<領域>-<兩位數>`，領域代號對應 `openspec/specs/` 的資料夾；舊文件的編號（如 P-ROOM-04）遷移時保留數字。
 - 實測（變更 2 `make-turn-timer-optional`，2026-11-22）：標題帶編號的 ADDED 需求，archive 時正常合併成 `openspec/specs/match/spec.md`（20 條，標題原樣保留，`openspec validate --all --strict` 與 `pnpm trace` 都通過）。
-- 尚未驗證：標題帶編號時 MODIFIED 的比對（這個變更沒有 MODIFIED），留到第一個有 MODIFIED 的變更實測，結果補在這裡。
+- 實測（變更 3 `generalize-player-attributes`，2026-11-23）：對已存在的 `sdk` spec 用 ADDED 新增帶編號的需求，archive 合併正常（`sdk` 由 10 條變 13 條）；delta 裡的 `## Purpose` 在 spec 已存在時會被忽略並警告，要改 Purpose 直接改主 spec。
+- 尚未驗證：標題帶編號時 MODIFIED 的比對（到目前為止的變更都沒有 MODIFIED），留到第一個有 MODIFIED 的變更實測，結果補在這裡。
 
 ### 追溯
 
