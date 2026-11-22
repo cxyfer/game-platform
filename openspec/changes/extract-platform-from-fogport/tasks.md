@@ -29,7 +29,7 @@
 
 ## 4. CI 與追溯
 
-- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對，忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「本 PR 改到的變更 REMOVED 的需求被測試引用時算未知」「其他進行中變更 REMOVED 或 RENAMED 的舊編號仍被接受」「其他進行中變更的需求不要求覆蓋」「主 spec 需求的最後一個測試被刪除時失敗」「本 PR 改到的變更 REMOVED 了主 spec 的需求、並一起刪掉它的測試時通過」十種情況
+- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對（掃描 vitest 的 `**/*.test.ts` 與 Playwright 的 `e2e/**/*.spec.ts`，因為有些需求只能用 e2e 驗證），忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「本 PR 改到的變更 REMOVED 的需求被測試引用時算未知」「其他進行中變更 REMOVED 或 RENAMED 的舊編號仍被接受」「其他進行中變更的需求不要求覆蓋」「主 spec 需求的最後一個測試被刪除時失敗」「本 PR 改到的變更 REMOVED 了主 spec 的需求、並一起刪掉它的測試時通過」十種情況
 - [ ] 4.2 建立 GitHub Actions workflow：install、`typecheck`、`test`、`build`、`openspec validate --all --strict`（固定 2.1.1、關閉 telemetry）、追溯檢查；推上 PR 確認全部通過
 - [ ] 4.3 在 workflow 加上 e2e job，推上 PR 確認通過
 - [ ] 4.4 在本機與 workflow 分別建置 Docker 的 `platform` 與 `bundled` 兩個 target，並做冒煙測試：兩者的 `/healthz` 都回應正常；`bundled` 的遊戲清單（`/api/config`）包含驗證遊戲、`platform` 的遊戲清單為空；推上 PR 確認通過
