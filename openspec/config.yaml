@@ -1,0 +1,29 @@
+schema: spec-driven
+
+context: |
+  Language: Traditional Chinese (zh-TW)
+  All artifacts must be written in Traditional Chinese (zh-TW).
+  Keep OpenSpec structural headings (### Requirement:, #### Scenario:),
+  SHALL/MUST and GIVEN/WHEN/THEN in English.
+  Project: a multi-game platform extracted from Fogport's DDDDD platform.
+  Long-lived decisions live in docs/adr/; phases and drafts in docs/ROADMAP.md.
+  Fogport's old specs are source material only, in docs/legacy/fogport/.
+  Requirement titles start with a domain ID, e.g. "ROOM-04 房主離開時移交".
+  Machine-readable contracts live in contracts/, generated from zod; never hand-edit.
+
+rules:
+  specs:
+    - One SHALL per requirement; split multi-clause requirements and suffix the ID with a letter (MATCH-20a).
+    - Every requirement has at least one scenario that can become an automated test.
+    - Describe observable behavior only; no library, class or function names.
+    - When migrating a legacy requirement, keep its number without the P- prefix (P-MATCH-10 -> MATCH-10).
+  design:
+    - Name the legacy sections being migrated and the contract version being bumped, if any.
+  tasks:
+    - Every task that adds tests names the requirement IDs those tests cover.
+    - Include a task to mark migrated legacy sections in docs/legacy/fogport/.
+
+operations:
+  apply:
+    guidance:
+      - Write the failing test first; test titles carry the requirement ID, e.g. "[ROOM-04] ...".
