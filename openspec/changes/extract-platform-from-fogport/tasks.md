@@ -24,14 +24,15 @@
 - [ ] 3.4 改寫 `apps/server/test/server.test.ts`（P-ID-01、02、08、11，P-REC-02、P-REC-06，P-BOT-01）與 `games.test.ts`，用 `pnpm test` 確認通過
 - [ ] 3.5 改寫 `apps/web/src/i18n/i18n.test.ts`，讓遊戲字串檢查不寫死任何遊戲 id（原檔沒有引用編號，維持字串對等的測試意圖），用 `pnpm test` 確認通過
 - [ ] 3.6 改寫 `e2e/smoke.spec.ts` 使用驗證遊戲（原檔沒有引用編號，維持建房、開局、下完一局的冒煙流程），用 `pnpm build && pnpm e2e` 確認通過
-- [ ] 3.7 用腳本列出 Fogport 與本 repo 每個測試檔引用的編號集合（`P-`、`SDK-INV-`）並比對，確認沒有遺失；比對結果寫進 PR 說明
+- [ ] 3.7 用腳本列出 Fogport 與本 repo 每個測試檔的測試清單並比對：每個編號（`P-`、`SDK-INV-`）對應的測試數量不能減少，測試標題（去掉遊戲專屬字詞後）逐一要有對應；遺失或合併的測試要在 PR 說明裡列出並說明理由
 - [ ] 3.8 確認沒有依賴霧港的測試照常通過：`db/migrations.test.ts`（P-ID-11、P-REC-06）、`game-sdk/src/testing/sdk.test.ts`（SDK-INV-01、06）、`seats.test.ts`（SDK-INV-02），用 `pnpm test` 確認
 
 ## 4. CI 與追溯
 
-- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對，忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「REMOVED 需求被測試引用時算未知」「只對本 PR 改到 spec 的變更要求完整覆蓋」七種情況
+- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對，忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「本 PR 改到的變更 REMOVED 的需求被測試引用時算未知」「其他進行中變更 REMOVED 或 RENAMED 的舊編號仍被接受」「只對本 PR 改到 spec 的變更要求完整覆蓋」八種情況
 - [ ] 4.2 建立 GitHub Actions workflow：install、`typecheck`、`test`、`build`、`openspec validate --all --strict`（固定 2.1.1、關閉 telemetry）、追溯檢查；推上 PR 確認全部通過
 - [ ] 4.3 在 workflow 加上 e2e job，推上 PR 確認通過
+- [ ] 4.4 在本機與 workflow 分別建置 Docker 的 `platform` 與 `bundled` 兩個 target，並做冒煙測試：兩者的 `/healthz` 都回應正常；`bundled` 的遊戲清單（`/api/config`）包含驗證遊戲、`platform` 的遊戲清單為空；推上 PR 確認通過
 
 ## 5. 文件
 
