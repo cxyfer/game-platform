@@ -8,7 +8,7 @@
 
 ## 2. 驗證遊戲
 
-- [ ] 2.1 在 `games/` 下建立驗證遊戲的 `rules`，實作 design 第 2 點表格列出的每一項 SDK 功能；用 SDK 的 `fuzz` 測試工具跑 SDK-INV-01～08（純函式、確定性含座位快照、可序列化、合法指令必成功、逾時指令合法、隱藏資訊不洩漏、不卡死、終局沒有待決行動）。`fuzz` 的預設選項不會檢查其中兩項，所以要明確設定：`redactionEvery: 1` 讓每一步都檢查 SDK-INV-06；`seats` 給隨機的座位快照產生器，讓 SDK-INV-02 涵蓋座位快照。測試標題帶對應的 `SDK-INV` 編號，用 `pnpm test` 確認通過
+- [ ] 2.1 在 `games/` 下建立驗證遊戲的 `rules`，實作 design 第 2 點表格列出的每一項 SDK 功能；用 SDK 的 `fuzz` 測試工具跑 SDK-INV-01～08（純函式、確定性含座位快照、可序列化、合法指令必成功、逾時指令合法、隱藏資訊不洩漏、不卡死、終局沒有待決行動）。`fuzz` 的預設選項不會檢查其中兩項，所以要明確設定：`redactionEvery: 1` 讓每一步都檢查 SDK-INV-06；`seats` 給隨機的座位快照產生器，讓 SDK-INV-02 涵蓋座位快照。`fuzz` 只在套用指令之後檢查隱藏資訊，所以另外對每種座位數的 `setup` 初始狀態直接呼叫 `checkRedaction`，確認開局畫面也不洩漏。測試標題帶對應的 `SDK-INV` 編號，用 `pnpm test` 確認通過
 - [ ] 2.2 建立驗證遊戲的 `bots`（每個等級一個策略），用測試確認電腦對電腦能把對局下完、不出現非法指令（P-BOT-02、P-BOT-03、P-BOT-04、SDK-INV-07），用 `pnpm test` 確認通過
 - [ ] 2.3 建立驗證遊戲的 `client` 與 `bundle`，並補上繁中與英文字串；用 `pnpm build:games` 確認產物出現在 `dist/games/<id>/`
 - [ ] 2.4 以 Fogport 的 lockfile 為起點重新產生 `pnpm-lock.yaml`（移除霧港套件、加入驗證遊戲套件），用腳本比對新舊 lockfile，確認平台套件共有的依賴版本沒有變；再用 `pnpm install --frozen-lockfile` 確認可以安裝
@@ -29,7 +29,7 @@
 
 ## 4. CI 與追溯
 
-- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對，忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「本 PR 改到的變更 REMOVED 的需求被測試引用時算未知」「其他進行中變更 REMOVED 或 RENAMED 的舊編號仍被接受」「其他進行中變更的需求不要求覆蓋」「主 spec 需求的最後一個測試被刪除時失敗」九種情況
+- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對，忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「本 PR 改到的變更 REMOVED 的需求被測試引用時算未知」「其他進行中變更 REMOVED 或 RENAMED 的舊編號仍被接受」「其他進行中變更的需求不要求覆蓋」「主 spec 需求的最後一個測試被刪除時失敗」「本 PR 改到的變更 REMOVED 了主 spec 的需求、並一起刪掉它的測試時通過」十種情況
 - [ ] 4.2 建立 GitHub Actions workflow：install、`typecheck`、`test`、`build`、`openspec validate --all --strict`（固定 2.1.1、關閉 telemetry）、追溯檢查；推上 PR 確認全部通過
 - [ ] 4.3 在 workflow 加上 e2e job，推上 PR 確認通過
 - [ ] 4.4 在本機與 workflow 分別建置 Docker 的 `platform` 與 `bundled` 兩個 target，並做冒煙測試：兩者的 `/healthz` 都回應正常；`bundled` 的遊戲清單（`/api/config`）包含驗證遊戲、`platform` 的遊戲清單為空；推上 PR 確認通過
