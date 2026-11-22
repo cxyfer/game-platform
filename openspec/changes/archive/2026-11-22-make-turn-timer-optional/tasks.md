@@ -20,9 +20,9 @@
 
 ## 4. 收尾
 
-- [ ] 4.1 在 `CLAUDE.md` 的「編號」一節補上實測結果：需求標題帶編號時，archive 的合併是否正常（這個變更沒有 MODIFIED，記錄 ADDED 的結果，MODIFIED 留到第一個有 MODIFIED 的變更）
-- [ ] 4.2 更新 `docs/ROADMAP.md` 變更 2 的狀態，並在待決事項加上快速檔位的既有時間洩漏（design 的 Risks）
-- [ ] 4.3 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e` 與 `openspec validate --all --strict`，全部通過
+- [x] 4.1 在 `CLAUDE.md` 的「編號」一節補上實測結果：需求標題帶編號時，archive 的合併是否正常（這個變更沒有 MODIFIED，記錄 ADDED 的結果，MODIFIED 留到第一個有 MODIFIED 的變更）
+- [x] 4.2 更新 `docs/ROADMAP.md` 變更 2 的狀態，並在待決事項加上快速檔位的既有時間洩漏（design 的 Risks）
+- [x] 4.3 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e` 與 `openspec validate --all --strict`，全部通過
 
 ## Workflow follow-up
 
