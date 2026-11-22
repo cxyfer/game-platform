@@ -53,6 +53,38 @@ test('練習賽：開局、輪到自己時可以送出指令', async ({ page }) 
   expect(errors).toEqual([]);
 });
 
+/** 從遊戲大廳開一間休閒房（補電腦）並開始對局，回傳時房間已進入牌桌 */
+async function startCasualRoom(page: Page, timing: '快速' | '標準' | '從容' | '不計時'): Promise<void> {
+  await page.goto('/sample');
+  await page.getByRole('button', { name: '開房間' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radiogroup', { name: '計時' }).getByRole('radio', { name: timing }).click();
+  await dialog.getByLabel('開始時空位補電腦').selectOption('normal');
+  await dialog.getByRole('button', { name: '開房間' }).click();
+  await expect(page).toHaveURL(/\/room\/[^?]+$/);
+  await page.getByRole('button', { name: '開始對局' }).click();
+  await expect(page.locator('.sm-table')).toBeVisible({ timeout: 20_000 });
+}
+
+// 同一個訪客一次只能坐一間房，所以對照組與不計時各用一個測試（各自全新的訪客）
+test('計時房的牌桌有計時環（MATCH-17d 的對照組，確認下一個測試的斷言抓得到計時環）', async ({ page }) => {
+  const errors = collectErrors(page);
+  await startCasualRoom(page, '標準');
+  await expect(page.getByRole('timer').first()).toBeVisible({ timeout: 20_000 });
+  expect(errors).toEqual([]);
+});
+
+test('[MATCH-17d] 不計時對局的平台畫面沒有倒數與時間銀行', async ({ page }) => {
+  const errors = collectErrors(page);
+  await startCasualRoom(page, '不計時');
+  // 輪到自己行動（結束回合可按）後再等一段時間，畫面上仍然沒有任何計時環（包括顯示 0 秒）
+  await expect(page.locator('.sm-actions .uk-btn--primary:not([disabled])')).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(2_000);
+  await expect(page.getByRole('timer')).toHaveCount(0);
+  await expect(page.locator('.uk-timer')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test('語系切換與規則頁', async ({ page }) => {
   await page.goto('/sample/rules');
   await expect(page.getByRole('heading', { name: '勝利條件' })).toBeVisible();
