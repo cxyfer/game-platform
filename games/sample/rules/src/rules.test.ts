@@ -10,7 +10,7 @@ const TEAMS = 'sample/teams@1';
 const ALL_SEAT_COUNTS = [3, 4, 5];
 
 const randomSeats = ({ seatCount, rng }: { seatCount: number; rng: { pick<T>(xs: readonly T[]): T } }): SeatInit[] =>
-  Array.from({ length: seatCount }, () => ({ gender: rng.pick(['male', 'female', null] as const) }));
+  Array.from({ length: seatCount }, () => ({ attributes: ((g): Record<string, string> => (g ? { gender: g } : {}))(rng.pick(['male', 'female', null] as const)) }));
 
 describe('驗證遊戲：SDK 不變式', () => {
   it('[SDK-02][SDK-INV-01][SDK-INV-02][SDK-INV-03][SDK-INV-04][SDK-INV-05][SDK-INV-07][SDK-INV-08] 隨機對局：純函式、確定性（含座位快照）、可序列化、合法指令必成功、逾時指令合法、不卡死、終局沒有待決行動', () => {
@@ -154,7 +154,7 @@ describe('驗證遊戲：規則', () => {
   });
 
   it('[SDK-01a] 座位快照進入 state；同一份快照重播得到相同 state，不同快照就不同', () => {
-    const seats: SeatInit[] = [{ gender: 'female' }, { gender: null }, { gender: 'male' }];
+    const seats: SeatInit[] = [{ attributes: { gender: 'female' } }, { attributes: {} }, { attributes: { gender: 'male' } }];
     const s = sample.setup(SOLO, {}, 3, seedBytes(8), seats);
     expect(s.genders).toEqual(['female', null, 'male']);
     expect(sample.setup(SOLO, {}, 3, seedBytes(8)).genders).toEqual([null, null, null]);

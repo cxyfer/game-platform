@@ -23,8 +23,8 @@ export async function replayOf(db: Db, cipher: SeedCipher, matchId: string): Pro
     seatCount: seats.length,
     seed: toBase64(cipher.decrypt(m.seed)),
     seats: seats.map((s) => ({ seat: s.seat, name: s.name, userId: s.user_id, bot: s.bot_level as 'easy' | 'normal' | 'hard' | null })),
-    // 開局快照（P-REC-06）：公開座位資訊不含性別，重算 state 時才用得到
-    seatInit: seats.map((s) => ({ gender: s.gender ?? null })),
+    // 開局快照（REC-06a）：公開座位資訊不含玩家資料，重算 state 時才用得到
+    seatInit: seats.map((s) => ({ attributes: JSON.parse(s.attributes) as Record<string, string> })),
     commands: cmds.map((c) => ({ version: c.version, seat: c.seat, source: c.source, payload: JSON.parse(c.payload), at: Number(c.created_at) })),
     outcome: m.outcome ? JSON.parse(m.outcome) : null,
     status: m.status,

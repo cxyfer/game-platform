@@ -14,8 +14,14 @@ export interface UsersTable {
   role: 'user' | 'admin';
   created_at: number;
   banned_at: number | null;
-  /** 選填的玩家性別（P-ID-11）；null＝未填。只供對局開始時快照，不對外公開 */
-  gender: 'male' | 'female' | null;
+}
+
+/** 玩家在某款遊戲的資料欄位值（ID-11、ID-11a）；只有本人看得到，開局時快照進 match_seats.attributes */
+export interface UserGameAttributesTable {
+  user_id: string;
+  game_id: string;
+  key: string;
+  value: string;
 }
 
 export interface CredentialsTable {
@@ -98,8 +104,8 @@ export interface MatchSeatsTable {
   result: string | null;
   team: string | null;
   stats: string | null;
-  /** 開局時的性別快照（P-REC-06）；電腦、未填、舊對局為 null。重播與重建只讀這一欄 */
-  gender: 'male' | 'female' | null;
+  /** 開局時的玩家資料快照（REC-06）：JSON 物件，只含遊戲宣告過、玩家有設定的欄位；電腦與未設定為 {}。重播與重建只讀這一欄 */
+  attributes: string;
 }
 
 export interface MatchCommandsTable {
@@ -190,6 +196,7 @@ export interface AuditLogTable {
 
 export interface DB {
   users: UsersTable;
+  user_game_attributes: UserGameAttributesTable;
   credentials: CredentialsTable;
   sessions: SessionsTable;
   email_tokens: EmailTokensTable;

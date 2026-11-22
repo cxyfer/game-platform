@@ -1,4 +1,7 @@
+import { sampleBots } from '@sample/bots';
+import { sample } from '@sample/rules';
 import { describe, expect, it } from 'vitest';
+import { AttributeError, type AttributesPatch } from './attributes';
 import { IdentityError, publicUser, validateNickname } from './identity';
 import { computeRatings, displayScore, DEFAULT_MU, DEFAULT_SIGMA, nextSeason, seasonReset } from './rating';
 import { world } from './testkit';
@@ -44,38 +47,82 @@ describe('帳號與身分（P-ID）', () => {
     expect(validateNickname('<script>')).toMatchObject({ ok: false });
   });
 
-  it('性別（選填）：預設未填，訪客可設定與清除，升級為會員後保留，不出現在公開資料（P-ID-11）', async () => {
+  it('[ID-11] 玩家資料：預設沒有，訪客可設定、修改與清除，升級為會員後保留，不出現在公開資料', async () => {
     const w = await world();
     const g = await w.identity.createGuest();
-    expect(g.gender).toBeNull();
-    expect((await w.identity.me(g)).user.gender).toBeNull();
-    const set = await w.identity.setGender(g.id, 'female');
-    expect(set.gender).toBe('female');
-    expect((await w.identity.me(set)).user.gender).toBe('female');
-    // 公開形狀不含性別：房間座位、歡迎訊息用的 UserPublic 只有 id、name、kind
-    expect(publicUser(set)).toEqual({ id: g.id, name: g.display_name, kind: 'guest' });
-    // 只改暱稱不會動到性別
-    expect((await w.identity.rename(g.id, '範例牌局玩家')).gender).toBe('female');
-    // 訪客綁定憑證升級為會員，user id 不變，性別保留
-    await w.identity.register(set, 'ann@example.com', 'correct horse');
-    const member = await w.db.selectFrom('users').selectAll().where('id', '=', g.id).executeTakeFirstOrThrow();
-    expect(member).toMatchObject({ kind: 'member', gender: 'female' });
-    expect((await w.identity.setGender(g.id, null)).gender).toBeNull();
+    expect(await w.attributes.get(g.id)).toEqual({});
+    expect((await w.identity.me(g, await w.attributes.get(g.id))).user.attributes).toEqual({});
+    expect(await w.attributes.set(g.id, { sample: { gender: 'female' } })).toEqual({ sample: { gender: 'female' } });
+    expect(await w.attributes.set(g.id, { sample: { gender: 'male' } })).toEqual({ sample: { gender: 'male' } });
+    const mine = await w.attributes.get(g.id);
+    expect((await w.identity.me(g, mine)).user.attributes).toEqual({ sample: { gender: 'male' } });
+    // 公開形狀不含玩家資料：房間座位、歡迎訊息用的 UserPublic 只有 id、name、kind
+    expect(publicUser(g)).toEqual({ id: g.id, name: g.display_name, kind: 'guest' });
+    // 只改暱稱不會動到玩家資料
+    await w.identity.rename(g.id, '範例牌局玩家');
+    expect(await w.attributes.get(g.id)).toEqual({ sample: { gender: 'male' } });
+    // 訪客綁定憑證升級為會員，user id 不變，資料保留
+    await w.identity.register(g, 'ann@example.com', 'correct horse');
+    expect((await w.db.selectFrom('users').selectAll().where('id', '=', g.id).executeTakeFirstOrThrow()).kind).toBe('member');
+    expect(await w.attributes.get(g.id)).toEqual({ sample: { gender: 'male' } });
+    // null 清除；清除後回到未設定
+    expect(await w.attributes.set(g.id, { sample: { gender: null } })).toEqual({});
   });
 
-  it('gendersOf：回傳目前的設定，未填與不存在的使用者都是 null', async () => {
+  it('[ID-11] 不在宣告內的值、欄位、遊戲都被拒絕，而且同一個請求裡的其他欄位也不變', async () => {
+    const w = await world();
+    const g = await w.identity.createGuest();
+    await w.attributes.set(g.id, { sample: { gender: 'female' } });
+    const patches: AttributesPatch[] = [
+      { sample: { gender: 'other' } },
+      { sample: { gender: '' } },
+      { sample: { gender: 'Male' } },
+      { sample: { nope: 'x' } },
+      { ghost: { gender: 'male' } },
+      // 第一項合法、第二項不合法：整個請求失敗，第一項也不生效
+      { sample: { gender: 'male', nope: 'x' } },
+    ];
+    for (const patch of patches) {
+      expect(() => w.attributes.validate(patch)).toThrow(AttributeError);
+      await expect(w.attributes.set(g.id, patch)).rejects.toBeInstanceOf(AttributeError);
+    }
+    expect(await w.attributes.get(g.id)).toEqual({ sample: { gender: 'female' } });
+  });
+
+  it('[ID-11a] 玩家資料按遊戲分開保存：兩款遊戲有同名欄位，修改一邊不影響另一邊', async () => {
+    const w = await world();
+    const other = { ...sample, id: 'sample-b', rulesets: sample.rulesets.map((r) => ({ ...r, id: r.id.replace('sample/', 'sample-b/'), family: 'sample-b' })) };
+    w.registry.register(other, { ...sampleBots, gameId: 'sample-b' });
+    const g = await w.identity.createGuest();
+    await w.attributes.set(g.id, { sample: { gender: 'male' } });
+    await w.attributes.set(g.id, { 'sample-b': { gender: 'female' } });
+    expect(await w.attributes.get(g.id)).toEqual({ sample: { gender: 'male' }, 'sample-b': { gender: 'female' } });
+    await w.attributes.set(g.id, { 'sample-b': { gender: null } });
+    expect(await w.attributes.get(g.id)).toEqual({ sample: { gender: 'male' } });
+  });
+
+  it('[ID-11] 沒有宣告欄位的遊戲：任何欄位都被拒絕，公開設定的欄位清單是空的', async () => {
+    const w = await world();
+    const bare = { ...sample, id: 'bare', playerFields: undefined, rulesets: sample.rulesets.map((r) => ({ ...r, id: r.id.replace('sample/', 'bare/'), family: 'bare' })) };
+    w.registry.register(bare, { ...sampleBots, gameId: 'bare' });
+    const g = await w.identity.createGuest();
+    await expect(w.attributes.set(g.id, { bare: { gender: 'male' } })).rejects.toBeInstanceOf(AttributeError);
+    expect(w.registry.current('bare')!.module.playerFields ?? []).toEqual([]);
+  });
+
+  it('snapshot：回傳目前的設定，未設定與不存在的使用者都是空物件', async () => {
     const w = await world();
     const [a, b, c] = [await w.identity.createGuest(), await w.identity.createGuest(), await w.identity.createGuest()];
-    await w.identity.setGender(a.id, 'male');
-    await w.identity.setGender(b.id, 'female');
-    const m = await w.identity.gendersOf([a.id, b.id, c.id, 'ghost']);
+    await w.attributes.set(a.id, { sample: { gender: 'male' } });
+    await w.attributes.set(b.id, { sample: { gender: 'female' } });
+    const m = await w.attributes.snapshot([a.id, b.id, c.id, 'ghost'], 'sample');
     expect([...m]).toEqual([
-      [a.id, 'male'],
-      [b.id, 'female'],
-      [c.id, null],
-      ['ghost', null],
+      [a.id, { gender: 'male' }],
+      [b.id, { gender: 'female' }],
+      [c.id, {}],
+      ['ghost', {}],
     ]);
-    expect((await w.identity.gendersOf([])).size).toBe(0);
+    expect((await w.attributes.snapshot([], 'sample')).size).toBe(0);
   });
 
   it('Email：註冊綁到目前的訪客、驗證後才算會員資格；登入錯誤不洩漏帳號是否存在（P-ID-04、P-ID-05）', async () => {

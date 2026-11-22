@@ -1,6 +1,7 @@
-import type { BotLevel, Gender } from '@platform/game-sdk';
+import type { BotLevel, SeatAttributes } from '@platform/game-sdk';
 import type { RoomSeatState, RoomSettings, RoomState, RoomSummary, ServerMsg, UserPublic } from '@platform/protocol';
 import { QUICK_PHRASES, roomSettings } from '@platform/protocol';
+import type { PlayerAttributes } from './attributes';
 import type { Db } from './db/schema';
 import type { Identity } from './identity';
 import type { Subscriber } from './match/actor';
@@ -64,6 +65,8 @@ export interface LobbyDeps {
   registry: GameRegistry;
   matches: MatchManager;
   identity: Identity;
+  /** 玩家資料：開局時快照每位真人在這款遊戲的欄位（REC-06） */
+  attributes: PlayerAttributes;
   clock: Clock;
   log: Logger;
   /** 使用者是否有任何連線（房間座位顯示用） */
@@ -364,15 +367,15 @@ export class Lobby {
       if (!approved.includes(ruleset.family)) throw new LobbyError('ranked-ruleset');
       for (const s of humans) if (!(await this.d.identity.isVerifiedMember(s.userId!))) throw new LobbyError('ranked-requires-member');
     }
-    // 開局當下快照每位真人的性別（P-REC-06）；之後玩家改設定不影響這一局，電腦座位為 null
-    const genders = await this.d.identity.gendersOf(humans.map((s) => s.userId!));
+    // 開局當下快照每位真人在這款遊戲的玩家資料（REC-06）；之後玩家改設定不影響這一局，電腦座位是空物件
+    const attrs = await this.d.attributes.snapshot(humans.map((s) => s.userId!), r.settings.gameId);
     // 依座位順序組成對局：空位由電腦補上，沒有補位就略過空位
-    const seats: Array<{ userId: string | null; bot: BotLevel | null; name: string; gender: Gender | null }> = [];
+    const seats: Array<{ userId: string | null; bot: BotLevel | null; name: string; attributes: SeatAttributes }> = [];
     let botN = 0;
     for (const s of r.seats) {
-      if (s.userId) seats.push({ userId: s.userId, bot: null, name: r.members.get(s.userId)?.user.name ?? '?', gender: genders.get(s.userId) ?? null });
-      else if (s.bot) seats.push({ userId: null, bot: s.bot, name: `bot-${++botN}`, gender: null });
-      else if (r.settings.botFill) seats.push({ userId: null, bot: r.settings.botFill, name: `bot-${++botN}`, gender: null });
+      if (s.userId) seats.push({ userId: s.userId, bot: null, name: r.members.get(s.userId)?.user.name ?? '?', attributes: attrs.get(s.userId) ?? {} });
+      else if (s.bot) seats.push({ userId: null, bot: s.bot, name: `bot-${++botN}`, attributes: {} });
+      else if (r.settings.botFill) seats.push({ userId: null, bot: r.settings.botFill, name: `bot-${++botN}`, attributes: {} });
     }
     if (seats.length < ruleset.seats.min) throw new LobbyError('start-not-enough');
     const m = await this.d.matches.create({

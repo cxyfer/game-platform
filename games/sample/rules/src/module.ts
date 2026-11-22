@@ -55,7 +55,7 @@ function setup(rulesetId: string, _options: unknown, seatCount: number, seed: Ui
   return {
     kind,
     n: seatCount,
-    genders: Array.from({ length: seatCount }, (_, i) => seats?.[i]?.gender ?? null),
+    genders: Array.from({ length: seatCount }, (_, i) => seats?.[i]?.attributes.gender ?? null),
     hands,
     deck,
     discard: [],
@@ -239,6 +239,8 @@ export const sample: GameModule<SampleState, SampleCmd, SampleView, SampleEvent>
   id: 'sample',
   rulesVersion: RULES_VERSION,
   rulesets: RULESETS,
+  // 驗證遊戲宣告一個單選欄位（SDK-06），走完設定 → 快照 → 開局 → 重播的整條路徑
+  playerFields: [{ key: 'gender', options: ['male', 'female'], labelKey: 'sample.field.gender', hintKey: 'sample.field.gender.hint' }],
   commandSchema,
   setup,
   pending,

@@ -1,4 +1,4 @@
-import type { Gender, SeatId } from '@platform/game-sdk';
+import type { SeatId } from '@platform/game-sdk';
 
 /** 一張實體牌的 id：點數（1～6）接一個英文字母（同點數的第幾張），例如 `3c` */
 export type Card = string;
@@ -28,7 +28,8 @@ export interface SampleState {
   kind: RulesetKind;
   n: number;
   /** 開局時的座位快照（SDK-INV-02：重播要用同一份）；只記錄，不影響玩法 */
-  genders: Array<Gender | null>;
+  /** 各座位開局快照裡的「性別」欄位值；沒有設定為 null（用來證明快照進入了 setup） */
+  genders: Array<string | null>;
   /** 隱藏：每個座位的手牌 */
   hands: Card[][];
   /** 隱藏：抽牌堆，從尾端抽 */

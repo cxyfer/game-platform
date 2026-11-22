@@ -77,7 +77,7 @@ docker run -d -p 3000:3000 -v platform-data:/data -v "$PWD/dist/games:/app/games
 #   COPY dist/games/ /app/games/
 ```
 
-- 平台啟動時檢查每個套件：`format` 必須等於平台支援的版本，目錄名稱必須等於遊戲 id。不合格的套件會被跳過並記在 log（`game package skipped`），其他遊戲照常上架。
+- 平台啟動時檢查每個套件：`format` 必須等於平台支援的版本（目前是 2；1 → 2 把座位快照的 `gender` 改成遊戲宣告的 `attributes`，舊套件要重新建置），目錄名稱必須等於遊戲 id。不合格的套件會被跳過並記在 log（`game package skipped`），其他遊戲照常上架。
 - 遊戲套件和平台跑在同一個行程、權限相同，只能放自己建置或信任的套件。
 - 拿掉遊戲的舊規則版本後，用那個版本開局、還沒結束的對局會在重啟時暫停。
 

@@ -2,7 +2,7 @@ import type { RoomSeatState, RoomState } from '@platform/protocol';
 import { Badge, Button, Dialog, Drawer, Panel, Spinner } from '@platform/ui-kit';
 import { useEffect, useRef, useState } from 'react';
 import { ChatPanel } from '../components/ChatPanel';
-import { GenderField } from '../components/GenderField';
+import { PlayerFieldsForm } from '../components/PlayerFieldsForm';
 import { RoomSettingsForm } from '../components/RoomSettingsForm';
 import { preloadGame } from '../games';
 import { useT } from '../i18n';
@@ -173,7 +173,7 @@ function WaitingRoom({ room }: { room: RoomState }) {
             )}
           </div>
           {room.state === 'waiting' && room.blockedKey && <p className="muted small">{t(room.blockedKey)}</p>}
-          {mySeat && room.state === 'waiting' && <GenderField />}
+          {mySeat && room.state === 'waiting' && <PlayerFieldsForm gameId={room.settings.gameId} />}
         </Panel>
 
         <Panel title={t('room.settings')}>

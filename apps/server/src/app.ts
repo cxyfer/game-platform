@@ -9,6 +9,7 @@ import {
   fileReport,
   Hub,
   Identity,
+  AttributeError,
   IdentityError,
   InlineBotRunner,
   jsonLogger,
@@ -16,6 +17,7 @@ import {
   listReports,
   Lobby,
   LobbyError,
+  PlayerAttributes,
   LoginThrottle,
   MatchManager,
   migrate,
@@ -150,7 +152,10 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const oauth = opts.oauth ?? createOAuthProviders(config);
   // Lobby 需要知道使用者是否在線，而 Hub 需要 Lobby：先宣告再補上
   let hub!: Hub;
-  const lobby = new Lobby({ db, registry, matches, identity, clock, log, isOnline: (u) => hub.isOnline(u) });
+  const attributes = new PlayerAttributes(db, registry);
+  const lobby = new Lobby({ db, registry, matches, identity, attributes, clock, log, isOnline: (u) => hub.isOnline(u) });
+  /** 帳號資料：身分資料加上本人的玩家資料（只含目前宣告的欄位） */
+  const meOf = async (u: UserRow) => identity.me(u, await attributes.get(u.id));
   hub = new Hub({ db, registry, lobby, matches, clock, log });
 
   for (const g of registry.list()) {
@@ -255,6 +260,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.onError((err, c) => {
     if (err instanceof HttpError) return fail(c, err.status, err.code);
     if (err instanceof IdentityError || err instanceof LobbyError) return fail(c, STATUS[err.code] ?? 400, err.code);
+    if (err instanceof AttributeError) return fail(c, 400, err.code);
     log.error('http error', { method: c.req.method, path: c.req.path, error: String(err?.stack ?? err) });
     return fail(c, 500, 'internal');
   });
@@ -317,6 +323,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
         id: g.id,
         rulesVersion: g.rulesVersion,
         rulesets: g.rulesets.map((r) => ({ id: r.id, family: r.family, nameKey: r.nameKey, seats: r.seats, rankedEligible: r.rankedEligible })),
+        playerFields: (g.playerFields ?? []).map((f) => ({ key: f.key, options: [...f.options], labelKey: f.labelKey, hintKey: f.hintKey })),
       })),
       season: null,
     };
@@ -335,21 +342,22 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       const t = await identity.createSession(user.id, c.req.header('user-agent') ?? null);
       setSession(c, t);
     }
-    return c.json(await identity.me(user));
+    return c.json(await meOf(user));
   });
 
-  app.get('/api/me', async (c) => c.json(await identity.me(need(c))));
+  app.get('/api/me', async (c) => c.json(await meOf(need(c))));
 
-  /** 修改暱稱與（或）性別；`gender: null` 清除。訪客一樣可以設定（P-ID-11） */
+  /** 修改暱稱與（或）玩家資料；欄位值 `null` 清除。訪客一樣可以設定（ID-11）。任何一項不合法，整個請求都不生效 */
   app.patch('/api/me', async (c) => {
     const u = need(c);
-    const { name, gender } = await body(c, patchMeBody);
+    const { name, attributes: patch } = await body(c, patchMeBody);
     let row = u;
-    // 暱稱驗證失敗會拋錯，此時性別也不會被改
+    // 先驗證玩家資料、再改暱稱（暱稱驗證失敗會在寫入前拋錯），最後才寫入玩家資料：任何一項失敗都不會留下部分修改
+    if (patch !== undefined) attributes.validate(patch);
     if (name !== undefined) row = await identity.rename(u.id, name);
-    if (gender !== undefined) row = await identity.setGender(u.id, gender);
+    if (patch !== undefined) await attributes.set(u.id, patch);
     hub.updateUser(publicUser(row));
-    return c.json(await identity.me(row));
+    return c.json(await meOf(row));
   });
 
   app.post('/api/auth/register', async (c) => {
@@ -360,7 +368,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     await rotate(c, u.id);
     const row = await db.selectFrom('users').selectAll().where('id', '=', u.id).executeTakeFirstOrThrow();
     hub.updateUser(publicUser(row));
-    return c.json(await identity.me(row));
+    return c.json(await meOf(row));
   });
 
   app.post('/api/auth/login', async (c) => {
@@ -380,7 +388,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       throw e;
     }
     await rotate(c, user.id);
-    return c.json(await identity.me(user));
+    return c.json(await meOf(user));
   });
 
   app.post('/api/auth/logout', async (c) => {

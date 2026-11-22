@@ -19,6 +19,7 @@ const GAMES = Object.entries(import.meta.glob<{ default: GameClientEntry }>('../
   id: path.match(/games\/([^/]+)\/bundle/)![1]!,
   clientId: mod.default.client.id,
   messages: mod.default.client.messages as Table,
+  rules: mod.default.rules,
 }));
 const TABLES: Record<string, Table> = { platform: PLATFORM_MESSAGES, ...Object.fromEntries(GAMES.map((g) => [g.id, g.messages])) };
 const ALL = {
@@ -74,6 +75,19 @@ describe('i18n 對等（G8）', () => {
       const clash = Object.keys(PLATFORM_MESSAGES['zh-TW']).filter((k) => k in g.messages['zh-TW']);
       expect(clash, g.id).toEqual([]);
     }
+  });
+
+  it('[SDK-06] 遊戲宣告的玩家資料欄位，標題、用途說明與每個選項都有繁中與英文字串', () => {
+    let fields = 0;
+    for (const g of GAMES) {
+      for (const f of g.rules.at(-1)?.playerFields ?? []) {
+        fields++;
+        const keys = [f.labelKey, f.hintKey, ...f.options.map((o) => `${f.labelKey}.${o}`)];
+        for (const locale of ['zh-TW', 'en'] as const) expect(keys.filter((k) => !(k in g.messages[locale])), `${g.id} ${f.key} ${locale}`).toEqual([]);
+      }
+    }
+    // 驗證遊戲至少宣告一個欄位，這個檢查才有意義
+    expect(fields).toBeGreaterThan(0);
   });
 
   it('程式碼裡寫死的 key 都有字串', () => {

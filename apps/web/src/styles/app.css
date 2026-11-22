@@ -646,14 +646,14 @@ td.num {
 }
 
 /* 性別選項（P-ID-11）：標籤、選項、說明文字直向排列 */
-.gender-field {
+.player-field {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--sp-1);
   margin-block: var(--sp-3);
 }
-.gender-field .uk-field__hint {
+.player-field .uk-field__hint {
   margin: 0;
 }
 

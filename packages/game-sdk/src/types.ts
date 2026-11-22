@@ -14,15 +14,27 @@ export const seatViewer = (seat: SeatId): Viewer => ({ kind: 'seat', seat });
 export const SPECTATOR: Viewer = { kind: 'spectator' };
 export const OMNISCIENT: Viewer = { kind: 'omniscient' };
 
-/** 玩家性別（選填）；平台只負責存放與快照，用途由遊戲自行決定 */
-export type Gender = 'male' | 'female';
+/**
+ * 遊戲宣告的單選玩家資料欄位（SDK-06）：平台負責保存、設定介面與開局快照，用途由遊戲自行決定。
+ * 沒有值（玩家未設定）不是選項。i18n：`labelKey` 是欄位標題、`hintKey` 是用途說明，
+ * 選項 `x` 的顯示文字是 `${labelKey}.${x}`，字串都放在遊戲前端的 messages。
+ */
+export interface PlayerFieldDef {
+  key: string;
+  options: readonly string[];
+  labelKey: string;
+  hintKey: string;
+}
+
+/** 玩家在某款遊戲的資料：只含該遊戲宣告過、且玩家有設定的欄位（鍵 → 選項） */
+export type SeatAttributes = Record<string, string>;
 
 /**
- * 開局時每個座位的初始資訊（平台在開局時快照，與 seed 一起決定 setup 的結果）。
- * 目前只有性別；電腦座位與未填的玩家為 null。
+ * 開局時每個座位的初始資訊（平台在開局時快照，與 seed 一起決定 setup 的結果，SDK-06a）。
+ * 電腦座位與沒有設定任何欄位的玩家，`attributes` 是空物件。
  */
 export interface SeatInit {
-  gender: Gender | null;
+  attributes: SeatAttributes;
 }
 
 export interface RulesetDef {
@@ -87,10 +99,12 @@ export interface GameModule<S, C, V, E> {
   id: string;
   rulesVersion: string;
   rulesets: RulesetDef[];
+  /** 選用：宣告玩家資料欄位（SDK-06）；沒有宣告就沒有任何設定介面 */
+  playerFields?: readonly PlayerFieldDef[];
   commandSchema: ZodType<C>;
 
   /**
-   * `seats` 長度等於 `seatCount`，由平台在開局時快照；沒有傳入（舊呼叫端、測試）時視為全部座位未填。
+   * `seats` 長度等於 `seatCount`，由平台在開局時快照；沒有傳入（舊呼叫端、測試）時視為全部座位未設定任何欄位。
    * 重播與狀態重建必須傳入同一份快照，確保結果一致（SDK-INV-02）。
    */
   setup(rulesetId: string, options: unknown, seatCount: number, seed: Uint8Array, seats?: SeatInit[]): S;

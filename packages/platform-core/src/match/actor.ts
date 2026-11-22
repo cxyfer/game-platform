@@ -4,7 +4,7 @@ import {
   seatViewer,
   SPECTATOR,
   type BotLevel,
-  type Gender,
+  type SeatAttributes,
   type Outcome,
   type Pending,
   type SeatId,
@@ -24,10 +24,10 @@ export interface MatchSeat {
   bot: BotLevel | null;
   name: string;
   /**
-   * 開局時的性別快照（P-REC-06）：真人座位在開局當下的設定，電腦座位與未填一律為 null；省略視為 null。
-   * 存進 match_seats.gender，setup、重播與重建都用這份，不會再讀 users.gender。
+   * 開局時的玩家資料快照（REC-06）：真人座位在開局當下、遊戲宣告過的欄位；電腦座位一律是空物件，省略視為空物件。
+   * 存進 match_seats.attributes，setup、重播與重建都用這份，不會再讀使用者目前的設定。
    */
-  gender?: Gender | null;
+  attributes?: SeatAttributes;
 }
 
 export interface MatchSettings {
@@ -163,8 +163,8 @@ export class MatchActor {
     this.rulesetId = init.rulesetId;
     this.rulesVersion = init.rulesVersion;
     this.settings = init.settings;
-    // 正規化性別快照：電腦座位固定為 null，省略視為未填
-    this.seats = init.seats.map((x) => ({ ...x, gender: x.bot ? null : (x.gender ?? null) }));
+    // 正規化玩家資料快照：電腦座位固定為空物件，省略視為沒有設定
+    this.seats = init.seats.map((x) => ({ ...x, attributes: x.bot ? {} : { ...(x.attributes ?? {}) } }));
     this.gameOptions = init.gameOptions;
     this.seed = seed;
     this.startedAt = init.startedAt;
@@ -204,7 +204,7 @@ export class MatchActor {
         .execute();
       await tx
         .insertInto('match_seats')
-        .values(a.seats.map((x) => ({ match_id: a.id, seat: x.seat, user_id: x.userId, bot_level: x.bot, name: x.name, result: null, team: null, stats: null, gender: x.gender ?? null })))
+        .values(a.seats.map((x) => ({ match_id: a.id, seat: x.seat, user_id: x.userId, bot_level: x.bot, name: x.name, result: null, team: null, stats: null, attributes: JSON.stringify(x.attributes ?? {}) })))
         .execute();
       await tx.insertInto('match_snapshots').values({ match_id: a.id, version: 0, state: JSON.stringify(a.s) }).execute();
     });
@@ -215,7 +215,7 @@ export class MatchActor {
   static async load(deps: MatchDeps, hooks: MatchHooks, row: MatchRow): Promise<MatchActor> {
     const opts = JSON.parse(row.options) as { settings: MatchSettings; gameOptions: unknown };
     const seatRows = await deps.db.selectFrom('match_seats').selectAll().where('match_id', '=', row.id).orderBy('seat').execute();
-    const seats: MatchSeat[] = seatRows.map((r) => ({ seat: r.seat, userId: r.user_id, bot: r.bot_level as BotLevel | null, name: r.name, gender: r.gender ?? null }));
+    const seats: MatchSeat[] = seatRows.map((r) => ({ seat: r.seat, userId: r.user_id, bot: r.bot_level as BotLevel | null, name: r.name, attributes: JSON.parse(r.attributes) as SeatAttributes }));
     const a = new MatchActor(
       deps,
       hooks,
@@ -276,9 +276,9 @@ export class MatchActor {
 
   // ─── 公開介面 ───
 
-  /** 傳給 `GameModule.setup` 的座位快照（與 match_seats.gender 一致） */
+  /** 傳給 `GameModule.setup` 的座位快照（與 match_seats.attributes 一致） */
   seatInit(): SeatInit[] {
-    return this.seats.map((x) => ({ gender: x.gender ?? null }));
+    return this.seats.map((x) => ({ attributes: { ...(x.attributes ?? {}) } }));
   }
 
   get humanSeats(): MatchSeat[] {

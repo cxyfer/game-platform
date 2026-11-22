@@ -28,7 +28,7 @@ const toy: GameModule<State, Cmd, View, never> = {
   setup(_r, _o, n, seed, seats) {
     const rng = rngStateFromSeed(seed);
     makeRng(rng).int(10);
-    return { n, received: seats ?? null, score: Array.from({ length: n }, (_, i) => (seats?.[i]?.gender === 'female' ? 1 : 0)), turn: 0, rng };
+    return { n, received: seats ?? null, score: Array.from({ length: n }, (_, i) => (seats?.[i]?.attributes.gender === 'female' ? 1 : 0)), turn: 0, rng };
   },
   pending: (s) => (s.turn >= s.n * 2 ? [] : [{ seat: s.turn % s.n, kind: 'pass', timeoutClass: 'decision' }]),
   apply(s, seat, cmd) {
@@ -43,10 +43,10 @@ const toy: GameModule<State, Cmd, View, never> = {
   hiddenFacts: () => [],
 };
 
-const SEATS: SeatInit[] = [{ gender: 'male' }, { gender: 'female' }, { gender: null }];
+const SEATS: SeatInit[] = [{ attributes: { gender: 'male' } }, { attributes: { gender: 'female' } }, { attributes: {} }];
 
 describe('SeatInit（setup 的第 5 個選用參數）', () => {
-  it('[SDK-01a] setupMatch／runScenario／replay 都把 spec.seats 傳給 setup', () => {
+  it('[SDK-01a][SDK-06a] setupMatch／runScenario／replay 都把 spec.seats 傳給 setup', () => {
     const spec = { rulesetId: 'toy@1', seatCount: 3, seed: seedBytes(4), seats: SEATS };
     expect(setupMatch(toy, spec).received).toEqual(SEATS);
     const run = runScenario(toy, { ...spec, steps: [{ seat: 0, cmd: { t: 'pass' } }] });
@@ -65,7 +65,7 @@ describe('SeatInit（setup 的第 5 個選用參數）', () => {
     const base = { rulesetId: 'toy@1', seatCount: 3, seed: seedBytes(4) };
     const live = replay(toy, { ...base, seats: SEATS }, cmds);
     expect(stateHash(replay(toy, { ...base, seats: structuredClone(SEATS) }, cmds))).toBe(stateHash(live));
-    expect(stateHash(replay(toy, { ...base, seats: SEATS.map(() => ({ gender: null })) }, cmds))).not.toBe(stateHash(live));
+    expect(stateHash(replay(toy, { ...base, seats: SEATS.map(() => ({ attributes: {} })) }, cmds))).not.toBe(stateHash(live));
     expect(stateHash(replay(toy, base, cmds))).not.toBe(stateHash(live));
   });
 
@@ -84,7 +84,7 @@ describe('SeatInit（setup 的第 5 個選用參數）', () => {
       games: 12,
       rulesetIds: ['toy@1'],
       seatCounts: [2, 3, 4],
-      seats: ({ seatCount, rng }) => Array.from({ length: seatCount }, () => ({ gender: rng.pick(['male', 'female', null] as const) })),
+      seats: ({ seatCount, rng }) => Array.from({ length: seatCount }, () => ({ attributes: ((g): Record<string, string> => (g ? { gender: g } : {}))(rng.pick(['male', 'female', null] as const)) })),
     });
     expect(rep.failures).toEqual([]);
     expect(rep.games).toBe(12);

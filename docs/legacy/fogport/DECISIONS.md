@@ -155,7 +155,7 @@
 | D-PLAT-37 | 網址結構：`/` 是平台首頁（列出安裝的遊戲），`/<gameId>` 是遊戲大廳，`/<gameId>/rules` 是該遊戲的規則；房間、對局、重播、個人頁、排行榜維持平台層級的路徑。平台佔用的頂層路徑列在 `@platform/protocol/routes` 的 `PLATFORM_PATHS`，遊戲 id 撞名的套件不載入；前端新增頂層路由要一併登記（`routes.test.ts` 會檢查）。原本大廳寫死 `config.games[0]`，改成依路徑取遊戲，排行榜在零款遊戲時顯示空狀態 | 遊戲放在 `ddddd.app/fogport`（D-OPS-03）；平台可以不裝任何遊戲（ADR-0005），首頁不能假設至少有一款 |
 | D-PLAT-35 | `view` 訊息加上 `rulesVersion`；前端依開局時的規則版本取 GameModule 算 legal（找不到那個版本就不提供操作，逾時由代打處理），重播也優先用對應版本 | 遊戲可以單獨更新後，進行中的對局可能跑在舊版本上（P-MATCH-06）；用新版本算 legal 會給出伺服器不接受的選項 |
 | D-PLAT-28 | 前端靜態檔：`/assets/*`（檔名帶 hash）長快取 immutable，找不到時回 404；其他路徑回 `index.html`，`no-cache` 且每次讀檔 | 部署後舊分頁要舊資產時若拿到 HTML，會出現難懂的 MIME 錯誤；index.html 不快取才能讓使用者拿到新版本 |
-| D-PLAT-38 | 玩家性別：`users.gender`（`male`／`female`／null），訪客與會員都可設定；`PATCH /api/me` 接受 `gender`；對局開始時寫入 `match_seats.gender` 快照，重播的 `ReplayResponse.seatInit` 會帶出座位性別。性別不是隱藏資訊，重播揭露視為可接受 | 使用者要求平台新增性別選項，讓「男性／女性」條件可以用玩家性別補足人物性別（D-CONT-10）；快照讓賽後重播與規則判定一致，不會因玩家之後改設定而變 |
+| D-PLAT-38 | 玩家性別：`users.gender`（`male`／`female`／null），訪客與會員都可設定；`PATCH /api/me` 接受 `gender`；對局開始時寫入 `match_seats.gender` 快照，重播的 `ReplayResponse.seatInit` 會帶出座位性別。性別不是隱藏資訊，重播揭露視為可接受 | 使用者要求平台新增性別選項，讓「男性／女性」條件可以用玩家性別補足人物性別（D-CONT-10）；快照讓賽後重播與規則判定一致，不會因玩家之後改設定而變 **【已一般化為遊戲宣告的玩家資料欄位（變更 generalize-player-attributes），本條不再維護】** |
 
 ## 介面（UI）
 
@@ -174,7 +174,7 @@
 | D-UI-09 | 練習與觀看電腦對局：大廳一鍵建立私人房並自動開始（`?autostart=1`）；觀看模式房主先起身成觀戰者 | PRD U5、G4：新手從進站到開局不需要理解房間流程 |
 | D-UI-12 | ART §9 的「事件 → 音效」掛點第一版延後實作，不加入音訊檔案也不改動 `GameClientModule`；以 `TableProps` 的 `events`／`eventSeq` 作為後續擴充點，並以 React `FogportTable` 與 `AssetGallery`（`/dev/assets`）取代 HTML 原型 A-05 | 既有實作已完成可互動牌桌與資產檢視頁，沒必要再維護離線 HTML 原型；音效屬第一版非必要項目，留待後續版本依事件串流掛接 |
 | D-UI-13 | 牌桌支援三種新決策：`offer`（可選觸發的同時詢問，顯示可發動的技能與略過）、`choose`（只顯示種類、張數與選項數，選牌走既有手牌介面）、`setup`（開局指定，對外與 choose 相同但標示為開局）；日誌新增 `offer`／`offer-closed`／`flip`／`skill`／`trigger`／`fizzle`／`win-claim`／`id-swap` 等事件；人物肖像與名稱改用新名冊（25 位） | 新引擎的決策與事件必須在 UI 有入口；不顯示 `offer` 會讓可選技能無法發動 |
-| D-UI-14 | 玩家性別設定放在個人資料頁與等待中的房間（`GenderField`），可選「未設定」；大廳座位與重播的開局資料會帶出性別 | D-PLAT-38；玩家需要一個地方改性別，且不強制填寫 |
+| D-UI-14 | 玩家性別設定放在個人資料頁與等待中的房間（`GenderField`），可選「未設定」；大廳座位與重播的開局資料會帶出性別 | D-PLAT-38；玩家需要一個地方改性別，且不強制填寫 **【已一般化為遊戲宣告的玩家資料欄位（變更 generalize-player-attributes），本條不再維護】** |
 
 ## 部署（OPS）
 

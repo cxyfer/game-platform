@@ -5,6 +5,7 @@ export * from './registry';
 export * from './bots';
 export * from './rating';
 export * from './identity';
+export * from './attributes';
 export { MatchActor, type MatchSeat, type MatchSettings, type Subscriber, type MatchDeps, type CommandSource } from './match/actor';
 export { MatchManager } from './match/manager';
 export { TIMING, TIME_BANK_MS, DEFAULT_PACING, UNTIMED_MIN_WINDOW_MS, isTimed, minWindowMs, type TimedPreset, type TimingPreset, type PacingSpec } from './match/timing';

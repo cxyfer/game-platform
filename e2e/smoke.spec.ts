@@ -98,23 +98,26 @@ test('語系切換與規則頁', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'How to win' })).toBeVisible();
 });
 
-test('訪客可以在個人頁設定性別（選填），重新整理後保留，也能改回不指定', async ({ page }) => {
+test('[ID-11][ID-11c] 訪客可以在個人頁設定遊戲宣告的玩家資料（選填），看得到遊戲的說明與平台的可見範圍提醒，重新整理後保留，也能改回不指定', async ({ page }) => {
   const errors = collectErrors(page);
   await page.goto('/');
   await expect(page.locator('.conn--open')).toBeAttached();
-  const me = (await (await page.request.get('/api/me')).json()) as { user: { id: string; gender: string | null } };
-  expect(me.user.gender).toBeNull();
+  type Me = { user: { id: string; attributes: Record<string, Record<string, string>> } };
+  const me = (await (await page.request.get('/api/me')).json()) as Me;
+  expect(me.user.attributes).toEqual({});
   await page.goto(`/u/${me.user.id}`);
   const group = page.getByRole('radiogroup', { name: '性別（選填）' });
-  // 預設不指定；文案說明用途與可見範圍
+  // 預設不指定；欄位旁有遊戲提供的用途說明，以及平台的可見範圍提醒
   await expect(group.getByRole('radio', { name: '不指定' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByText('只用於部分遊戲的人物技能判定')).toBeVisible();
+  await expect(page.getByText('同桌玩家可能看得到（含賽後重播）')).toBeVisible();
   await group.getByRole('radio', { name: '女' }).click();
   await expect(group.getByRole('radio', { name: '女' })).toHaveAttribute('aria-checked', 'true');
   await page.reload();
   await expect(page.getByRole('radiogroup', { name: '性別（選填）' }).getByRole('radio', { name: '女' })).toHaveAttribute('aria-checked', 'true');
-  expect(((await (await page.request.get('/api/me')).json()) as { user: { gender: string } }).user.gender).toBe('female');
+  expect(((await (await page.request.get('/api/me')).json()) as Me).user.attributes).toEqual({ sample: { gender: 'female' } });
   await page.getByRole('radiogroup', { name: '性別（選填）' }).getByRole('radio', { name: '不指定' }).click();
   await expect(page.getByRole('radiogroup', { name: '性別（選填）' }).getByRole('radio', { name: '不指定' })).toHaveAttribute('aria-checked', 'true');
+  expect(((await (await page.request.get('/api/me')).json()) as Me).user.attributes).toEqual({});
   expect(errors).toEqual([]);
 });

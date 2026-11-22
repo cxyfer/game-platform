@@ -1,4 +1,4 @@
-import type { Gender, MeResponse, UserPublic } from '@platform/protocol';
+import type { MeResponse, UserPublic } from '@platform/protocol';
 import { nickname } from '@platform/protocol';
 import type { Db, UserRow } from './db/schema';
 import { sha256, token, uuid, type Clock } from './util';
@@ -75,7 +75,6 @@ export class Identity {
       role: 'user',
       created_at: this.clock.now(),
       banned_at: null,
-      gender: null,
     };
     await this.db.insertInto('users').values(row).execute();
     return row;
@@ -132,25 +131,8 @@ export class Identity {
     return (await this.db.selectFrom('users').selectAll().where('id', '=', userId).executeTakeFirstOrThrow()) as UserRow;
   }
 
-  /**
-   * 設定或清除（null）玩家性別（P-ID-11）。訪客與會員一樣存在 users.gender，
-   * 訪客升級為會員時 user id 不變，所以設定會保留；進行中的對局用的是開局快照，不受影響。
-   */
-  async setGender(userId: string, gender: Gender | null): Promise<UserRow> {
-    await this.db.updateTable('users').set({ gender }).where('id', '=', userId).execute();
-    return (await this.db.selectFrom('users').selectAll().where('id', '=', userId).executeTakeFirstOrThrow()) as UserRow;
-  }
-
-  /** 開局時快照用：回傳每位使用者「目前」的性別；查不到的使用者視為未填 */
-  async gendersOf(userIds: readonly string[]): Promise<Map<string, Gender | null>> {
-    const out = new Map<string, Gender | null>(userIds.map((id) => [id, null]));
-    if (!userIds.length) return out;
-    const rows = await this.db.selectFrom('users').select(['id', 'gender']).where('id', 'in', [...userIds]).execute();
-    for (const r of rows) out.set(r.id, r.gender ?? null);
-    return out;
-  }
-
-  async me(user: UserRow): Promise<MeResponse> {
+  /** `attributes` 由呼叫端用 PlayerAttributes 取得（需要遊戲的欄位宣告才能過濾），身分模組不認識任何遊戲 */
+  async me(user: UserRow, attributes: MeResponse['user']['attributes'] = {}): Promise<MeResponse> {
     const creds = await this.db.selectFrom('credentials').select(['type', 'verified_at']).where('user_id', '=', user.id).execute();
     return {
       user: {
@@ -158,7 +140,7 @@ export class Identity {
         role: user.role,
         emailVerified: creds.some((c) => c.type === 'password' && c.verified_at !== null),
         credentials: creds.map((c) => c.type),
-        gender: user.gender ?? null,
+        attributes,
       },
     };
   }

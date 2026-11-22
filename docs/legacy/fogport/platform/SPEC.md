@@ -42,7 +42,7 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 | P-ID-08 | 會改變狀態的 HTTP 請求要檢查 `Origin`；WebSocket upgrade 要檢查 `Origin` 和 session |
 | P-ID-09 | 登入和註冊要限流；連續失敗時逐步增加延遲 |
 | P-ID-10 | 沒設定 SMTP 時停用 Email 註冊和重設密碼；OAuth 和訪客照常可用 |
-| P-ID-11 | 玩家性別（選填，`male`／`female`，預設未填）：訪客與會員都可以設定、隨時修改或清除。只用於「供部分遊戲的人物技能判定」：在開局時快照給遊戲模組（P-REC-06），遊戲自己決定怎麼用、怎麼公開；平台不得顯示在公開個人頁、排行榜、房間座位或對局的公開座位資訊，也不得影響配對。設定頁要說明用途與可見範圍（同桌玩家可見、含賽後重播）；開局當下的設定才算，進行中的對局不受之後的修改影響 |
+| P-ID-11 | 玩家性別（選填，`male`／`female`，預設未填）：訪客與會員都可以設定、隨時修改或清除。只用於「供部分遊戲的人物技能判定」：在開局時快照給遊戲模組（P-REC-06），遊戲自己決定怎麼用、怎麼公開；平台不得顯示在公開個人頁、排行榜、房間座位或對局的公開座位資訊，也不得影響配對。設定頁要說明用途與可見範圍（同桌玩家可見、含賽後重播）；開局當下的設定才算，進行中的對局不受之後的修改影響 **【已遷移至 `openspec/specs/id/spec.md`（變更 generalize-player-attributes），本條不再維護】** |
 
 ## 4. 房間與配對（P-ROOM）
 
@@ -167,7 +167,7 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 | P-REC-03 | 賽後重播可以選視角：任一座位，或全知 |
 | P-REC-04 | 觀看進行中的對局時，只看得到公開資訊（`viewer = spectator`） |
 | P-REC-05 | 保存期限：積分局永久保存，休閒局保存 90 天 |
-| P-REC-06 | 開局時把每個座位的玩家性別快照進對局紀錄（電腦座位與未填為 null），並以同一份快照呼叫 `GameModule.setup` 的 `seats`；伺服器重啟恢復、賽後重播（重播 API 的 `seatInit`）、測試重算都只用這份快照，不再讀使用者目前的設定，所以結果與即時對局完全一致 |
+| P-REC-06 | 開局時把每個座位的玩家性別快照進對局紀錄（電腦座位與未填為 null），並以同一份快照呼叫 `GameModule.setup` 的 `seats`；伺服器重啟恢復、賽後重播（重播 API 的 `seatInit`）、測試重算都只用這份快照，不再讀使用者目前的設定，所以結果與即時對局完全一致 **【已遷移至 `openspec/specs/rec/spec.md`（變更 generalize-player-attributes），本條不再維護】** |
 
 ## 10. 聊天與檢舉（P-CHAT）
 
@@ -190,13 +190,13 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 
 | 資料表 | 主要欄位 |
 |---|---|
-| `users` | id、display_name、kind（guest／member）、created_at、banned_at、gender（選填；P-ID-11） |
+| `users` | id、display_name、kind（guest／member）、created_at、banned_at、gender（選填；P-ID-11） **【gender 欄位已由變更 generalize-player-attributes 改成 `user_game_attributes` 與 `match_seats.attributes`】** |
 | `credentials` | user_id、type（password／google／discord）、subject、secret_hash、verified_at |
 | `sessions` | token_hash、user_id、created_at、last_seen_at、expires_at |
 | `rooms` | id、invite_code、host_user_id、game_id、ruleset_id、options、visibility、ranked、state |
 | `room_seats` | room_id、seat、user_id 或 bot_level、ready |
 | `matches` | id、room_id、game_id、rules_version、ruleset_id、options、seed（加密）、status、started_at、ended_at |
-| `match_seats` | match_id、seat、user_id 或 bot_level、outcome、gender（開局時的性別快照；P-REC-06） |
+| `match_seats` | match_id、seat、user_id 或 bot_level、outcome、gender（開局時的性別快照；P-REC-06） **【gender 欄位已由變更 generalize-player-attributes 改成 `user_game_attributes` 與 `match_seats.attributes`】** |
 | `match_commands` | match_id、version、seat、source（player／bot／timeout）、command_id、payload、created_at |
 | `match_snapshots` | match_id、version、state |
 | `ladders`、`seasons` | 排行榜與賽季定義 |

@@ -29,8 +29,8 @@
 | 方法 | 路徑 | Body | 說明 |
 |---|---|---|---|
 | POST | `/api/session` | `{}` | 有 session 就回目前使用者；沒有就建立訪客並設 cookie（D-PLAT-21） |
-| GET | `/api/me` | | `MeResponse`；`user.gender` 是本人的性別設定（`'male' \| 'female' \| null`），只有本人看得到，`UserPublic`（房間座位、`welcome`）、`/api/users/:id`、排行榜都不含性別（P-ID-11） |
-| PATCH | `/api/me` | `{ name?, gender? }`（至少一個） | 改暱稱（2–16 字、保留字與屏蔽字檢查，D-PLAT-17）與（或）性別：`gender` 為 `'male'`、`'female'`，`null` 表示清除，其他值回 400 `bad-request`；沒給的欄位維持原值，暱稱不合法時整個請求失敗、性別也不變。訪客也能用（P-ID-11） |
+| GET | `/api/me` | | `MeResponse`；`user.gender` 是本人的性別設定（`'male' \| 'female' \| null`），只有本人看得到，`UserPublic`（房間座位、`welcome`）、`/api/users/:id`、排行榜都不含性別（P-ID-11） **【性別相關部分已由變更 generalize-player-attributes 改成 `attributes`，見 `openspec/specs/id/spec.md`、`rec/spec.md`】** |
+| PATCH | `/api/me` | `{ name?, gender? }`（至少一個） | 改暱稱（2–16 字、保留字與屏蔽字檢查，D-PLAT-17）與（或）性別：`gender` 為 `'male'`、`'female'`，`null` 表示清除，其他值回 400 `bad-request`；沒給的欄位維持原值，暱稱不合法時整個請求失敗、性別也不變。訪客也能用（P-ID-11） **【性別相關部分已由變更 generalize-player-attributes 改成 `attributes`，見 `openspec/specs/id/spec.md`、`rec/spec.md`】** |
 | POST | `/api/auth/register` | `{ email, password }` | 把 Email＋密碼綁定到**目前的訪客帳號**，戰績保留；寄驗證信；輪換 session |
 | POST | `/api/auth/login` | `{ email, password }` | 連續失敗會逐步增加延遲；輪換 session |
 | POST | `/api/auth/logout` | `{}` | 刪除目前 session |
@@ -51,7 +51,7 @@
 | GET | `/api/rooms/by-code/:code` | 6 碼邀請碼 → `{ roomId }` |
 | GET | `/api/leaderboard?gameId=&family=&season=` | `{ gameId, families, family, seasons, season, rows: LeaderboardRow[] }`（`seasons` 每項為 `{ id, name, active }`）；只列已完成定級的玩家 |
 | GET | `/api/users/:id` | `ProfileResponse`：總戰績、各陣營／人物、各排行榜分數、最近對局 |
-| GET | `/api/matches/:id/replay` | `ReplayResponse`：seed（base64）＋指令日誌＋`seatInit`（開局時的座位快照，`[{ gender }]`，重算時要原樣傳給 `GameModule.setup` 的第 5 個參數，P-REC-06）；**只有結束或中止的對局**才提供（P-REC-02）。`seats`（公開座位資訊）不含性別 |
+| GET | `/api/matches/:id/replay` | `ReplayResponse`：seed（base64）＋指令日誌＋`seatInit`（開局時的座位快照，`[{ gender }]`，重算時要原樣傳給 `GameModule.setup` 的第 5 個參數，P-REC-06）；**只有結束或中止的對局**才提供（P-REC-02）。`seats`（公開座位資訊）不含性別 **【性別相關部分已由變更 generalize-player-attributes 改成 `attributes`，見 `openspec/specs/id/spec.md`、`rec/spec.md`】** |
 | POST | `/api/reports` | `{ targetUserId, matchId?, messageId?, reason }` |
 
 ### 管理（P-ADM，需要 admin）

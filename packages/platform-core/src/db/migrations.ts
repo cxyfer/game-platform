@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { Migrator, type Migration, type MigrationProvider } from 'kysely/migration';
 
 /** 方言中立的 migration：只用 text、integer、bigint、double precision */
@@ -251,7 +251,48 @@ const m0002: Migration = {
   },
 };
 
-export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002 };
+/** 從 0002 搬資料時，舊的性別欄位對應到的遊戲 id（只在資料搬移用；平台其他地方不認識它） */
+const LEGACY_GENDER_GAME = 'fogport';
+
+/**
+ * 玩家資料由遊戲宣告（ID-11、REC-06）：
+ * - user_game_attributes：每位使用者在每款遊戲的欄位值（鍵 → 單一選項）；清除就是刪列
+ * - match_seats.attributes：開局時的快照（JSON 文字，只含遊戲宣告過、玩家有設定的欄位），重播與重建只讀這一欄
+ * 取代 0002 的 users.gender 與 match_seats.gender：舊的性別值搬成 fogport 的 gender 欄位。
+ */
+const m0003: Migration = {
+  async up(db: Kysely<any>) {
+    await db.schema
+      .createTable('user_game_attributes')
+      .addColumn('user_id', 'text', (c) => c.notNull().references('users.id'))
+      .addColumn('game_id', 'text', (c) => c.notNull())
+      .addColumn('key', 'text', (c) => c.notNull())
+      .addColumn('value', 'text', (c) => c.notNull())
+      .addPrimaryKeyConstraint('user_game_attributes_pk', ['user_id', 'game_id', 'key'])
+      .execute();
+    await db.schema.alterTable('match_seats').addColumn('attributes', 'text', (c) => c.notNull().defaultTo('{}')).execute();
+    await sql`insert into user_game_attributes (user_id, game_id, "key", "value") select id, ${sql.lit(LEGACY_GENDER_GAME)}, 'gender', gender from users where gender is not null`.execute(db);
+    // 性別只有 male／female 兩個值，直接拼 JSON 即可
+    await sql`update match_seats set attributes = '{"gender":"' || gender || '"}' where gender is not null`.execute(db);
+    await db.schema.alterTable('match_seats').dropColumn('gender').execute();
+    await db.schema.alterTable('users').dropColumn('gender').execute();
+  },
+  async down(db: Kysely<any>) {
+    await db.schema.alterTable('users').addColumn('gender', 'text').execute();
+    await db.schema.alterTable('match_seats').addColumn('gender', 'text').execute();
+    // 只有 fogport 的 gender 能還原；其他遊戲的欄位在 down 時會被丟棄
+    await sql`update users set gender = (select a."value" from user_game_attributes a where a.user_id = users.id and a.game_id = ${sql.lit(LEGACY_GENDER_GAME)} and a."key" = 'gender')`.execute(db);
+    const rows = await db.selectFrom('match_seats').select(['match_id', 'seat', 'attributes']).where('attributes', '!=', '{}').execute();
+    for (const r of rows) {
+      const gender = (JSON.parse(r.attributes) as Record<string, unknown>).gender;
+      if (typeof gender === 'string') await db.updateTable('match_seats').set({ gender }).where('match_id', '=', r.match_id).where('seat', '=', r.seat).execute();
+    }
+    await db.schema.alterTable('match_seats').dropColumn('attributes').execute();
+    await db.schema.dropTable('user_game_attributes').execute();
+  },
+};
+
+export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003 };
 
 class InlineProvider implements MigrationProvider {
   async getMigrations() {

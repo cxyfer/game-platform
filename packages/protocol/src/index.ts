@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { GENDERS, type Gender } from './gender';
 
 /**
  * 平台 wire 協定（SPEC §6、docs/platform/API.md）。
@@ -14,8 +13,6 @@ export const LOCALES = ['zh-TW', 'en'] as const;
 export const id = z.string().min(1).max(64);
 export const seat = z.number().int().min(0).max(15);
 export const botLevel = z.enum(BOT_LEVELS);
-export const gender = z.enum(GENDERS);
-export { GENDERS, type Gender };
 
 export const roomSettings = z.strictObject({
   gameId: z.string().min(1).max(32),
@@ -214,12 +211,17 @@ export const nickname = z
   .regex(/^[\p{L}\p{N}_\- ·]+$/u);
 
 /**
- * 修改個人資料：暱稱與性別至少給一個；`gender: null` 表示清除（P-ID-11）。
- * 沒給的欄位維持原值。
+ * 玩家資料的修改：`{ [遊戲 id]: { [欄位鍵]: 選項 | null } }`，`null` 表示清除（ID-11）。
+ * 遊戲、欄位與選項是否存在由伺服器依遊戲的宣告驗證。
+ */
+export const attributesPatch = z.record(z.string().min(1).max(32), z.record(z.string().min(1).max(32), z.string().min(1).max(64).nullable()));
+
+/**
+ * 修改個人資料：暱稱與玩家資料至少給一個，沒給的欄位維持原值（ID-11）。
  */
 export const patchMeBody = z
-  .strictObject({ name: z.string().max(64).optional(), gender: gender.nullable().optional() })
-  .refine((b) => b.name !== undefined || b.gender !== undefined);
+  .strictObject({ name: z.string().max(64).optional(), attributes: attributesPatch.optional() })
+  .refine((b) => b.name !== undefined || b.attributes !== undefined);
 
 export const credentialsBody = z.strictObject({
   email: z.email().max(254),
@@ -244,6 +246,8 @@ export interface PublicConfig {
     id: string;
     rulesVersion: string;
     rulesets: Array<{ id: string; family: string; nameKey: string; seats: { min: number; max: number }; rankedEligible: boolean }>;
+    /** 遊戲宣告的玩家資料欄位（SDK-06）；沒有宣告就是空陣列 */
+    playerFields: Array<{ key: string; options: string[]; labelKey: string; hintKey: string }>;
   }>;
   season: { id: string; name: string } | null;
 }
@@ -253,8 +257,8 @@ export interface MeResponse {
     role: 'user' | 'admin';
     emailVerified: boolean;
     credentials: Array<'password' | 'google' | 'discord'>;
-    /** 只有本人看得到；不出現在 UserPublic、公開個人頁、排行榜與房間座位（P-ID-11） */
-    gender: Gender | null;
+    /** 玩家資料 `{ [遊戲 id]: { [欄位鍵]: 選項 } }`，只含目前宣告的欄位；只有本人看得到，不出現在 UserPublic、公開個人頁、排行榜與房間座位（ID-11b） */
+    attributes: Record<string, Record<string, string>>;
   };
 }
 
@@ -297,10 +301,10 @@ export interface ReplayResponse {
   seed: string;
   seats: MatchSeatPublic[];
   /**
-   * 開局時的座位快照，重算時傳給 `GameModule.setup` 的第 5 個參數（P-REC-06）。
-   * 刻意與 `seats` 分開：公開座位資訊不含性別，由遊戲自己決定怎麼公開。
+   * 開局時的座位快照，重算時傳給 `GameModule.setup` 的第 5 個參數（REC-06）。
+   * 刻意與 `seats` 分開：公開座位資訊不含玩家資料，由遊戲自己決定怎麼公開。
    */
-  seatInit: Array<{ gender: Gender | null }>;
+  seatInit: Array<{ attributes: Record<string, string> }>;
   commands: Array<{ version: number; seat: number; source: string; payload: unknown; at: number }>;
   outcome: unknown | null;
   status: string;

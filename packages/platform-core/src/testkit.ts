@@ -7,6 +7,7 @@ import { Kysely, SqliteDialect } from 'kysely';
 import { InlineBotRunner } from './bots';
 import { migrate } from './db/migrations';
 import type { DB, Db } from './db/schema';
+import { PlayerAttributes } from './attributes';
 import { Identity, type Mailer, type PasswordHasher } from './identity';
 import { Lobby } from './lobby';
 import type { MatchDeps, Subscriber } from './match/actor';
@@ -73,6 +74,7 @@ export interface World {
   deps: MatchDeps;
   matches: MatchManager;
   identity: Identity;
+  attributes: PlayerAttributes;
   lobby: Lobby;
   mailer: OutboxMailer;
   online: Set<string>;
@@ -97,9 +99,10 @@ export async function world(pacing: Partial<PacingSpec> = {}): Promise<World> {
   const mailer = new OutboxMailer();
   const identity = new Identity(db, clock, fakeHasher, mailer, 'http://localhost:5173');
   const online = new Set<string>();
-  const lobby = new Lobby({ db, registry, matches, identity, clock, log: silentLogger, isOnline: (u) => online.has(u) });
+  const attributes = new PlayerAttributes(db, registry);
+  const lobby = new Lobby({ db, registry, matches, identity, attributes, clock, log: silentLogger, isOnline: (u) => online.has(u) });
   await ensureSeason(db, 'sample', ['sample/solo', 'sample/teams'], clock.now());
-  return { db, clock, registry, deps, matches, identity, lobby, mailer, online };
+  return { db, clock, registry, deps, matches, identity, attributes, lobby, mailer, online };
 }
 
 export async function guest(w: World): Promise<UserPublic> {
