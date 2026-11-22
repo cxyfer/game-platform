@@ -32,7 +32,7 @@
 | 6 | `add-external-game-servers` | P3 | EXT（新） | 完整 | 未開始 |
 | 7 | `add-suspend-resume` | P4 | MATCH、PKG（新） | 完整 | 草稿（見下） |
 | 8 | `add-remote-rules-service` | P5 | REMOTE（新）、MATCH | 完整（新增跨語言協定） | 草稿（見下） |
-| 9 | `specify-hosted-module` | P1 | SDK（新） | 完整（SDK 契約） | 草稿（見下） |
+| 9 | `specify-hosted-module` | P1 | SDK（新） | 完整（SDK 契約） | 提案已起草（`openspec/changes/specify-hosted-module`），待使用者審 spec 後實作 |
 
 變更 9 是後來補上的，編號排在最後，但排在變更 2 之後、變更 3 之前：變更 3 會改 SDK 契約，要等 SDK spec 先建立。
 
@@ -110,6 +110,8 @@
 | MATCH-01～06：指令去重、版本檢查、違規回傳錯誤、未提交的結果不推送、快照與重啟恢復、對局固定在開局的規則版本 | Fogport `platform/SPEC.md` §5.1 | 暫存與恢復會動到 MATCH-05、06。如果變更 8 先做，改由變更 8 遷移 |
 
 ## 變更 9 草稿：託管模組的 SDK 契約（`specify-hosted-module`）
+
+> 已展開成 `openspec/changes/specify-hosted-module/`，以該處的 spec 為準；實作時刪除這一節（tasks 3.2）。下表是展開前的草稿，編號與切分已有調整。
 
 依 ADR-0002 第 1 點。託管模組是現有的接入方式，行為已經存在，但規則只寫在 Fogport 的舊文件裡。這個變更只把 SDK 契約遷移成正式 spec，不改行為，因為變更 3 會改它，katan 接入也依賴它。託管模組的其他部分（對局流程、斷線代打、套件載入）跟著會動到它們的變更一起遷移，見變更 7、8。編號是暫定的。
 
