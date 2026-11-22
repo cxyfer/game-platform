@@ -1,0 +1,48 @@
+# CLAUDE.md
+
+本檔記開發流程的方式與 spec 規則。全域規則見 `~/.claude/CLAUDE.md`。
+
+## 開發流程
+
+採 SDD（spec-driven development），用 OpenSpec 管理 spec。
+
+1. **spec 先行**：行為變更先改 spec，再寫程式；spec 是需求的唯一來源。
+2. **一個變更走完整流程**：explore（可選）→ propose → 使用者審 spec 差異 → apply（測試先行）→ 驗證 → 合併後 archive。
+3. **審查關卡**：使用者審過 spec 差異與契約變更前，不寫實作程式碼。
+4. **測試對應 spec**：測試要能追溯到 spec 的需求，由 CI 檢查（見「追溯」）。
+5. **契約單一來源**：平台與遊戲之間的契約由程式內的 schema 產生（見「契約」）。
+6. **舊文件只當素材**：Fogport 的舊 spec 不整批轉換，只遷移要動的領域，並在舊文件該章標註已遷移，避免兩份來源並存。
+7. **不假設未建立的東西存在**：缺少的目錄、腳本、CI 先回報，不當作已存在。
+
+## Spec 規則
+
+### 格式
+
+- 需求與情境寫在 `openspec/specs/<domain>/spec.md`，變更寫在 `openspec/changes/<name>/`；情境用 Given/When/Then，不另外維護 `.feature`。
+- 繁體中文敘述；`### Requirement:`、`#### Scenario:` 標題、`SHALL`／`MUST`、`GIVEN`／`WHEN`／`THEN` 保持英文（OpenSpec 驗證依賴英文結構）。
+- 一條需求一個 `SHALL`；有多個子句就拆開，編號加字母（`MATCH-20a`）。
+- 只寫可觀察的行為，不寫函式庫、類別名稱、實作步驟（放 `design.md`、`tasks.md`）；每條需求至少一個能寫成自動化測試的情境。
+- 涉及 API、契約、跨 repo 的變更用完整 spec，其餘用輕量 spec。
+
+### 編號
+
+- 需求標題以編號開頭：`### Requirement: ROOM-04 房主離開時移交`。
+- 格式 `<領域>-<兩位數>`，領域代號對應 `openspec/specs/` 的資料夾；舊文件的編號（如 P-ROOM-04）遷移時保留數字。
+- 尚未驗證：標題變動是否影響 MODIFIED 的比對，第一個變更時實測，結果補在這裡。
+
+### 追溯
+
+- 測試標題帶需求編號：`[ROOM-04] 房主離開時移交給最早入座的真人`。
+- CI 檢查（待建立）：spec 裡每個編號至少有一個測試引用；測試引用的編號必須存在於 spec。
+- 規則與計算類（積分、成就）用 vitest 加 `fast-check`；跨頁面流程用 Playwright。
+
+### 契約
+
+- zod schema 是單一來源；JSON Schema、OpenAPI、AsyncAPI 由腳本產生，不手改；CI 以「重新產生後 `git diff` 為空」檢查。
+- 契約有版本，和 SDK 的 `format`／`SDK_VERSION` 對應；改動契約要遞增版本並走完整 spec。
+- 遊戲 repo 依賴有版本的 SDK 與契約，不直接 import 平台內部程式碼。
+
+## Git
+
+- 一個變更對應一個 worktree、一個 PR；變更資料夾與程式碼放在同一個 PR。
+- 其餘沿用全域規則；本專案尚未授權自動 merge，須使用者明確授權。
