@@ -4,8 +4,9 @@ import type { BotProvider, GameModule } from './types';
  * 遊戲套件格式版本（ADR-0005、GAME_MODULE §9）。
  * 前端共用模組的大版本（React 19、ui-kit v1）綁在這裡：任何一個的介面改變就遞增，所有遊戲重新建置。
  * 2：座位快照由 `{ gender }` 改成 `{ attributes }`，遊戲以 `playerFields` 宣告玩家資料欄位（SDK-06b）。
+ * 3：對局結果的統計鍵必須由 `statKeys` 宣告（SDK-07、SDK-07b）；未宣告的鍵在結算時被丟棄。
  */
-export const SDK_VERSION = 2;
+export const SDK_VERSION = 3;
 
 /** 前端共用模組：一律由平台提供單一份，遊戲建置時不能自己打包 */
 export const SHARED_MODULES = ['react', 'react-dom', 'react/jsx-runtime', '@platform/ui-kit'] as const;

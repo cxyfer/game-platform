@@ -248,6 +248,8 @@ export interface PublicConfig {
     rulesets: Array<{ id: string; family: string; nameKey: string; seats: { min: number; max: number }; rankedEligible: boolean }>;
     /** 遊戲宣告的玩家資料欄位（SDK-06）；沒有宣告就是空陣列 */
     playerFields: Array<{ key: string; options: string[]; labelKey: string; hintKey: string }>;
+    /** 遊戲宣告的統計鍵（SDK-07）；沒有宣告就是空陣列 */
+    statKeys: Array<{ key: string; kind: 'category' | 'number'; labelKey: string }>;
   }>;
   season: { id: string; name: string } | null;
 }

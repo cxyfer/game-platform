@@ -2,6 +2,7 @@ import { canonical, deepFreeze, stateHash } from '../canonical';
 import { makeRng, rngFromInt, type Rng } from '../rng';
 import type { GameModule, Pending, SeatId, SeatInit } from '../types';
 import { seatViewer } from '../types';
+import { describeStatProblem, statProblems } from '../stats';
 import { checkRedaction } from './redaction';
 import { replay, type LoggedCommand, type MatchSpec } from './replay';
 
@@ -118,7 +119,7 @@ export function seedBytes(n: number): Uint8Array {
   return b;
 }
 
-/** 大量隨機對局，自動檢查 SDK-INV-01～08 */
+/** 大量隨機對局，自動檢查 SDK-INV-01～08，以及結果的統計鍵宣告（SDK-07a） */
 export function fuzz<S, C, V, E>(m: GameModule<S, C, V, E>, opts: FuzzOptions<S, C>): FuzzReport {
   const rng = rngFromInt(opts.seed ?? 1);
   const maxSteps = opts.maxSteps ?? 5000;
@@ -168,6 +169,11 @@ export function fuzz<S, C, V, E>(m: GameModule<S, C, V, E>, opts: FuzzOptions<S,
       if (outcome) {
         if (pending.length) fail('SDK-INV-08', step, `outcome set but ${pending.length} pending`);
         report.summaries[outcome.summaryKey] = (report.summaries[outcome.summaryKey] ?? 0) + 1;
+        // 統計鍵檢查（SDK-07a）：獨立的名稱，不併入 SDK-INV 表
+        for (const [seat, stats] of Object.entries(outcome.stats ?? {})) {
+          const problems = statProblems(m.statKeys, stats);
+          if (problems.length) fail('SDK-STAT', step, `seat ${seat} stats: ${problems.map(describeStatProblem).join(', ')} (seed ${opts.seed ?? 1}, game ${g})`);
+        }
         finished = true;
         break;
       }

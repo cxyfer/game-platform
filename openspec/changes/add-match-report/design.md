@@ -85,7 +85,7 @@ migration `0004_match_reports`：
 
 ### 6. 統計宣告與報告驗證
 
-- `GameModule` 多一個選用的 `statKeys`：每項 `key`、`kind`（`category`＝字串類別；`number`＝有限數字）、`labelKey`（顯示名稱的 i18n key，類別值 `v` 的顯示文字是 `${labelKey}.${v}`，由遊戲前端提供，與 `playerFields` 一致）。沒有宣告就沒有統計。
+- `GameModule` 多一個選用的 `statKeys`：每項 `key`、`kind`（`category`＝字串類別；`number`＝有限數字）、`labelKey`（統計鍵顯示名稱的 i18n key，字串放在遊戲前端的 messages，與 `playerFields` 一致；類別值的顯示文字沿用遊戲前端既有的 `formatStat`）。沒有宣告就沒有統計。
 - 為什麼要帶種類：個人戰績需要「類別」才能一般化成各值的局數與勝率；成就的計數器（變更 5）需要「數值」才能累計；REPORT-04 的驗證也要涵蓋值的種類。
 - **結算入口**遇到未宣告的鍵或種類不符的值，整份拒絕（REPORT-04）。**託管模組由平台自己組報告**，遊戲的 bug 不能讓已經走到終局的對局卡住（沒有人能重送），所以組報告時丟棄未宣告的鍵與種類不符的值、記錄錯誤（REPORT-04a）。平台用不到未宣告的鍵（個人戰績與成就都只看宣告過的鍵），所以丟棄不損失平台能用的資訊。
 - 測試工具多檢查「結果的統計鍵都已宣告、種類相符」（SDK-07a），在測試時抓出 bug；它以獨立需求新增，不放進 SDK-02 的不變式表格：不修改既有條目（本變更沒有 MODIFIED），也不讓 ROADMAP REMOTE-15 的「SDK-INV-01～08」失準。

@@ -37,6 +37,24 @@ export interface SeatInit {
   attributes: SeatAttributes;
 }
 
+/**
+ * 遊戲宣告的統計鍵種類（SDK-07）：
+ * `category`＝字串類別（例如陣營，個人戰績依各值分項）；`number`＝有限數字（例如得分，成就的計數器用）。
+ */
+export type StatKind = 'category' | 'number';
+
+/**
+ * 遊戲宣告的統計鍵（SDK-07）：對局結果與結算報告裡的統計只能用宣告過的鍵，值的種類要與宣告相符。
+ * `labelKey` 是顯示名稱的 i18n key（放在遊戲前端的 messages）；類別值的顯示文字沿用遊戲前端的 `formatStat`。
+ */
+export interface StatKeyDef {
+  key: string;
+  kind: StatKind;
+  labelKey: string;
+}
+
+export type StatValue = string | number;
+
 export interface RulesetDef {
   /** 例如 'sample/solo@1' */
   id: string;
@@ -76,7 +94,7 @@ export interface OutcomeSeat {
 
 export interface Outcome {
   seats: OutcomeSeat[];
-  /** 例如陣營、人物 */
+  /** 每個座位的統計；鍵必須是 `GameModule.statKeys` 宣告過的，值的種類要相符（SDK-07、SDK-07a） */
   stats?: Record<SeatId, Record<string, string | number>>;
   summaryKey: string;
 }
@@ -101,6 +119,8 @@ export interface GameModule<S, C, V, E> {
   rulesets: RulesetDef[];
   /** 選用：宣告玩家資料欄位（SDK-06）；沒有宣告就沒有任何設定介面 */
   playerFields?: readonly PlayerFieldDef[];
+  /** 選用：宣告對局結果會回報哪些統計鍵（SDK-07）；沒有宣告就不能帶任何統計 */
+  statKeys?: readonly StatKeyDef[];
   commandSchema: ZodType<C>;
 
   /**

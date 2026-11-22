@@ -1,4 +1,4 @@
-import type { PlayerFieldDef, SeatAttributes } from '@platform/game-sdk';
+import type { PlayerFieldDef, SeatAttributes, StatKeyDef } from '@platform/game-sdk';
 import type { Db } from './db/schema';
 import type { GameRegistry } from './registry';
 
@@ -13,6 +13,11 @@ export class AttributeError extends Error {
 /** 公開設定帶出的欄位宣告（SDK-06）：沒有宣告就是空陣列 */
 export function publicPlayerFields(module: { playerFields?: readonly PlayerFieldDef[] }): Array<{ key: string; options: string[]; labelKey: string; hintKey: string }> {
   return (module.playerFields ?? []).map((f) => ({ key: f.key, options: [...f.options], labelKey: f.labelKey, hintKey: f.hintKey }));
+}
+
+/** 公開設定帶出的統計鍵宣告（SDK-07）：沒有宣告就是空陣列 */
+export function publicStatKeys(module: { statKeys?: readonly StatKeyDef[] }): Array<{ key: string; kind: 'category' | 'number'; labelKey: string }> {
+  return (module.statKeys ?? []).map((k) => ({ key: k.key, kind: k.kind, labelKey: k.labelKey }));
 }
 
 /** `{ [遊戲 id]: { [欄位鍵]: 選項 } }` */

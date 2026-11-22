@@ -240,6 +240,8 @@ export const sample: GameModule<SampleState, SampleCmd, SampleView, SampleEvent>
   rulesVersion: RULES_VERSION,
   rulesets: RULESETS,
   // 驗證遊戲宣告一個單選欄位（SDK-06），走完設定 → 快照 → 開局 → 重播的整條路徑
+  // 對局結果回報每個座位的得分（SDK-07）
+  statKeys: [{ key: 'score', kind: 'number', labelKey: 'sample.stat.score' }],
   playerFields: [{ key: 'gender', options: ['male', 'female'], labelKey: 'sample.field.gender', hintKey: 'sample.field.gender.hint' }],
   commandSchema,
   setup,

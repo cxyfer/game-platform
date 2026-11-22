@@ -1,7 +1,7 @@
 import { sampleBots } from '@sample/bots';
 import { sample } from '@sample/rules';
 import { describe, expect, it } from 'vitest';
-import { AttributeError, publicPlayerFields, type AttributesPatch } from './attributes';
+import { AttributeError, publicPlayerFields, publicStatKeys, type AttributesPatch } from './attributes';
 import { IdentityError, publicUser, validateNickname } from './identity';
 import { computeRatings, displayScore, DEFAULT_MU, DEFAULT_SIGMA, nextSeason, seasonReset } from './rating';
 import { world } from './testkit';
@@ -110,6 +110,13 @@ describe('帳號與身分（P-ID）', () => {
     // 公開設定的欄位清單：沒有宣告是空陣列，有宣告的帶出鍵、選項與說明 key（SDK-06）
     expect(publicPlayerFields(w.registry.current('bare')!.module)).toEqual([]);
     expect(publicPlayerFields(w.registry.current('sample')!.module)).toEqual([{ key: 'gender', options: ['male', 'female'], labelKey: 'sample.field.gender', hintKey: 'sample.field.gender.hint' }]);
+  });
+
+  it('[SDK-07] 沒有宣告統計鍵的遊戲，公開設定的統計鍵清單是空的；有宣告的帶出名稱、種類與顯示文字 key', async () => {
+    const w = await world();
+    const bare = { ...sample, id: 'bare', statKeys: undefined };
+    expect(publicStatKeys(bare)).toEqual([]);
+    expect(publicStatKeys(w.registry.current('sample')!.module)).toEqual([{ key: 'score', kind: 'number', labelKey: 'sample.stat.score' }]);
   });
 
   it('snapshot：回傳目前的設定，未設定與不存在的使用者都是空物件', async () => {

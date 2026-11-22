@@ -2,10 +2,10 @@
 
 ## 1. SDK 契約：統計鍵宣告
 
-- [ ] 1.1 先寫失敗的測試：[SDK-07] 模組宣告統計鍵後公開設定帶出名稱、種類與顯示文字 key，沒宣告時清單為空；再在 `GameModule` 加上選用的 `statKeys`（`category`／`number`）與公開設定的欄位；用 `pnpm test` 與 `pnpm typecheck` 確認通過
-- [ ] 1.2 先寫失敗的測試：[SDK-07a] 結果含未宣告的鍵、數值鍵填字串，隨機對局檢查失敗並回報鍵與 seed；再在測試工具的 `fuzz` 加上統計檢查（失敗項目用獨立名稱，不併入 SDK-INV 表）；用 `pnpm test` 確認通過
-- [ ] 1.3 先寫失敗的測試：[SDK-07b] 格式 2 的套件被跳過並記錄錯誤、其他遊戲照常上架；再把 `SDK_VERSION` 遞增為 3（更新 `package.ts` 的版本註解、`@platform/game-build` 與既有的套件測試）；用 `pnpm test` 確認通過
-- [ ] 1.4 驗證遊戲宣告數值統計鍵 `score`（目前輸出的統計），更新它的規則測試與 `fuzz` 設定；用 `pnpm test` 確認通過
+- [x] 1.1 先寫失敗的測試：[SDK-07] 模組宣告統計鍵後公開設定帶出名稱、種類與顯示文字 key，沒宣告時清單為空；再在 `GameModule` 加上選用的 `statKeys`（`category`／`number`）與公開設定的欄位；用 `pnpm test` 與 `pnpm typecheck` 確認通過
+- [x] 1.2 先寫失敗的測試：[SDK-07a] 結果含未宣告的鍵、數值鍵填字串，隨機對局檢查失敗並回報鍵與 seed；再在測試工具的 `fuzz` 加上統計檢查（失敗項目用獨立名稱，不併入 SDK-INV 表）；用 `pnpm test` 確認通過
+- [x] 1.3 先寫失敗的測試：[SDK-07b] 格式 2 的套件被跳過並記錄錯誤、其他遊戲照常上架；再把 `SDK_VERSION` 遞增為 3（更新 `package.ts` 的版本註解、`@platform/game-build` 與既有的套件測試）；用 `pnpm test` 確認通過
+- [x] 1.4 驗證遊戲宣告數值統計鍵 `score`（目前輸出的統計），更新它的規則測試與 `fuzz` 設定；用 `pnpm test` 確認通過
 
 ## 2. 報告契約與 `contracts/`
 

@@ -90,6 +90,17 @@ describe('i18n 對等（G8）', () => {
     expect(fields).toBeGreaterThan(0);
   });
 
+  it('[SDK-07] 遊戲宣告的統計鍵，顯示名稱都有繁中與英文字串', () => {
+    let keys = 0;
+    for (const g of GAMES) {
+      for (const k of g.rules.at(-1)?.statKeys ?? []) {
+        keys++;
+        for (const locale of ['zh-TW', 'en'] as const) expect(k.labelKey in g.messages[locale], `${g.id} ${k.key} ${locale}`).toBe(true);
+      }
+    }
+    expect(keys).toBeGreaterThan(0);
+  });
+
   it('程式碼裡寫死的 key 都有字串', () => {
     const files = source('apps/web/src', ...GAMES.map((g) => `games/${g.id}/client/src`));
     const missing: string[] = [];

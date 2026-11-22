@@ -74,11 +74,11 @@ function recordingLogger() {
 }
 
 describe('遊戲套件載入（ADR-0005）', () => {
-  it('[SDK-06b] 只載入合格的套件（格式版本必須等於平台支援的版本，舊格式與新格式都跳過），其他的跳過並記錄原因（D-PLAT-30）', async () => {
+  it('[SDK-06b][SDK-07b] 只載入合格的套件（格式版本必須等於平台支援的版本，舊格式與新格式都跳過），其他的跳過並記錄原因（D-PLAT-30）', async () => {
     const dir = tmp();
     writePackage({ dir, name: 'toy' });
     writePackage({ dir, name: 'future', manifest: { id: 'future', format: SDK_VERSION + 1 } });
-    writePackage({ dir, name: 'legacy', manifest: { id: 'legacy', format: SDK_VERSION - 1 } }); // 舊格式（SDK-06b）
+    writePackage({ dir, name: 'legacy', manifest: { id: 'legacy', format: SDK_VERSION - 1 } }); // 舊格式（SDK-06b、SDK-07b）
     writePackage({ dir, name: 'renamed' }); // 目錄名稱與 id 不符
     writePackage({ dir, name: 'nomodules', manifest: { id: 'nomodules' }, server: 'export default {};' });
     writePackage({ dir, name: 'noclient', manifest: { id: 'noclient' }, clientFiles: [] });
@@ -99,7 +99,9 @@ describe('遊戲套件載入（ADR-0005）', () => {
     expect(Object.keys(skipped).sort()).toEqual(['admin', 'empty', 'escape', 'future', 'legacy', 'noclient', 'nomodules', 'renamed']);
     expect(skipped.admin).toMatch(/reserved by the platform/);
     expect(skipped.future).toMatch(/unsupported package format/);
-    expect(skipped.legacy).toMatch(/unsupported package format 1 /);
+    // 統計宣告使格式遞增為 3（SDK-07b）：格式 2 的套件被跳過
+    expect(SDK_VERSION).toBe(3);
+    expect(skipped.legacy).toMatch(/unsupported package format 2 /);
     expect(skipped.renamed).toMatch(/does not match game id/);
     expect(skipped.nomodules).toMatch(/modules/);
     expect(skipped.noclient).toMatch(/client file is missing/);

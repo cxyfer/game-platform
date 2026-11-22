@@ -299,6 +299,12 @@ describe('玩家資料（ID-11 系列、REC-06、SDK-06）', () => {
     expect(cfg.games.find((g: { id: string }) => g.id === 'sample').playerFields).toEqual([SAMPLE_FIELD]);
   });
 
+  it('[SDK-07] 公開設定帶出遊戲宣告的統計鍵（名稱、種類、顯示文字 key）', async () => {
+    const { base } = await boot();
+    const cfg = (await new Client(base).req('GET', '/api/config')).json;
+    expect(cfg.games.find((g: { id: string }) => g.id === 'sample').statKeys).toEqual([{ key: 'score', kind: 'number', labelKey: 'sample.stat.score' }]);
+  });
+
   it('[ID-11] 訪客可以設定、清除；非法值、未知欄位與遊戲被拒絕；暱稱失敗時玩家資料不變，玩家資料不合法時暱稱也不變', async () => {
     const { base } = await boot();
     const c = new Client(base);
