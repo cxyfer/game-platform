@@ -595,15 +595,20 @@ export class MatchActor {
 
   private armClock(seat: SeatId, c: SeatClock): void {
     c.handle?.cancel();
-    const left = c.start + c.baseMs + (this.banks[seat]! - c.charged) - this.deps.clock.now();
+    // 截止點 ＝ 時鐘開始 ＋ 基本時間 ＋ 這個回合開始時的銀行（MATCH-10b）：目前的銀行已經扣掉 charged，要加回來
+    const left = c.start + c.baseMs + (this.banks[seat]! + c.charged) - this.deps.clock.now();
     c.handle = this.deps.clock.setTimeout(() => void this.run(async () => this.clockExpired(seat, c)), Math.max(0, left));
   }
 
-  /** 超過基本時間的部分從時間銀行扣（P-MATCH-11） */
+  /**
+   * 超過基本時間的部分從時間銀行扣（MATCH-11a）。
+   * 時鐘暫停中（回應窗口開啟期間）只計到暫停的那一刻：窗口期間經過的時間不扣銀行（MATCH-10b）。
+   */
   private charge(seat: SeatId, now: number): void {
     const c = this.clocks.get(seat);
     if (!c) return;
-    const over = Math.max(0, now - c.start - c.baseMs) - c.charged;
+    const at = c.pausedAt ?? now;
+    const over = Math.max(0, at - c.start - c.baseMs) - c.charged;
     if (over > 0) {
       this.banks[seat] = Math.max(0, this.banks[seat]! - over);
       c.charged += over;

@@ -43,7 +43,7 @@ describe('MatchActor：全電腦對局', () => {
   });
 });
 
-describe('MatchActor：真人與回應窗口（P-MATCH-12～16）', () => {
+describe('MatchActor：真人與回應窗口', () => {
   async function setup() {
     const w = await world();
     const seats: MatchSeat[] = [{ seat: 0, userId: 'u0', bot: null, name: 'Ann' }, ...bots(3, 1)];
@@ -67,7 +67,7 @@ describe('MatchActor：真人與回應窗口（P-MATCH-12～16）', () => {
     throw new Error('never reached a window');
   }
 
-  it('窗口內提交只回 queued，版本號不變、其他人收不到任何訊息；過了最短時間才結算', async () => {
+  it('[MATCH-13][MATCH-13b] 窗口內提交只回 queued，版本號不變、其他人收不到任何訊息；過了最短時間才結算', async () => {
     const { w, m, me, spy } = await setup();
     const v = await untilWindow(w, m, me);
     const before = m.version;
@@ -92,7 +92,7 @@ describe('MatchActor：真人與回應窗口（P-MATCH-12～16）', () => {
     expect(me.of('ack').some((a) => a.commandId === cid)).toBe(true);
   });
 
-  it('沒有合法回應的座位由伺服器自動略過；真人開啟自動略過時同樣處理（P-MATCH-12、P-MATCH-15）', async () => {
+  it('[MATCH-12a][MATCH-15] 沒有合法回應的座位由伺服器自動略過；真人開啟自動略過時同樣處理', async () => {
     const { w, m, me } = await setup();
     await m.setAutopass('u0', true);
     for (let i = 0; i < 400 && m.status === 'playing'; i++) {
@@ -173,7 +173,7 @@ describe('MatchActor：真人與回應窗口（P-MATCH-12～16）', () => {
     expect(rows).toHaveLength(1);
   });
 
-  it('逾時：超過基本時間先扣時間銀行，扣完才觸發逾時指令（P-MATCH-10、P-MATCH-11）', async () => {
+  it('[MATCH-10a][MATCH-11a] 逾時：超過基本時間先扣時間銀行，扣完才觸發逾時指令', async () => {
     const { w, m, me } = await setup();
     for (let i = 0; i < 2000; i++) {
       const v = me.last('view')!;

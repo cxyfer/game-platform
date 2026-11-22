@@ -17,7 +17,8 @@
 
 | 文件 | 章節 | 狀態 |
 |---|---|---|
-| `platform/SPEC.md` | 全部 | 未遷移 |
+| `platform/SPEC.md` | §5.2 計時與回應窗口（P-MATCH-10～16） | 已遷移至 `match` spec（變更 make-turn-timer-optional） |
+| `platform/SPEC.md` | 其餘章節 | 未遷移 |
 | `platform/API.md` | 全部 | 未遷移 |
 | `sdk/GAME_MODULE.md` | 全部 | 未遷移 |
 | `DECISIONS.md` | 全部（含霧港遊戲的決定，只參考 `D-PLAT`、`D-SDK` 等平台條目） | 未遷移 |

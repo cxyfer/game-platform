@@ -95,6 +95,8 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 
 ### 5.2 計時與回應窗口
 
+> 已遷移至 openspec/specs/match/spec.md（變更 make-turn-timer-optional），本節不再維護。
+
 隱藏資訊遊戲在線上最容易出現的洩漏就是時間：如果系統只在有人能回應時才停下來等，所有人都會知道「有人手上有回應牌」；如果沒人能回應就直接跳過，大家也會知道「沒有人有回應牌」。以下規則用來堵住這個洩漏。
 
 | ID | 需求 |

@@ -120,6 +120,14 @@ describe('房間（P-ROOM）', () => {
     expect(await code(w.lobby.sit(r2.id, b.id, 0))).toBe('already-in-match');
   });
 
+  it('[MATCH-16a] 積分房要求極速模式：回應窗口模式改為標準，不拒絕整筆設定，其餘設定照常生效', async () => {
+    const w = await world();
+    const a = await member(w, 'Alice');
+    const r = await w.lobby.create(a, casual({ ranked: true, seats: 3, timing: 'standard' }));
+    await w.lobby.updateSettings(r.id, a.id, { windowMode: 'turbo', timing: 'relaxed' });
+    expect(w.lobby.get(r.id)!.settings).toMatchObject({ ranked: true, windowMode: 'standard', timing: 'relaxed' });
+  });
+
   it('公開房列表可篩選；私人房不出現（P-ROOM-07）', async () => {
     const w = await world();
     const a = await guest(w);
