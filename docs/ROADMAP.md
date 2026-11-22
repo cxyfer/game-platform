@@ -24,7 +24,7 @@
 
 | # | 變更 | 階段 | 領域 | 嚴謹度 | 狀態 |
 |---|---|---|---|---|---|
-| 1 | `extract-platform-from-fogport` | P0 | 沒有行為變更 | 輕量 | 已實作（Actions 與 Docker 建置待首次 push 確認） |
+| 1 | `extract-platform-from-fogport` | P0 | 沒有行為變更 | 輕量 | 已實作並 archive（Actions 與 Docker 建置待首次 push 確認） |
 | 2 | `make-turn-timer-optional` | P1 | MATCH | 完整（改到房間設定 API） | 提案已合併，待確認規格後實作 |
 | 3 | `generalize-player-attributes` | P1 | ID、SDK 契約 | 完整 | 未開始 |
 | 4 | `add-match-report` | P2 | REPORT（新）、REC、RATE | 完整 | 草稿（見下） |
