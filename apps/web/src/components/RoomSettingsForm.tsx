@@ -93,7 +93,7 @@ export function RoomSettingsForm({
         <Segmented
           label={t('settings.ranked')}
           value={value.ranked ? 'ranked' : 'casual'}
-          onChange={(v) => !disabled && onChange(v === 'ranked' ? { ranked: true, botFill: null, windowMode: 'standard', gameOptions: {} } : { ranked: false })}
+          onChange={(v) => !disabled && onChange(v === 'ranked' ? { ranked: true, botFill: null, windowMode: 'standard', gameOptions: {}, ...(value.timing === 'untimed' ? { timing: 'standard' as const } : {}) } : { ranked: false })}
           options={[
             { value: 'casual', label: t('common.casual'), disabled },
             { value: 'ranked', label: t('common.ranked'), disabled: disabled || !canRanked || !ruleset.rankedEligible },
@@ -107,7 +107,8 @@ export function RoomSettingsForm({
           label={t('settings.timing')}
           value={value.timing}
           onChange={(v) => !disabled && onChange({ timing: v })}
-          options={(['fast', 'standard', 'relaxed'] as const).map((x) => ({ value: x, label: t(`settings.timing.${x}`), disabled }))}
+          // 積分局必須計時（MATCH-18），不列出不計時
+          options={(value.ranked ? (['fast', 'standard', 'relaxed'] as const) : (['fast', 'standard', 'relaxed', 'untimed'] as const)).map((x) => ({ value: x, label: t(`settings.timing.${x}`), disabled }))}
         />
       </div>
       {value.ranked ? (

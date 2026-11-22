@@ -2,7 +2,7 @@
 // 用 toy-game 精確控制「誰有合法回應」與「有沒有同時進行的待決行動」，時間一律用假時鐘。
 import { describe, expect, it } from 'vitest';
 import { Recorder, world, type World } from '../testkit';
-import type { MatchActor, MatchSeat, MatchSettings } from './actor';
+import { MatchActor, type MatchSeat, type MatchSettings } from './actor';
 import { toyBots, toyTiming, TOY_ID, TOY_RULESET, type ToyCmd } from './toy-game';
 import type { PacingSpec } from './timing';
 
@@ -382,5 +382,112 @@ describe('[MATCH-16] 休閒房的極速模式', () => {
     expect(m.version).toBe(before);
     await w.clock.advance(100);
     expect(m.version).toBeGreaterThan(before);
+  });
+});
+
+describe('不計時對局', () => {
+  const UNTIMED = { timing: 'untimed' } as const;
+  const MINUTES = 60 * S;
+
+  it('[MATCH-17a] 玩家 10 分鐘都沒有行動：對局仍在等待該座位，紀錄中沒有逾時指令', async () => {
+    const w = await toyWorld();
+    const { m, r } = await start(w, { n: 2, settings: UNTIMED });
+    await w.clock.advance(10 * MINUTES);
+    expect(m.status).toBe('playing');
+    expect(m.version).toBe(0);
+    expect(await commands(w, m.id)).toEqual([]);
+    // 仍然輪到座位 0，他可以照常行動
+    expect(view(r[0]!).pending.map((p) => p.seat)).toEqual([0]);
+    await act(m, r[0]!, { t: 'end' });
+    expect(m.version).toBe(1);
+  });
+
+  it('[MATCH-17a] 不計時的回合中，另一個同時進行的決策也不會逾時', async () => {
+    const w = await toyWorld();
+    const { m } = await start(w, { n: 2, options: { parallel: true }, settings: UNTIMED });
+    await w.clock.advance(10 * MINUTES);
+    expect(m.version).toBe(0);
+    expect(w.clock.pendingTimers()).toBe(0);
+  });
+
+  it('[MATCH-17b] 座位與觀戰者收到的畫面，截止時間與時間銀行都是空的（含窗口與重新同步）', async () => {
+    const w = await toyWorld();
+    const { m, r, spy } = await start(w, { n: 2, settings: UNTIMED });
+    await act(m, r[0]!, { t: 'open' });
+    await act(m, r[0]!, { t: 'pass' });
+    await w.clock.advance(5 * S);
+    await act(m, r[1]!, { t: 'pass' });
+    await w.clock.advance(3 * S);
+    const views = [...r, spy].flatMap((rec) => rec.of('view'));
+    expect(views.length).toBeGreaterThan(4);
+    for (const v of views) expect({ deadlines: v.deadlines, banks: v.banks }).toEqual({ deadlines: {}, banks: {} });
+  });
+
+  it('[MATCH-17c] 一位在線的真人座位遲遲不回應：10 分鐘後窗口仍然開啟，沒有被自動略過', async () => {
+    const w = await toyWorld();
+    const { m, r } = await start(w, { n: 2, settings: UNTIMED });
+    await act(m, r[0]!, { t: 'open' });
+    await act(m, r[0]!, { t: 'pass' });
+    const before = m.version;
+    await w.clock.advance(10 * MINUTES);
+    expect(m.version).toBe(before);
+    expect(view(r[1]!).pending.map((p) => [p.seat, p.window])).toEqual([[1, 'response']]);
+    expect(await bySource(w, m.id, 'timeout')).toEqual([]);
+    expect(await bySource(w, m.id, 'auto')).toEqual([]);
+  });
+
+  it('[MATCH-17c] 窗口已開啟 10 分鐘，最後一位提交略過：窗口立即關閉，以所有座位的提交結算', async () => {
+    const w = await toyWorld();
+    const { m, r } = await start(w, { n: 2, settings: UNTIMED });
+    await act(m, r[0]!, { t: 'open' });
+    const opened = w.clock.now();
+    await act(m, r[0]!, { t: 'pass' });
+    await w.clock.advance(10 * MINUTES);
+    const before = m.version;
+    await act(m, r[1]!, { t: 'pass' });
+    expect(m.version).toBe(before + 2);
+    const rows = (await commands(w, m.id)).filter((c) => c.version > before);
+    expect(rows.map((c) => [c.seat, c.source])).toEqual([[0, 'player'], [1, 'player']]);
+    expect(Number(rows[0]!.created_at) - opened).toBe(10 * MINUTES);
+  });
+
+  it('[MATCH-13] 不計時的回應窗口最短持續時間是 2.5 秒：所有座位立刻略過，仍在第 2.5 秒才關閉', async () => {
+    const w = await toyWorld();
+    const { m, r } = await start(w, { n: 2, settings: UNTIMED });
+    await act(m, r[0]!, { t: 'open' });
+    const opened = w.clock.now();
+    await act(m, r[0]!, { t: 'pass' });
+    await act(m, r[1]!, { t: 'pass' });
+    const before = m.version;
+    await w.clock.advance(2.5 * S - 50);
+    expect(m.version).toBe(before);
+    await w.clock.advance(100);
+    expect(m.version).toBe(before + 2);
+    expect(Number((await commands(w, m.id)).at(-1)!.created_at) - opened).toBe(2.5 * S);
+  });
+
+  it('不計時對局中斷線的座位，過了寬限期一樣由電腦代打（P-MATCH-20）', async () => {
+    const w = await toyWorld({ graceMs: 30 * S });
+    const { m } = await start(w, { seats: [humans(1)[0]!, bot(1)], settings: UNTIMED });
+    await m.setConnected('u0', false);
+    await w.clock.advance(29 * S);
+    expect(await bySource(w, m.id, 'autopilot')).toEqual([]);
+    await w.clock.advance(2 * S);
+    expect((await bySource(w, m.id, 'autopilot')).length).toBeGreaterThan(0);
+  });
+
+  it('[MATCH-17a] 伺服器重啟恢復的不計時對局也沒有計時器：10 分鐘後仍沒有逾時，畫面沒有截止時間', async () => {
+    const w = await toyWorld();
+    const { m } = await start(w, { n: 2, settings: UNTIMED });
+    await m.shutdown();
+    const row = await w.db.selectFrom('matches').selectAll().where('id', '=', m.id).executeTakeFirstOrThrow();
+    const loaded = await MatchActor.load(w.deps, {}, row);
+    await loaded.start();
+    const rec = new Recorder('u0');
+    await loaded.subscribe(rec);
+    await w.clock.advance(10 * MINUTES);
+    expect(loaded.version).toBe(0);
+    expect(await commands(w, m.id)).toEqual([]);
+    expect(view(rec)).toMatchObject({ deadlines: {}, banks: {} });
   });
 });

@@ -8,7 +8,7 @@ import { GENDERS, type Gender } from './gender';
  */
 
 export const BOT_LEVELS = ['easy', 'normal', 'hard'] as const;
-export const TIMING_PRESETS = ['fast', 'standard', 'relaxed'] as const;
+export const TIMING_PRESETS = ['fast', 'standard', 'relaxed', 'untimed'] as const;
 export const LOCALES = ['zh-TW', 'en'] as const;
 
 export const id = z.string().min(1).max(64);

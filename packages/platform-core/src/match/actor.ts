@@ -16,7 +16,7 @@ import { BOT_BUDGET_MS, type BotRunner } from '../bots';
 import type { Db, MatchRow, Tx } from '../db/schema';
 import type { AnyModule, GameRegistry, RegisteredGame } from '../registry';
 import { flush, type Clock, type Logger, type SeedCipher, type TimerHandle } from '../util';
-import { DEFAULT_PACING, TIME_BANK_MS, TIMING, type PacingSpec, type TimingPreset } from './timing';
+import { DEFAULT_PACING, TIME_BANK_MS, TIMING, isTimed, minWindowMs, type PacingSpec, type TimingPreset } from './timing';
 
 export interface MatchSeat {
   seat: SeatId;
@@ -98,7 +98,8 @@ interface OpenWindow {
   seats: SeatId[];
   openedAt: number;
   minCloseAt: number;
-  deadline: number;
+  /** 不計時的對局沒有截止時間（MATCH-17c） */
+  deadline: number | null;
   subs: Map<SeatId, WindowSub>;
   closeHandle: TimerHandle | null;
   deadlineHandle: TimerHandle | null;
@@ -587,6 +588,8 @@ export class MatchActor {
   }
 
   private startClock(p: Pending): void {
+    // 不計時（MATCH-17a）：不建立時鐘，也就不會有逾時指令
+    if (!isTimed(this.settings.timing)) return;
     const baseMs = TIMING[this.settings.timing].base[p.timeoutClass];
     const c: SeatClock = { start: this.deps.clock.now(), baseMs, charged: 0, handle: null, key: this.clockKey(p), pausedAt: null };
     this.clocks.set(p.seat, c);
@@ -626,20 +629,22 @@ export class MatchActor {
 
   private openWindow(id: string, pend: Pending[]): void {
     const now = this.deps.clock.now();
-    const spec = TIMING[this.settings.timing];
-    const minMs = this.hasHumans ? spec.minWindowMs : 0;
+    const timing = this.settings.timing;
+    const responseMs = isTimed(timing) ? TIMING[timing].base.response : null;
+    const minMs = this.hasHumans ? minWindowMs(timing) : 0;
     const w: OpenWindow = {
       id,
       seats: pend.map((p) => p.seat),
       openedAt: now,
       minCloseAt: now + minMs,
-      deadline: now + spec.base.response,
+      deadline: responseMs === null ? null : now + responseMs,
       subs: new Map(),
       closeHandle: null,
       deadlineHandle: null,
     };
     this.window = w;
-    w.deadlineHandle = this.deps.clock.setTimeout(() => void this.run(async () => this.windowDeadline(w)), spec.base.response);
+    // 不計時：窗口等到所有座位提交（MATCH-17c），不設截止計時器
+    if (responseMs !== null) w.deadlineHandle = this.deps.clock.setTimeout(() => void this.run(async () => this.windowDeadline(w)), responseMs);
     let anyResponse = false;
     for (const p of pend) {
       const legal = this.m.legal(this.m.view(this.s, seatViewer(p.seat)), p.seat) as unknown[];
@@ -719,7 +724,7 @@ export class MatchActor {
     const inWindow = p.window === 'response';
     const [lo, hi] = inWindow ? this.pacing.botWindow : this.pacing.botDecision;
     let delay = this.hasHumans ? lo + this.random() * (hi - lo) : this.pacing.allBotStep;
-    if (inWindow && this.window) delay = Math.min(delay, Math.max(0, this.window.deadline - this.deps.clock.now() - 300));
+    if (inWindow && this.window?.deadline != null) delay = Math.min(delay, Math.max(0, this.window.deadline - this.deps.clock.now() - 300));
     const started = this.deps.clock.now();
     const budgetMs = BOT_BUDGET_MS[level];
     const source: CommandSource = this.seats[seat]!.bot ? 'bot' : 'autopilot';
@@ -844,10 +849,12 @@ export class MatchActor {
   private deadlines(): { deadlines: Record<number, number>; banks: Record<number, number> } {
     const deadlines: Record<number, number> = {};
     const banks: Record<number, number> = {};
+    // 不計時：沒有截止時間也沒有時間銀行（MATCH-17b）
+    if (!isTimed(this.settings.timing)) return { deadlines, banks };
     this.seats.forEach((x) => (banks[x.seat] = this.banks[x.seat]!));
     if (this.window) {
       // 窗口內所有座位的截止時間一樣，不會因為有人略過而改變（P-MATCH-13）
-      for (const seat of this.window.seats) deadlines[seat] = this.window.deadline;
+      if (this.window.deadline !== null) for (const seat of this.window.seats) deadlines[seat] = this.window.deadline;
     } else {
       for (const [seat, c] of this.clocks) if (c.pausedAt === null) deadlines[seat] = c.start + c.baseMs;
     }

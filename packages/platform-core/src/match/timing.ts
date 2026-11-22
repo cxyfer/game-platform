@@ -1,6 +1,9 @@
 import type { TimeoutClass } from '@platform/game-sdk';
 
-export type TimingPreset = 'fast' | 'standard' | 'relaxed';
+/** 有倒數的計時檔位 */
+export type TimedPreset = 'fast' | 'standard' | 'relaxed';
+/** 房間的計時設定：另外有「不計時」（MATCH-17），沒有任何倒數 */
+export type TimingPreset = TimedPreset | 'untimed';
 
 export interface TimingSpec {
   /** 各計時類別的基本秒數（毫秒） */
@@ -10,11 +13,22 @@ export interface TimingSpec {
 }
 
 /** 計時檔位（PS-Q1：先用這組，P2 試玩後依數據調整；D-PLAT-06） */
-export const TIMING: Record<TimingPreset, TimingSpec> = {
+export const TIMING: Record<TimedPreset, TimingSpec> = {
   fast: { base: { turn: 25_000, decision: 12_000, response: 5_000 }, minWindowMs: 1_500 },
   standard: { base: { turn: 40_000, decision: 20_000, response: 8_000 }, minWindowMs: 2_500 },
   relaxed: { base: { turn: 70_000, decision: 35_000, response: 12_000 }, minWindowMs: 3_000 },
 };
+
+/** 不計時的回應窗口最短持續時間（MATCH-13）：沿用標準檔位，避免窗口一閃而過洩漏誰能回應 */
+export const UNTIMED_MIN_WINDOW_MS = TIMING.standard.minWindowMs;
+
+export function isTimed(timing: TimingPreset): timing is TimedPreset {
+  return timing !== 'untimed';
+}
+
+export function minWindowMs(timing: TimingPreset): number {
+  return isTimed(timing) ? TIMING[timing].minWindowMs : UNTIMED_MIN_WINDOW_MS;
+}
 
 /** 每位玩家每局的時間銀行（P-MATCH-11） */
 export const TIME_BANK_MS = 60_000;

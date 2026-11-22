@@ -128,6 +128,49 @@ describe('房間（P-ROOM）', () => {
     expect(w.lobby.get(r.id)!.settings).toMatchObject({ ranked: true, windowMode: 'standard', timing: 'relaxed' });
   });
 
+  it('[MATCH-17] 休閒房可以選擇不計時，設定變更會取消所有人的準備', async () => {
+    const w = await world();
+    const [a, b] = [await guest(w), await guest(w)];
+    const r = await w.lobby.create(a, casual({ seats: 3 }));
+    const ra = new Recorder(a.id);
+    w.lobby.join(r.id, a, ra);
+    w.lobby.join(r.id, b, new Recorder(b.id));
+    await w.lobby.ready(r.id, a.id, true);
+    await w.lobby.ready(r.id, b.id, true);
+    await w.lobby.updateSettings(r.id, a.id, { timing: 'untimed' });
+    expect(w.lobby.get(r.id)!.settings.timing).toBe('untimed');
+    expect(ra.last('room.state')!.room.settings.timing).toBe('untimed');
+    expect(ra.last('room.state')!.room.seats.every((s) => !s.ready)).toBe(true);
+    // 四個檔位都能選
+    for (const timing of ['fast', 'standard', 'relaxed', 'untimed'] as const) {
+      await w.lobby.updateSettings(r.id, a.id, { timing });
+      expect(w.lobby.get(r.id)!.settings.timing).toBe(timing);
+    }
+  });
+
+  it('[MATCH-18] 建立不計時的積分房被拒絕（ranked-untimed），不會建立房間', async () => {
+    const w = await world();
+    const a = await member(w, 'Alice');
+    expect(await code(w.lobby.create(a, casual({ ranked: true, seats: 3, timing: 'untimed' })))).toBe('ranked-untimed');
+    expect(w.lobby.list({})).toHaveLength(0);
+  });
+
+  it('[MATCH-18] 把不計時的休閒房改成積分房被拒絕，房間維持休閒且不計時', async () => {
+    const w = await world();
+    const a = await member(w, 'Alice');
+    const r = await w.lobby.create(a, casual({ seats: 3, timing: 'untimed' }));
+    expect(await code(w.lobby.updateSettings(r.id, a.id, { ranked: true }))).toBe('ranked-untimed');
+    expect(w.lobby.get(r.id)!.settings).toMatchObject({ ranked: false, timing: 'untimed' });
+  });
+
+  it('[MATCH-18] 把積分房的計時檔位改成不計時被拒絕，房間維持積分且計時檔位不變', async () => {
+    const w = await world();
+    const a = await member(w, 'Alice');
+    const r = await w.lobby.create(a, casual({ ranked: true, seats: 3, timing: 'standard' }));
+    expect(await code(w.lobby.updateSettings(r.id, a.id, { timing: 'untimed' }))).toBe('ranked-untimed');
+    expect(w.lobby.get(r.id)!.settings).toMatchObject({ ranked: true, timing: 'standard' });
+  });
+
   it('公開房列表可篩選；私人房不出現（P-ROOM-07）', async () => {
     const w = await world();
     const a = await guest(w);

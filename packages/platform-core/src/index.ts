@@ -7,7 +7,7 @@ export * from './rating';
 export * from './identity';
 export { MatchActor, type MatchSeat, type MatchSettings, type Subscriber, type MatchDeps, type CommandSource } from './match/actor';
 export { MatchManager } from './match/manager';
-export { TIMING, TIME_BANK_MS, DEFAULT_PACING, type TimingPreset, type PacingSpec } from './match/timing';
+export { TIMING, TIME_BANK_MS, DEFAULT_PACING, UNTIMED_MIN_WINDOW_MS, isTimed, minWindowMs, type TimedPreset, type TimingPreset, type PacingSpec } from './match/timing';
 export { Lobby, LobbyError, QuickMatch } from './lobby';
 export { Hub, type Connection } from './hub';
 export * from './records';

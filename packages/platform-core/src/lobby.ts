@@ -149,6 +149,8 @@ export class Lobby {
     const s = roomSettings.parse(settings);
     const ruleset = this.d.registry.ruleset(s.gameId, s.rulesetId);
     if (!ruleset) throw new LobbyError('unknown-ruleset');
+    // 積分局必須計時（MATCH-18）：不計時的對局可以被無限拖延
+    if (s.ranked && s.timing === 'untimed') throw new LobbyError('ranked-untimed');
     if (s.seats < ruleset.seats.min || s.seats > ruleset.seats.max) throw new LobbyError('bad-seat-count');
     const opts = ruleset.options.safeParse(s.gameOptions);
     if (!opts.success) throw new LobbyError('bad-game-options');
