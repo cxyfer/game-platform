@@ -1,7 +1,7 @@
 import { sampleBots } from '@sample/bots';
 import { sample } from '@sample/rules';
 import { describe, expect, it } from 'vitest';
-import { AttributeError, type AttributesPatch } from './attributes';
+import { AttributeError, publicPlayerFields, type AttributesPatch } from './attributes';
 import { IdentityError, publicUser, validateNickname } from './identity';
 import { computeRatings, displayScore, DEFAULT_MU, DEFAULT_SIGMA, nextSeason, seasonReset } from './rating';
 import { world } from './testkit';
@@ -101,13 +101,15 @@ describe('帳號與身分（P-ID）', () => {
     expect(await w.attributes.get(g.id)).toEqual({ sample: { gender: 'male' } });
   });
 
-  it('[ID-11] 沒有宣告欄位的遊戲：任何欄位都被拒絕，公開設定的欄位清單是空的', async () => {
+  it('[ID-11][SDK-06] 沒有宣告欄位的遊戲：任何欄位都被拒絕，公開設定的欄位清單是空的', async () => {
     const w = await world();
     const bare = { ...sample, id: 'bare', playerFields: undefined, rulesets: sample.rulesets.map((r) => ({ ...r, id: r.id.replace('sample/', 'bare/'), family: 'bare' })) };
     w.registry.register(bare, { ...sampleBots, gameId: 'bare' });
     const g = await w.identity.createGuest();
     await expect(w.attributes.set(g.id, { bare: { gender: 'male' } })).rejects.toBeInstanceOf(AttributeError);
-    expect(w.registry.current('bare')!.module.playerFields ?? []).toEqual([]);
+    // 公開設定的欄位清單：沒有宣告是空陣列，有宣告的帶出鍵、選項與說明 key（SDK-06）
+    expect(publicPlayerFields(w.registry.current('bare')!.module)).toEqual([]);
+    expect(publicPlayerFields(w.registry.current('sample')!.module)).toEqual([{ key: 'gender', options: ['male', 'female'], labelKey: 'sample.field.gender', hintKey: 'sample.field.gender.hint' }]);
   });
 
   it('snapshot：回傳目前的設定，未設定與不存在的使用者都是空物件', async () => {

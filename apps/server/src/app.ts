@@ -10,6 +10,7 @@ import {
   Hub,
   Identity,
   AttributeError,
+  publicPlayerFields,
   IdentityError,
   InlineBotRunner,
   jsonLogger,
@@ -323,7 +324,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
         id: g.id,
         rulesVersion: g.rulesVersion,
         rulesets: g.rulesets.map((r) => ({ id: r.id, family: r.family, nameKey: r.nameKey, seats: r.seats, rankedEligible: r.rankedEligible })),
-        playerFields: (g.playerFields ?? []).map((f) => ({ key: f.key, options: [...f.options], labelKey: f.labelKey, hintKey: f.hintKey })),
+        playerFields: publicPlayerFields(g),
       })),
       season: null,
     };

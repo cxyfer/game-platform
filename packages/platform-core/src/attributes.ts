@@ -10,6 +10,11 @@ export class AttributeError extends Error {
   }
 }
 
+/** 公開設定帶出的欄位宣告（SDK-06）：沒有宣告就是空陣列 */
+export function publicPlayerFields(module: { playerFields?: readonly PlayerFieldDef[] }): Array<{ key: string; options: string[]; labelKey: string; hintKey: string }> {
+  return (module.playerFields ?? []).map((f) => ({ key: f.key, options: [...f.options], labelKey: f.labelKey, hintKey: f.hintKey }));
+}
+
 /** `{ [遊戲 id]: { [欄位鍵]: 選項 } }` */
 export type UserAttributes = Record<string, Record<string, string>>;
 /** 修改內容：值是 null 表示清除 */

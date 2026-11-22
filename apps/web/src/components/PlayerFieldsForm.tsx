@@ -5,6 +5,7 @@ import { GAME_CLIENTS } from '../games';
 import { useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
 import { setState, toast, useStore } from '../state/store';
+import { gamesWithFields } from './playerFields';
 
 const NONE = '';
 
@@ -20,7 +21,7 @@ export function PlayerFieldsForm({ gameId }: { gameId?: string }) {
   const [busy, setBusy] = useState(false);
   if (!me || !config) return null;
 
-  const games = config.games.filter((g) => g.playerFields.length > 0 && (!gameId || g.id === gameId));
+  const games = gamesWithFields(config.games, gameId);
   if (!games.length) return null;
 
   const pick = async (game: string, key: string, value: string) => {
