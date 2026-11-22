@@ -292,7 +292,79 @@ const m0003: Migration = {
   },
 };
 
-export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003 };
+/**
+ * 結算報告（ADR-0003、REPORT-02～13）：
+ * - match_reports：每場對局一份報告；`body` 是報告內容的穩定序列化 JSON（真正的來源），其他欄位是為了查詢而冗餘。
+ *   **不設外鍵到 matches**：休閒局的對局資料 90 天後會被清除，報告要永久保存（REC-05a）。
+ * - report_seats：`body` 座位的投影，讓「某位玩家的戰績」可以用索引查；與 body 在同一個交易寫入。
+ * - season_changes：換季紀錄，與報告共用結算序號（REPORT-13）。
+ * - platform_counters：結算序號的計數器；同時是結算交易的全域鎖（見 settlement.ts）。
+ * - matches.ladder_id：積分局開局時決定的天梯（REPORT-02a）；rating_events 加結算序號與結算後局數。
+ * match_seats.result／team／stats 不再寫入，但不刪除：從舊資料庫搬來的資料裡，那是舊對局結果的唯一副本（design 第 8 點）。
+ */
+const m0004: Migration = {
+  async up(db: Kysely<any>) {
+    await db.schema
+      .createTable('match_reports')
+      .addColumn('match_id', 'text', (c) => c.primaryKey())
+      .addColumn('format', 'integer', (c) => c.notNull())
+      .addColumn('seq', 'bigint', (c) => c.notNull())
+      .addColumn('settled_at', 'bigint', (c) => c.notNull())
+      .addColumn('game_id', 'text', (c) => c.notNull())
+      .addColumn('ranked', 'integer', (c) => c.notNull())
+      .addColumn('void', 'integer', (c) => c.notNull())
+      .addColumn('ladder_id', 'text')
+      .addColumn('category', 'text', (c) => c.notNull())
+      .addColumn('ended_at', 'bigint', (c) => c.notNull())
+      .addColumn('body', 'text', (c) => c.notNull())
+      .addUniqueConstraint('match_reports_seq', ['seq'])
+      .execute();
+
+    await db.schema
+      .createTable('report_seats')
+      .addColumn('match_id', 'text', (c) => c.notNull())
+      .addColumn('seat', 'integer', (c) => c.notNull())
+      .addColumn('user_id', 'text')
+      .addColumn('bot_level', 'text')
+      .addColumn('result', 'text', (c) => c.notNull())
+      .addColumn('team', 'text')
+      .addColumn('stats', 'text', (c) => c.notNull())
+      .addPrimaryKeyConstraint('report_seats_pk', ['match_id', 'seat'])
+      .execute();
+    await db.schema.createIndex('report_seats_user').on('report_seats').column('user_id').execute();
+
+    await db.schema
+      .createTable('season_changes')
+      .addColumn('seq', 'bigint', (c) => c.primaryKey())
+      .addColumn('game_id', 'text', (c) => c.notNull())
+      .addColumn('from_season_id', 'text')
+      .addColumn('to_season_id', 'text', (c) => c.notNull())
+      .addColumn('at', 'bigint', (c) => c.notNull())
+      .execute();
+
+    await db.schema
+      .createTable('platform_counters')
+      .addColumn('name', 'text', (c) => c.primaryKey())
+      .addColumn('value', 'bigint', (c) => c.notNull())
+      .execute();
+    await db.insertInto('platform_counters').values({ name: 'settlement', value: 0 }).execute();
+
+    await db.schema.alterTable('matches').addColumn('ladder_id', 'text').execute();
+    await db.schema.alterTable('rating_events').addColumn('seq', 'bigint', (c) => c.notNull().defaultTo(0)).execute();
+    await db.schema.alterTable('rating_events').addColumn('games_after', 'integer', (c) => c.notNull().defaultTo(0)).execute();
+  },
+  async down(db: Kysely<any>) {
+    await db.schema.alterTable('rating_events').dropColumn('games_after').execute();
+    await db.schema.alterTable('rating_events').dropColumn('seq').execute();
+    await db.schema.alterTable('matches').dropColumn('ladder_id').execute();
+    await db.schema.dropTable('platform_counters').execute();
+    await db.schema.dropTable('season_changes').execute();
+    await db.schema.dropTable('report_seats').execute();
+    await db.schema.dropTable('match_reports').execute();
+  },
+};
+
+export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004 };
 
 class InlineProvider implements MigrationProvider {
   async getMigrations() {

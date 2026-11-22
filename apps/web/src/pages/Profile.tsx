@@ -10,7 +10,7 @@ import { setState, toast, useStore } from '../state/store';
 
 const pct = (w: number, g: number) => (g ? `${Math.round((100 * w) / g)}%` : '—');
 
-/** 個人頁（P-RATE-08、P-ID-07）：戰績、積分、最近對局；本人另外可以改名、綁定、登出其他裝置 */
+/** 個人頁（RATE-08、P-ID-07）：戰績、積分、最近對局；本人另外可以改名、綁定、登出其他裝置 */
 export function Profile({ userId }: { userId: string }) {
   const t = useT();
   const locale = useLocale();
@@ -20,9 +20,7 @@ export function Profile({ userId }: { userId: string }) {
   const [p, setP] = useState<ProfileResponse | null | 'missing'>(null);
   const own = me?.id === userId;
   const preferredGameId = search.get('gameId') ?? search.get('game');
-  const gameOfRuleset = (id: string) => config.games.find((g) => g.rulesets.some((r) => r.id === id || r.family === id))?.id;
   const stat = (k: string, v: string, gameId?: string) => formatGameStat(config.games, k, v, locale, [gameId, preferredGameId]);
-  const factionTone = (f: string) => (f === 'tide' ? 'tide' : f === 'amber' ? 'amber' : f === 'drifter' ? 'drifter' : 'neutral');
 
   useEffect(() => {
     setP(null);
@@ -68,26 +66,21 @@ export function Profile({ userId }: { userId: string }) {
               <dd>{pct(p.totals.wins, p.totals.games)}</dd>
             </div>
           </dl>
-          <h3>{t('profile.byFaction')}</h3>
-          <ul className="mini-stats">
-            {Object.entries(p.byFaction).map(([f, s]) => (
-              <li key={f}>
-                <Badge tone={factionTone(f)}>{stat('faction', f)}</Badge> {s.wins}/{s.games}（{pct(s.wins, s.games)}）
-              </li>
-            ))}
-            {!Object.keys(p.byFaction).length && <li className="muted">{t('common.empty')}</li>}
-          </ul>
-          <h3>{t('profile.byCharacter')}</h3>
-          <ul className="mini-stats mini-stats--wrap">
-            {Object.entries(p.byCharacter)
-              .sort((a, b) => b[1].games - a[1].games)
-              .map(([c, s]) => (
-                <li key={c}>
-                  {stat('character', c)} {s.wins}/{s.games}
-                </li>
-              ))}
-            {!Object.keys(p.byCharacter).length && <li className="muted">{t('common.empty')}</li>}
-          </ul>
+          {/* 依遊戲宣告的類別統計鍵分項（RATE-08）；沒有分項時不顯示 */}
+          {p.byStat.map((e) => (
+            <div key={`${e.gameId}:${e.key}`}>
+              <h3>{t(e.labelKey)}</h3>
+              <ul className="mini-stats mini-stats--wrap">
+                {Object.entries(e.values)
+                  .sort((a, b) => b[1].games - a[1].games)
+                  .map(([v, st]) => (
+                    <li key={v}>
+                      {stat(e.key, v, e.gameId)} {st.wins}/{st.games}（{pct(st.wins, st.games)}）
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ))}
         </Panel>
 
         <Panel title={t('profile.ratings')}>
@@ -119,7 +112,6 @@ export function Profile({ userId }: { userId: string }) {
                     <td>{r.endedAt ? new Date(r.endedAt).toLocaleString(locale) : '—'}</td>
                     <td>{rulesetName(r.rulesetId)}</td>
                     <td>{r.ranked ? <Badge tone="brass">{t('common.ranked')}</Badge> : <Badge>{t('common.casual')}</Badge>}</td>
-                    <td>{r.faction && <Badge tone={factionTone(r.faction)}>{stat('faction', r.faction, gameOfRuleset(r.rulesetId))}</Badge>}</td>
                     <td>
                       {r.status === 'aborted' ? (
                         <Badge>{t('profile.status.aborted')}</Badge>

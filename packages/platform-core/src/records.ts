@@ -2,6 +2,7 @@ import type { ProfileResponse, ReplayResponse } from '@platform/protocol';
 import type { Db } from './db/schema';
 import { publicUser } from './identity';
 import { displayScore, PLACEMENT_GAMES } from './rating';
+import type { GameRegistry } from './registry';
 import { toBase64, uuid, type SeedCipher } from './util';
 
 /** 休閒局保存 90 天；積分局永久保存（P-REC-05） */
@@ -31,37 +32,38 @@ export async function replayOf(db: Db, cipher: SeedCipher, matchId: string): Pro
   };
 }
 
-/** 個人戰績（P-RATE-08）：資料來自 outcome.stats */
-export async function profileOf(db: Db, userId: string): Promise<ProfileResponse | null> {
+/**
+ * 個人戰績（RATE-08）：只從結算報告的座位投影算出（`report_seats`），不讀 `match_seats`；
+ * 所以休閒局的對局資料被清除之後戰績不變（REC-05a）。作廢的報告不計入總局數、勝率與分項（REPORT-08），只出現在最近對局。
+ * 分項只含遊戲宣告為類別的統計鍵，平台不認識任何具體的鍵。
+ */
+export async function profileOf(db: Db, registry: GameRegistry, userId: string): Promise<ProfileResponse | null> {
   const user = await db.selectFrom('users').selectAll().where('id', '=', userId).executeTakeFirst();
   if (!user) return null;
   const rows = await db
-    .selectFrom('match_seats')
-    .innerJoin('matches', 'matches.id', 'match_seats.match_id')
-    .select(['matches.id', 'matches.ruleset_id', 'matches.ended_at', 'matches.status', 'matches.ranked', 'match_seats.result', 'match_seats.stats'])
-    .where('match_seats.user_id', '=', userId)
-    .orderBy('matches.started_at', 'desc')
+    .selectFrom('report_seats')
+    .innerJoin('match_reports', 'match_reports.match_id', 'report_seats.match_id')
+    .select(['match_reports.match_id', 'match_reports.game_id', 'match_reports.ended_at', 'match_reports.ranked', 'match_reports.void', 'match_reports.body', 'report_seats.result', 'report_seats.stats'])
+    .where('report_seats.user_id', '=', userId)
+    .orderBy('match_reports.ended_at', 'desc')
+    .orderBy('match_reports.seq', 'desc')
     .execute();
   const totals = { games: 0, wins: 0 };
-  const byFaction: ProfileResponse['byFaction'] = {};
-  const byCharacter: ProfileResponse['byCharacter'] = {};
+  const stats = new Map<string, { gameId: string; key: string; labelKey: string; values: Record<string, { games: number; wins: number }> }>();
   for (const r of rows) {
-    if (r.status !== 'finished') continue;
+    if (r.void) continue;
     const win = r.result === 'win' ? 1 : 0;
     totals.games++;
     totals.wins += win;
-    const stats = r.stats ? (JSON.parse(r.stats) as Record<string, string | number>) : {};
-    const f = String(stats.faction ?? '');
-    const c = String(stats.character ?? '');
-    if (f) {
-      byFaction[f] ??= { games: 0, wins: 0 };
-      byFaction[f]!.games++;
-      byFaction[f]!.wins += win;
-    }
-    if (c) {
-      byCharacter[c] ??= { games: 0, wins: 0 };
-      byCharacter[c]!.games++;
-      byCharacter[c]!.wins += win;
+    const seatStats = JSON.parse(r.stats) as Record<string, string | number>;
+    for (const def of registry.current(r.game_id)?.module.statKeys ?? []) {
+      const v = seatStats[def.key];
+      if (def.kind !== 'category' || typeof v !== 'string') continue;
+      const entry = stats.get(`${r.game_id}\u0000${def.key}`) ?? { gameId: r.game_id, key: def.key, labelKey: def.labelKey, values: {} };
+      stats.set(`${r.game_id}\u0000${def.key}`, entry);
+      const cell = (entry.values[v] ??= { games: 0, wins: 0 });
+      cell.games++;
+      cell.wins += win;
     }
   }
   const ratings = await db
@@ -71,11 +73,15 @@ export async function profileOf(db: Db, userId: string): Promise<ProfileResponse
     .select(['ratings.ladder_id', 'ladders.family', 'seasons.name', 'ratings.mu', 'ratings.sigma', 'ratings.games'])
     .where('ratings.user_id', '=', userId)
     .execute();
+  const rulesets = new Map<string, string>();
+  for (const r of rows.slice(0, 20)) {
+    const body = JSON.parse(r.body) as { rulesetId: string };
+    rulesets.set(r.match_id, body.rulesetId);
+  }
   return {
     user: publicUser(user),
     totals,
-    byFaction,
-    byCharacter,
+    byStat: [...stats.values()],
     ratings: ratings.map((r) => ({
       ladderId: r.ladder_id,
       family: r.family,
@@ -84,18 +90,15 @@ export async function profileOf(db: Db, userId: string): Promise<ProfileResponse
       games: r.games,
       provisional: r.games < PLACEMENT_GAMES,
     })),
-    recent: rows.slice(0, 20).map((r) => {
-      const stats = r.stats ? (JSON.parse(r.stats) as Record<string, string | number>) : {};
-      return {
-        matchId: r.id,
-        rulesetId: r.ruleset_id,
-        endedAt: r.ended_at === null ? null : Number(r.ended_at),
-        result: r.result,
-        faction: r.status === 'finished' ? String(stats.faction ?? '') || null : null,
-        ranked: !!r.ranked,
-        status: r.status,
-      };
-    }),
+    recent: rows.slice(0, 20).map((r) => ({
+      matchId: r.match_id,
+      gameId: r.game_id,
+      rulesetId: rulesets.get(r.match_id)!,
+      endedAt: Number(r.ended_at),
+      result: r.void ? null : r.result,
+      ranked: !!r.ranked,
+      status: r.void ? ('aborted' as const) : ('finished' as const),
+    })),
   };
 }
 

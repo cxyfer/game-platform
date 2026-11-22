@@ -1,5 +1,5 @@
 // 測試工具：in-memory SQLite、假時鐘、記錄訊息的訂閱者。只給測試使用。
-import type { ServerMsg, UserPublic } from '@platform/protocol';
+import type { MatchReport, ServerMsg, UserPublic } from '@platform/protocol';
 import { sampleBots } from '@sample/bots';
 import { sample } from '@sample/rules';
 import Database from 'better-sqlite3';
@@ -13,7 +13,8 @@ import { Lobby } from './lobby';
 import type { MatchDeps, Subscriber } from './match/actor';
 import { MatchManager } from './match/manager';
 import type { PacingSpec } from './match/timing';
-import { ensureSeason } from './rating';
+import { ensureSeason, ladderFor } from './rating';
+import { settleReport, type SettleContext } from './settlement';
 import { GameRegistry } from './registry';
 import { FakeClock, SeedCipher, silentLogger, uuid, sha256 } from './util';
 
@@ -116,4 +117,61 @@ export async function member(w: World, name: string): Promise<UserPublic> {
   await w.identity.oauthComplete(u, 'google', `g-${u.id}`, name, 'login');
   const row = await w.db.selectFrom('users').selectAll().where('id', '=', u.id).executeTakeFirstOrThrow();
   return { id: row.id, name: row.display_name, kind: row.kind };
+}
+
+// ─── 結算報告的測試輔助 ───
+
+export const SAMPLE_LADDER = { family: 'sample/solo', seasonId: 'sample:s1' };
+
+export interface ReportSpec {
+  matchId?: string;
+  gameId?: string;
+  ranked?: boolean;
+  void?: boolean;
+  /** 每個座位的結果；預設座位 0 勝、其餘負 */
+  results?: Array<'win' | 'loss' | 'draw'>;
+  teams?: string[];
+  users: string[];
+  stats?: Array<Record<string, string | number>>;
+  endedAt?: number;
+  ladder?: { family: string; seasonId: string };
+}
+
+/** 組一份合法的報告（休閒局或積分局、正常或作廢） */
+export function makeReport(spec: ReportSpec): MatchReport {
+  const voided = spec.void ?? false;
+  return {
+    format: 1,
+    matchId: spec.matchId ?? 'm1',
+    gameId: spec.gameId ?? 'sample',
+    rulesVersion: '1',
+    rulesetId: 'sample/solo@1',
+    options: {},
+    startedAt: 1000,
+    endedAt: spec.endedAt ?? 2000,
+    endReason: voided ? 'abandoned' : 'completed',
+    ranked: spec.ranked ?? false,
+    ladder: spec.ranked ? (spec.ladder ?? SAMPLE_LADDER) : null,
+    category: spec.users.length >= 2 ? 'versus' : 'other',
+    seats: spec.users.map((userId, seat) => ({
+      seat,
+      participant: { kind: 'user' as const, userId },
+      result: voided ? ('none' as const) : (spec.results?.[seat] ?? (seat === 0 ? 'win' : 'loss')),
+      team: voided ? null : (spec.teams?.[seat] ?? `p${seat}`),
+      stats: spec.stats?.[seat] ?? { score: seat },
+    })),
+  };
+}
+
+export const settleCtx = (w: World): SettleContext => ({ now: w.clock.now(), statKeys: (gameId, rulesVersion) => w.registry.get(gameId, rulesVersion)?.module.statKeys });
+
+/** 在自己的交易裡結算一份報告 */
+export const settleNow = (w: World, report: unknown) => w.db.transaction().execute((tx) => settleReport(tx, report, settleCtx(w)));
+
+/** 建立 n 位訪客，並確保驗證遊戲的天梯存在；回傳他們的 id */
+export async function usersWithLadder(w: World, n: number): Promise<string[]> {
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) out.push((await guest(w)).id);
+  await ladderFor(w.db, 'sample', SAMPLE_LADDER.family, SAMPLE_LADDER.seasonId);
+  return out;
 }

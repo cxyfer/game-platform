@@ -1,5 +1,5 @@
-import type { Outcome } from '@platform/game-sdk';
-import type { RatingChange } from '@platform/protocol';
+import type { RulesetDef } from '@platform/game-sdk';
+import type { MatchReport, RatingChange, ReportSeat } from '@platform/protocol';
 import { ordinal, rate, rating } from 'openskill';
 import type { Db, DbOrTx, Tx } from './db/schema';
 import { uuid } from './util';
@@ -54,7 +54,7 @@ export async function activeSeason(db: DbOrTx, gameId: string) {
 }
 
 /** 確保遊戲有一個進行中的賽季；第一次啟動時建立「第 1 季」 */
-export async function ensureSeason(db: Db, gameId: string, families: string[], now: number) {
+export async function ensureSeason(db: DbOrTx, gameId: string, families: string[], now: number) {
   const s = await activeSeason(db, gameId);
   if (s) return s;
   const id = `${gameId}:s1`;
@@ -66,69 +66,153 @@ export async function ensureSeason(db: Db, gameId: string, families: string[], n
 }
 
 export async function ladderFor(db: DbOrTx, gameId: string, family: string, seasonId: string): Promise<string> {
-  const id = `${family}:${seasonId.split(':').pop()}`;
+  const id = ladderIdOf(family, seasonId);
   const found = await db.selectFrom('ladders').select('id').where('id', '=', id).executeTakeFirst();
   if (!found) await db.insertInto('ladders').values({ id, game_id: gameId, family, season_id: seasonId }).execute();
   return id;
 }
 
-/** 對局結束時在同一個 transaction 內計分（P-RATE-01、P-RATE-06、P-RATE-07） */
-export async function rateMatch(
-  tx: Tx,
-  opts: { matchId: string; gameId: string; family: string; outcome: Outcome; seats: Array<{ seat: number; userId: string | null }>; now: number },
-): Promise<RatingChange[]> {
-  const season = await activeSeason(tx, opts.gameId);
-  if (!season) return [];
-  const ladderId = await ladderFor(tx, opts.gameId, opts.family, season.id);
+/** 積分局開局時決定的天梯（REPORT-02a） */
+export interface LadderRef {
+  id: string;
+  family: string;
+  seasonId: string;
+}
+
+/**
+ * 積分局開局時決定天梯：遊戲目前進行中的賽季加上規則組的家族。之後結算與重算只看這個結果，不再查詢「當下的賽季」。
+ * 遊戲還沒有賽季時建立第 1 季（平台啟動時本來就會確保每款遊戲有賽季）。
+ */
+export async function startLadder(db: DbOrTx, gameId: string, rulesets: readonly RulesetDef[], rulesetId: string, now: number): Promise<LadderRef> {
+  const family = rulesets.find((r) => r.id === rulesetId)?.family;
+  if (!family) throw new Error(`unknown ruleset ${rulesetId}`);
+  const families = [...new Set(rulesets.filter((r) => r.rankedEligible).map((r) => r.family))];
+  const season = await ensureSeason(db, gameId, families, now);
+  return { id: await ladderFor(db, gameId, family, season.id), family, seasonId: season.id };
+}
+
+/** 讀回已存在的天梯 */
+export async function ladderRef(db: DbOrTx, ladderId: string): Promise<LadderRef> {
+  const l = await db.selectFrom('ladders').select(['family', 'season_id']).where('id', '=', ladderId).executeTakeFirstOrThrow();
+  return { id: ladderId, family: l.family, seasonId: l.season_id };
+}
+
+/** 玩家在某個天梯目前的積分狀態 */
+export interface RatingState {
+  mu: number;
+  sigma: number;
+  games: number;
+  wins: number;
+}
+
+/** 一位玩家在一場對局的積分變化（RATE-06） */
+export interface RatingEvent {
+  userId: string;
+  seat: number;
+  muBefore: number;
+  sigmaBefore: number;
+  muAfter: number;
+  sigmaAfter: number;
+  /** 結算後在這個天梯的局數與勝場 */
+  gamesAfter: number;
+  winsAfter: number;
+}
+
+export const DEFAULT_RATING_STATE: RatingState = { mu: DEFAULT_MU, sigma: DEFAULT_SIGMA, games: 0, wins: 0 };
+
+/**
+ * 純計算：一份積分局報告的座位 → 每位真人玩家的積分變化。不碰資料庫；即時結算與重算共用這一個函式，
+ * 所以兩者不可能因為兩份實作不同而不一致（REPORT-09）。
+ *
+ * - 全部座位都是和局：不改變積分、不計局數、沒有積分紀錄（RATE-02a）。
+ * - 其他情形都計入每位真人玩家的局數並產生紀錄，即使積分沒有變化，例如只有一隊或所有隊伍名次相同（RATE-02b）。
+ * - 電腦座位不產生紀錄（RATE-01）。
+ */
+export function rateSeats(seats: readonly ReportSeat[], prev: (userId: string) => RatingState): RatingEvent[] {
+  if (seats.every((s) => s.result === 'draw')) return [];
   const inputs: RatingInput[] = [];
-  const existing = new Map<string, { games: number; wins: number }>();
-  for (const o of opts.outcome.seats) {
-    const userId = opts.seats.find((x) => x.seat === o.seat)?.userId;
-    if (!userId) continue;
-    const r = await tx.selectFrom('ratings').selectAll().where('user_id', '=', userId).where('ladder_id', '=', ladderId).executeTakeFirst();
-    existing.set(userId, { games: r?.games ?? 0, wins: r?.wins ?? 0 });
-    inputs.push({ userId, seat: o.seat, team: o.team, win: o.result === 'win', mu: r?.mu ?? DEFAULT_MU, sigma: r?.sigma ?? DEFAULT_SIGMA });
+  for (const s of seats) {
+    if (s.participant.kind !== 'user') continue;
+    const st = prev(s.participant.userId);
+    inputs.push({ userId: s.participant.userId, seat: s.seat, team: s.team ?? `seat:${s.seat}`, win: s.result === 'win', mu: st.mu, sigma: st.sigma });
   }
-  if (opts.outcome.seats.every((o) => o.result === 'draw')) return [];
-  const results = computeRatings(inputs);
+  return computeRatings(inputs)
+    .map((r) => {
+      const st = prev(r.userId);
+      return {
+        userId: r.userId,
+        seat: r.seat,
+        muBefore: r.mu,
+        sigmaBefore: r.sigma,
+        muAfter: r.muAfter,
+        sigmaAfter: r.sigmaAfter,
+        gamesAfter: st.games + 1,
+        winsAfter: st.wins + (r.win ? 1 : 0),
+      };
+    })
+    .sort((a, b) => a.seat - b.seat);
+}
+
+/** 天梯 id：規則組家族加上賽季編號（例如 `sample/solo:s1`） */
+export function ladderIdOf(family: string, seasonId: string): string {
+  return `${family}:${seasonId.split(':').pop()}`;
+}
+
+/** 積分變化對玩家顯示的形式 */
+export function ratingChangeOf(ladderId: string, e: Pick<RatingEvent, 'userId' | 'muBefore' | 'sigmaBefore' | 'muAfter' | 'sigmaAfter' | 'gamesAfter'>): RatingChange {
+  return {
+    userId: e.userId,
+    ladderId,
+    before: displayScore(e.muBefore, e.sigmaBefore),
+    after: displayScore(e.muAfter, e.sigmaAfter),
+    provisional: e.gamesAfter < PLACEMENT_GAMES,
+  };
+}
+
+/**
+ * 把一份積分局報告的積分變化寫進資料庫（RATE-01、RATE-06）。呼叫端必須已經取得結算序號（settlement.ts 第 4 步）：
+ * 取得序號的 UPDATE 是全平台的鎖，之後讀到的積分才不會被另一筆結算交易改掉。
+ * 只處理未作廢、有天梯的報告；全部和局時不寫入任何東西（RATE-02a）。
+ */
+export async function applyRatings(tx: Tx, report: MatchReport, seq: number, now: number): Promise<RatingChange[]> {
+  if (report.endReason !== 'completed' || !report.ranked || !report.ladder) return [];
+  const ladderId = await ladderFor(tx, report.gameId, report.ladder.family, report.ladder.seasonId);
+  const prev = new Map<string, RatingState>();
+  for (const s of report.seats) {
+    if (s.participant.kind !== 'user') continue;
+    const userId = s.participant.userId;
+    const r = await tx.selectFrom('ratings').selectAll().where('user_id', '=', userId).where('ladder_id', '=', ladderId).executeTakeFirst();
+    prev.set(userId, r ? { mu: r.mu, sigma: r.sigma, games: r.games, wins: r.wins } : DEFAULT_RATING_STATE);
+  }
+  const events = rateSeats(report.seats, (id) => prev.get(id) ?? DEFAULT_RATING_STATE);
   const changes: RatingChange[] = [];
-  for (const r of results) {
-    const prev = existing.get(r.userId)!;
+  for (const e of events) {
     await tx
       .insertInto('rating_events')
       .values({
-        match_id: opts.matchId,
-        user_id: r.userId,
+        seq,
+        games_after: e.gamesAfter,
+        match_id: report.matchId,
+        user_id: e.userId,
         ladder_id: ladderId,
-        mu_before: r.mu,
-        sigma_before: r.sigma,
-        mu_after: r.muAfter,
-        sigma_after: r.sigmaAfter,
-        created_at: opts.now,
+        mu_before: e.muBefore,
+        sigma_before: e.sigmaBefore,
+        mu_after: e.muAfter,
+        sigma_after: e.sigmaAfter,
+        created_at: now,
       })
       .execute();
-    const games = prev.games + 1;
-    const wins = prev.wins + (r.win ? 1 : 0);
-    if (prev.games === 0) {
-      await tx
-        .insertInto('ratings')
-        .values({ user_id: r.userId, ladder_id: ladderId, mu: r.muAfter, sigma: r.sigmaAfter, games, wins, updated_at: opts.now })
-        .execute();
+    if (e.gamesAfter === 1) {
+      await tx.insertInto('ratings').values({ user_id: e.userId, ladder_id: ladderId, mu: e.muAfter, sigma: e.sigmaAfter, games: e.gamesAfter, wins: e.winsAfter, updated_at: now }).execute();
     } else {
       await tx
         .updateTable('ratings')
-        .set({ mu: r.muAfter, sigma: r.sigmaAfter, games, wins, updated_at: opts.now })
-        .where('user_id', '=', r.userId)
+        .set({ mu: e.muAfter, sigma: e.sigmaAfter, games: e.gamesAfter, wins: e.winsAfter, updated_at: now })
+        .where('user_id', '=', e.userId)
         .where('ladder_id', '=', ladderId)
         .execute();
     }
-    changes.push({
-      userId: r.userId,
-      ladderId,
-      before: displayScore(r.mu, r.sigma),
-      after: displayScore(r.muAfter, r.sigmaAfter),
-      provisional: games < PLACEMENT_GAMES,
-    });
+    changes.push(ratingChangeOf(ladderId, e));
   }
   return changes;
 }

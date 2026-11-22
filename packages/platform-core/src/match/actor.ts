@@ -13,7 +13,10 @@ import {
 } from '@platform/game-sdk';
 import type { MatchSeatPublic, PendingPublic, PresenceSeat, RatingChange, ServerMsg } from '@platform/protocol';
 import { BOT_BUDGET_MS, type BotRunner } from '../bots';
-import type { Db, MatchRow, Tx } from '../db/schema';
+import type { Db, MatchRow } from '../db/schema';
+import { ladderRef, startLadder, type LadderRef } from '../rating';
+import { buildReport } from '../report';
+import { settleReport } from '../settlement';
 import type { AnyModule, GameRegistry, RegisteredGame } from '../registry';
 import { flush, type Clock, type Logger, type SeedCipher, type TimerHandle } from '../util';
 import { DEFAULT_PACING, TIME_BANK_MS, TIMING, isTimed, minWindowMs, type PacingSpec, type TimingPreset } from './timing';
@@ -58,8 +61,6 @@ export interface MatchDeps {
 }
 
 export interface MatchHooks {
-  /** 在對局結束的同一個 transaction 內呼叫（P-RATE-01）；回傳要推播的積分變化 */
-  onFinishTx?(tx: Tx, match: MatchActor, outcome: Outcome): Promise<RatingChange[] | null>;
   /** commit 之後呼叫：通知房間更新狀態 */
   onEnded?(match: MatchActor, status: 'finished' | 'aborted'): void;
 }
@@ -132,6 +133,8 @@ export class MatchActor {
   status: 'playing' | 'finished' | 'aborted' | 'paused' = 'playing';
   version = 0;
   startedAt: number;
+  /** 積分局開局時決定的天梯（REPORT-02a）；休閒局為 null。結算只看這個，不查詢結算當下的賽季 */
+  ladder: LadderRef | null = null;
 
   private game: RegisteredGame | null;
   private m!: AnyModule;
@@ -184,6 +187,8 @@ export class MatchActor {
     const a = new MatchActor(deps, hooks, { ...init, rulesVersion: g.module.rulesVersion, startedAt: now }, init.seed);
     a.s = g.module.setup(init.rulesetId, init.gameOptions, a.seats.length, init.seed, a.seatInit());
     await deps.db.transaction().execute(async (tx) => {
+      // 積分局開局時決定天梯與賽季（REPORT-02a）
+      if (init.settings.ranked) a.ladder = await startLadder(tx, a.gameId, g.module.rulesets, init.rulesetId, now);
       await tx
         .insertInto('matches')
         .values({
@@ -196,6 +201,7 @@ export class MatchActor {
           seed: deps.cipher.encrypt(init.seed),
           status: 'playing',
           ranked: a.settings.ranked ? 1 : 0,
+          ladder_id: a.ladder?.id ?? null,
           version: 0,
           outcome: null,
           started_at: now,
@@ -232,6 +238,12 @@ export class MatchActor {
       },
       deps.cipher.decrypt(row.seed),
     );
+    // 天梯在開局時決定（REPORT-02a）；這個欄位出現之前開局的積分局沒有，改用目前的賽季並補寫，之後就固定了
+    if (row.ladder_id) a.ladder = await ladderRef(deps.db, row.ladder_id);
+    else if (row.ranked && a.game) {
+      a.ladder = await startLadder(deps.db, row.game_id, a.game.module.rulesets, row.ruleset_id, deps.clock.now());
+      await deps.db.updateTable('matches').set({ ladder_id: a.ladder.id }).where('id', '=', row.id).execute();
+    }
     if (!a.game) {
       a.status = 'paused';
       await deps.db.updateTable('matches').set({ status: 'paused' }).where('id', '=', row.id).execute();
@@ -494,16 +506,11 @@ export class MatchActor {
         .set(outcome ? { version: v, status: 'finished', outcome: JSON.stringify(outcome), ended_at: now } : { version: v })
         .where('id', '=', this.id)
         .execute();
+      // 對局結束：報告、戰績與積分在同一個交易內結算（REPORT-06）；任何一項失敗整個交易回滾
       if (outcome) {
-        for (const o of outcome.seats) {
-          await tx
-            .updateTable('match_seats')
-            .set({ result: o.result, team: o.team, stats: JSON.stringify(outcome.stats?.[o.seat] ?? {}) })
-            .where('match_id', '=', this.id)
-            .where('seat', '=', o.seat)
-            .execute();
-        }
-        if (this.hooks.onFinishTx) ratings = await this.hooks.onFinishTx(tx, this, outcome);
+        const settled = await settleReport(tx, this.reportFor(outcome, now), this.settleContext(now));
+        // 休閒局沒有積分變化（null）；積分局即使全和局也是空陣列
+        ratings = this.ladder ? settled.ratings : null;
       }
     });
 
@@ -795,15 +802,44 @@ export class MatchActor {
     }
   }
 
-  /** 所有真人都離線太久：休閒局結束、積分局作廢，都不計分（P-MATCH-24） */
+  /**
+   * 所有真人都離線太久：休閒局結束、積分局作廢，都不計分（P-MATCH-24）。
+   * 兩者都在同一個交易內保存作廢報告（REPORT-08）：每個座位無結果，不計入戰績與積分。
+   */
   async abort(reason: string): Promise<void> {
     if (this.status !== 'playing') return;
     this.status = 'aborted';
     this.stopTimers();
-    await this.deps.db.updateTable('matches').set({ status: 'aborted', ended_at: this.deps.clock.now() }).where('id', '=', this.id).execute();
+    const now = this.deps.clock.now();
+    await this.deps.db.transaction().execute(async (tx) => {
+      await tx.updateTable('matches').set({ status: 'aborted', ended_at: now }).where('id', '=', this.id).execute();
+      await settleReport(tx, this.reportFor(null, now), this.settleContext(now));
+    });
     this.deps.log.info('match aborted', { matchId: this.id, reason });
     for (const x of this.subs.values()) x.sub.send({ type: 'match.end', matchId: this.id, status: 'aborted', outcome: null, ratings: null });
     this.hooks.onEnded?.(this, 'aborted');
+  }
+
+  /** 依對局結果（null＝作廢）組結算報告（REPORT-01、REPORT-04a） */
+  private reportFor(outcome: Outcome | null, endedAt: number) {
+    return buildReport({
+      matchId: this.id,
+      gameId: this.gameId,
+      rulesVersion: this.rulesVersion,
+      rulesetId: this.rulesetId,
+      gameOptions: this.gameOptions,
+      startedAt: this.startedAt,
+      endedAt,
+      ladder: this.ladder ? { family: this.ladder.family, seasonId: this.ladder.seasonId } : null,
+      seats: this.seats,
+      outcome,
+      statKeys: this.m.statKeys,
+      log: this.deps.log,
+    });
+  }
+
+  private settleContext(now: number) {
+    return { now, statKeys: (gameId: string, rulesVersion: string) => this.deps.registry.get(gameId, rulesVersion)?.module.statKeys };
   }
 
   private finish(outcome: Outcome, ratings: RatingChange[] | null): void {

@@ -3,7 +3,6 @@ import { sample } from '@sample/rules';
 import { describe, expect, it } from 'vitest';
 import { AttributeError, publicPlayerFields, publicStatKeys, type AttributesPatch } from './attributes';
 import { IdentityError, publicUser, validateNickname } from './identity';
-import { computeRatings, displayScore, DEFAULT_MU, DEFAULT_SIGMA, nextSeason, seasonReset } from './rating';
 import { world } from './testkit';
 import { sha256 } from './util';
 
@@ -186,38 +185,5 @@ describe('帳號與身分（P-ID）', () => {
     await w.identity.createSession(g.id, null);
     expect(await w.identity.logoutOthers(g.id, keep)).toBe(2);
     expect((await w.identity.userBySession(keep))?.id).toBe(g.id);
-  });
-});
-
-describe('積分（P-RATE、ADR-0003）', () => {
-  it('獲勝隊伍上升、其餘下降；獨立者自成一隊', () => {
-    const base = { mu: DEFAULT_MU, sigma: DEFAULT_SIGMA };
-    const res = computeRatings([
-      { userId: 'a', seat: 0, team: 'tide', win: true, ...base },
-      { userId: 'b', seat: 1, team: 'tide', win: true, ...base },
-      { userId: 'c', seat: 2, team: 'amber', win: false, ...base },
-      { userId: 'd', seat: 3, team: 'drifter:3', win: false, ...base },
-    ]);
-    const by = Object.fromEntries(res.map((r) => [r.userId, r]));
-    expect(by.a!.muAfter).toBeGreaterThan(DEFAULT_MU);
-    expect(by.c!.muAfter).toBeLessThan(DEFAULT_MU);
-    expect(by.d!.muAfter).toBeLessThan(DEFAULT_MU);
-    expect(by.a!.sigmaAfter).toBeLessThan(DEFAULT_SIGMA);
-  });
-
-  it('顯示分數與賽季軟重置：保留 μ、提高 σ（P-RATE-03、P-RATE-05）', async () => {
-    expect(displayScore(DEFAULT_MU, DEFAULT_SIGMA)).toBe(1000);
-    const r = seasonReset(30, 2);
-    expect(r.mu).toBe(30);
-    expect(r.sigma).toBeGreaterThan(2);
-    expect(r.sigma).toBeLessThanOrEqual(DEFAULT_SIGMA);
-    const w = await world();
-    const next = await nextSeason(w.db, 'sample', w.clock.now(), null);
-    expect(next).toBe('sample:s2');
-    const seasons = await w.db.selectFrom('seasons').selectAll().orderBy('id').execute();
-    expect(seasons.map((s) => [s.id, s.active])).toEqual([
-      ['sample:s1', 0],
-      ['sample:s2', 1],
-    ]);
   });
 });

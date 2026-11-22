@@ -278,18 +278,20 @@ export interface LeaderboardRow {
 
 export interface ProfileResponse {
   user: UserPublic;
+  /** 不含作廢的對局（REPORT-08） */
   totals: { games: number; wins: number };
-  byFaction: Record<string, { games: number; wins: number }>;
-  byCharacter: Record<string, { games: number; wins: number }>;
+  /** 遊戲宣告的每個類別統計鍵、每個值的局數與勝場（RATE-08）；沒有宣告類別鍵的遊戲沒有分項 */
+  byStat: Array<{ gameId: string; key: string; labelKey: string; values: Record<string, { games: number; wins: number }> }>;
   ratings: Array<{ ladderId: string; family: string; season: string; score: number; games: number; provisional: boolean }>;
+  /** 最近 20 場，含作廢的對局（`status` 為 `aborted`，沒有結果） */
   recent: Array<{
     matchId: string;
+    gameId: string;
     rulesetId: string;
     endedAt: number | null;
     result: string | null;
-    faction: string | null;
     ranked: boolean;
-    status: string;
+    status: 'finished' | 'aborted';
   }>;
 }
 

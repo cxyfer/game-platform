@@ -1,7 +1,3 @@
-import type { Outcome } from '@platform/game-sdk';
-import type { RatingChange } from '@platform/protocol';
-import type { Tx } from '../db/schema';
-import { rateMatch } from '../rating';
 import { randomSeed, uuid } from '../util';
 import { MatchActor, type MatchDeps, type MatchInit, type MatchSeat, type MatchSettings, type Subscriber } from './actor';
 
@@ -15,12 +11,6 @@ export class MatchManager {
 
   private hooks() {
     return {
-      onFinishTx: async (tx: Tx, m: MatchActor, outcome: Outcome): Promise<RatingChange[] | null> => {
-        if (!m.settings.ranked) return null;
-        const ruleset = this.deps.registry.get(m.gameId, m.rulesVersion)?.module.rulesets.find((r) => r.id === m.rulesetId);
-        if (!ruleset) return null;
-        return rateMatch(tx, { matchId: m.id, gameId: m.gameId, family: ruleset.family, outcome, seats: m.seats, now: this.deps.clock.now() });
-      },
       onEnded: (m: MatchActor, status: 'finished' | 'aborted') => {
         for (const s of m.humanSeats) if (this.byUser.get(s.userId!) === m.id) this.byUser.delete(s.userId!);
         // 結束後保留一段時間，讓晚到的訂閱者還拿得到最終畫面

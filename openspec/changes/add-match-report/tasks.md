@@ -15,28 +15,28 @@
 
 ## 3. 資料庫與結算入口
 
-- [ ] 3.1 先寫失敗的 migration 測試：新增的表與欄位存在、`platform_counters` 的初始列、既有資料升級後不變、`down` 還原；再寫 `0004_match_reports`（design 第 4 點）並更新 `schema.ts`；用 `pnpm test` 確認通過
-- [ ] 3.2 先寫失敗的測試：[RATE-03] 顯示分數公式與新玩家 1000、[RATE-05] 換季後的 σ（含上限）、[RATE-02]、[RATE-02a]、[RATE-02b] 的純計算（兩隊對戰、各自一隊、全和局、單一隊伍）；再把 `rating.ts` 拆成純計算（`rateSeats`、`seasonReset`）與資料庫寫入；把 `identity.test.ts` 裡既有的積分測試改帶上需求編號；用 `pnpm test` 確認通過
-- [ ] 3.3 先寫失敗的測試：[REPORT-05] 相同內容重送回傳原結果且資料不變、不同內容 `report-conflict`；[REPORT-04] 未宣告的鍵與種類不符都 `undeclared-stat`；[REPORT-10] 未知版本 `unsupported-format`；[REPORT-12] 序號遞增、結算時間；[REPORT-06] 積分寫入失敗時整個交易回滾（含序號）；再寫 `settle(tx, report)`：取得序號必須是交易裡第一個寫入（design 第 3 點，程式註解寫明原因）；用 `pnpm test` 確認通過
-- [ ] 3.4 先寫失敗的測試：[RATE-01] 休閒局、積分局、作廢的積分局；[RATE-06] 積分紀錄含序號與前後 μ、σ；[REPORT-12a] 同一位玩家兩場同時結算的紀錄首尾相接；再把積分寫入接進 `settle`（只處理積分局、未作廢；全和局不寫入）；用 `pnpm test` 確認通過
+- [x] 3.1 先寫失敗的 migration 測試：新增的表與欄位存在、`platform_counters` 的初始列、既有資料升級後不變、`down` 還原；再寫 `0004_match_reports`（design 第 4 點）並更新 `schema.ts`；用 `pnpm test` 確認通過
+- [x] 3.2 先寫失敗的測試：[RATE-03] 顯示分數公式與新玩家 1000、[RATE-05] 換季後的 σ（含上限）、[RATE-02]、[RATE-02a]、[RATE-02b] 的純計算（兩隊對戰、各自一隊、全和局、單一隊伍）；再把 `rating.ts` 拆成純計算（`rateSeats`、`seasonReset`）與資料庫寫入；把 `identity.test.ts` 裡既有的積分測試改帶上需求編號；用 `pnpm test` 確認通過
+- [x] 3.3 先寫失敗的測試：[REPORT-05] 相同內容重送回傳原結果且資料不變、不同內容 `report-conflict`；[REPORT-04] 未宣告的鍵與種類不符都 `undeclared-stat`；[REPORT-10] 未知版本 `unsupported-format`；[REPORT-12] 序號遞增、結算時間；[REPORT-06] 積分寫入失敗時整個交易回滾（含序號）；再寫 `settle(tx, report)`：取得序號必須是交易裡第一個寫入（design 第 3 點，程式註解寫明原因）；用 `pnpm test` 確認通過
+- [x] 3.4 先寫失敗的測試：[RATE-01] 休閒局、積分局、作廢的積分局；[RATE-06] 積分紀錄含序號與前後 μ、σ；[REPORT-12a] 同一位玩家兩場同時結算的紀錄首尾相接；再把積分寫入接進 `settle`（只處理積分局、未作廢；全和局不寫入）；用 `pnpm test` 確認通過
 
 ## 4. 對局流程接上報告
 
-- [ ] 4.1 先寫失敗的測試：[REPORT-02a] 積分局開局時決定天梯、換季後才結束仍結算進開局時的賽季，休閒局沒有天梯；再在開局流程（確保賽季、取得天梯、寫 `matches.ladder_id`）實作；用 `pnpm test` 確認通過
-- [ ] 4.2 先寫失敗的測試：[REPORT-01] 正常結束與中止各產生一份報告、[REPORT-02] 基本欄位、[REPORT-03] 真人與電腦混合的座位內容、[REPORT-04a] 遊戲多回報未宣告的鍵時丟棄並記錄錯誤、[REPORT-07] 四種座位組成的分類；再實作託管模組的報告組裝（`buildReport`），並讓 `MatchActor` 在結束時於同一個交易內呼叫 `settle`，取代 `onFinishTx` 與 `match_seats` 的結果欄位寫入；用 `pnpm test` 確認通過
-- [ ] 4.3 先寫失敗的測試：[REPORT-08] 作廢的積分局與休閒局保存作廢報告、積分與局數不變；再讓 `abort()` 在同一個交易內寫入作廢報告；用 `pnpm test` 確認通過
-- [ ] 4.4 先寫失敗的測試：[RATE-07] 積分局中途離開、由電腦代打到結束的玩家照實際結果計分；用 `pnpm test` 確認通過（預期現有行為已滿足，若失敗再修）
+- [x] 4.1 先寫失敗的測試：[REPORT-02a] 積分局開局時決定天梯、換季後才結束仍結算進開局時的賽季，休閒局沒有天梯；再在開局流程（確保賽季、取得天梯、寫 `matches.ladder_id`）實作；用 `pnpm test` 確認通過
+- [x] 4.2 先寫失敗的測試：[REPORT-01] 正常結束與中止各產生一份報告、[REPORT-02] 基本欄位、[REPORT-03] 真人與電腦混合的座位內容、[REPORT-04a] 遊戲多回報未宣告的鍵時丟棄並記錄錯誤、[REPORT-07] 四種座位組成的分類；再實作託管模組的報告組裝（`buildReport`），並讓 `MatchActor` 在結束時於同一個交易內呼叫 `settle`，取代 `onFinishTx` 與 `match_seats` 的結果欄位寫入；用 `pnpm test` 確認通過
+- [x] 4.3 先寫失敗的測試：[REPORT-08] 作廢的積分局與休閒局保存作廢報告、積分與局數不變；再讓 `abort()` 在同一個交易內寫入作廢報告；用 `pnpm test` 確認通過
+- [x] 4.4 先寫失敗的測試：[RATE-07] 積分局中途離開、由電腦代打到結束的玩家照實際結果計分；用 `pnpm test` 確認通過（預期現有行為已滿足，若失敗再修）
 
 ## 5. 戰績、保存期限、換季與重算
 
-- [ ] 5.1 先寫失敗的測試：[RATE-08] 類別統計分項、沒有宣告類別統計鍵的遊戲沒有分項、作廢局不計入；[RATE-04] 第 9 局與第 10 局的上榜與「定級中」；[RATE-03] 不同家族分開；再把 `profileOf` 改成讀 `report_seats`，`ProfileResponse` 改成 `byStat`、`recent[]` 加 `gameId` 並移除 `faction`；用 `pnpm test` 確認通過
-- [ ] 5.2 先寫失敗的測試：[REC-05] 91 天前的休閒局被清除、積分局保留；[REC-05a] 清除後報告與個人頁的總局數、勝場不變；再改 `purgeOldMatches` 不碰報告與投影表；用 `pnpm test` 確認通過
+- [x] 5.1 先寫失敗的測試：[RATE-08] 類別統計分項、沒有宣告類別統計鍵的遊戲沒有分項、作廢局不計入；[RATE-04] 第 9 局與第 10 局的上榜與「定級中」；[RATE-03] 不同家族分開；再把 `profileOf` 改成讀 `report_seats`，`ProfileResponse` 改成 `byStat`、`recent[]` 加 `gameId` 並移除 `faction`；用 `pnpm test` 確認通過
+- [x] 5.2 先寫失敗的測試：[REC-05] 91 天前的休閒局被清除、積分局保留；[REC-05a] 清除後報告與個人頁的總局數、勝場不變；再改 `purgeOldMatches` 不碰報告與投影表；用 `pnpm test` 確認通過
 - [ ] 5.3 先寫失敗的測試：[REPORT-13] 換季紀錄的序號順序、[RATE-05a] 換季前後各一場榜單分開、[RATE-05] 換季後的積分；再讓 `nextSeason` 的交易以取得序號開頭並寫入 `season_changes`；用 `pnpm test` 確認通過
 - [ ] 5.4 先寫失敗的測試：[REPORT-09] 重算與當初一致（含新賽季沒有對局的玩家，見 [REPORT-13]）、不一致時先比對再套用、非管理員 403；[REPORT-09a] 有結算序號為 0 的積分紀錄時拒絕套用；再寫 `recomputeRatings` 與 `POST /api/admin/ratings/recompute`；另用 `fast-check` 寫 property test：隨機的報告與換季序列（含全和局、單一隊伍、同名次），重算與即時結算相同、同一位玩家的紀錄首尾相接（不斷言和局該不該動積分，見 design 第 5 點）；用 `pnpm test` 確認通過
 
 ## 6. 前端
 
-- [ ] 6.1 個人頁的「各陣營／各人物」換成依 `byStat` 與遊戲統計宣告產生的分項（沒有分項時不顯示該區塊）、最近對局不再顯示陣營、作廢的對局標示作廢；更新繁中與英文字串與 i18n 對等測試；用 `pnpm test` 與 `pnpm typecheck` 確認通過
+- [x] 6.1 個人頁的「各陣營／各人物」換成依 `byStat` 與遊戲統計宣告產生的分項（沒有分項時不顯示該區塊）、最近對局不再顯示陣營、作廢的對局標示作廢；更新繁中與英文字串與 i18n 對等測試；用 `pnpm test` 與 `pnpm typecheck` 確認通過
 - [ ] 6.2 先寫 e2e：[RATE-08] 玩完一場驗證遊戲後，個人頁顯示總局數與勝率（驗證遊戲宣告類別統計鍵 `style` 時一併顯示分項；若驗證遊戲沒有類別鍵，這一項改在單元測試覆蓋並在 `e2e/smoke.spec.ts` 保留總局數的檢查）；用 `pnpm e2e` 確認通過
 
 ## 7. 文件與收尾

@@ -544,7 +544,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   app.get('/api/users/:id', async (c) => {
     const id = idSchema.safeParse(c.req.param('id'));
-    const p = id.success ? await profileOf(db, id.data) : null;
+    const p = id.success ? await profileOf(db, registry, id.data) : null;
     if (!p) throw new HttpError(404, 'not-found');
     return c.json(p);
   });

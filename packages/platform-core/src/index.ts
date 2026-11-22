@@ -4,6 +4,8 @@ export * from './util';
 export * from './registry';
 export * from './bots';
 export * from './rating';
+export * from './settlement';
+export * from './report';
 export * from './identity';
 export * from './attributes';
 export { MatchActor, type MatchSeat, type MatchSettings, type Subscriber, type MatchDeps, type CommandSource } from './match/actor';

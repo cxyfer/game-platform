@@ -89,6 +89,8 @@ export interface MatchesTable {
   seed: string;
   status: 'playing' | 'finished' | 'aborted' | 'paused';
   ranked: number;
+  /** 積分局開局時決定的天梯（REPORT-02a）；休閒局為 null */
+  ladder_id: string | null;
   version: number;
   outcome: string | null;
   started_at: number;
@@ -101,8 +103,11 @@ export interface MatchSeatsTable {
   user_id: string | null;
   bot_level: string | null;
   name: string;
+  /** 舊欄位：變更 add-match-report 起不再寫入（結果以報告為準），只供從舊資料庫搬資料時保留 */
   result: string | null;
+  /** 同上 */
   team: string | null;
+  /** 同上 */
   stats: string | null;
   /** 開局時的玩家資料快照（REC-06）：JSON 物件，只含遊戲宣告過、玩家有設定的欄位；電腦與未設定為 {}。重播與重建只讀這一欄 */
   attributes: string;
@@ -154,6 +159,10 @@ export interface RatingsTable {
 }
 
 export interface RatingEventsTable {
+  /** 結算序號（REPORT-12）；0＝沒有對應報告的舊紀錄（REPORT-09a） */
+  seq: number;
+  /** 該玩家在這個天梯結算後的局數 */
+  games_after: number;
   match_id: string;
   user_id: string;
   ladder_id: string;
@@ -162,6 +171,49 @@ export interface RatingEventsTable {
   mu_after: number;
   sigma_after: number;
   created_at: number;
+}
+
+/** 結算報告（REPORT-02～13）：`body` 是報告內容的穩定序列化 JSON，其他欄位是為了查詢而冗餘；永久保存，不設外鍵到 matches */
+export interface MatchReportsTable {
+  match_id: string;
+  format: number;
+  /** 結算序號：與 season_changes 共用同一個序列（REPORT-12、REPORT-13） */
+  seq: number;
+  settled_at: number;
+  game_id: string;
+  ranked: number;
+  void: number;
+  ladder_id: string | null;
+  category: 'versus' | 'other';
+  ended_at: number;
+  body: string;
+}
+
+/** `body` 座位的投影，戰績查詢用（RATE-08） */
+export interface ReportSeatsTable {
+  match_id: string;
+  seat: number;
+  user_id: string | null;
+  bot_level: string | null;
+  result: 'win' | 'loss' | 'draw' | 'none';
+  team: string | null;
+  /** JSON 物件：統計鍵 → 值 */
+  stats: string;
+}
+
+/** 換季紀錄（REPORT-13） */
+export interface SeasonChangesTable {
+  seq: number;
+  game_id: string;
+  from_season_id: string | null;
+  to_season_id: string;
+  at: number;
+}
+
+/** 計數器；`settlement` 是結算序號，更新它同時是結算交易的全域鎖（settlement.ts） */
+export interface PlatformCountersTable {
+  name: string;
+  value: number;
 }
 
 export interface ChatMessagesTable {
@@ -210,6 +262,10 @@ export interface DB {
   ladders: LaddersTable;
   ratings: RatingsTable;
   rating_events: RatingEventsTable;
+  match_reports: MatchReportsTable;
+  report_seats: ReportSeatsTable;
+  season_changes: SeasonChangesTable;
+  platform_counters: PlatformCountersTable;
   chat_messages: ChatMessagesTable;
   reports: ReportsTable;
   audit_log: AuditLogTable;
