@@ -85,7 +85,8 @@ repo 在 GitHub，用 Actions 跑：`pnpm install --frozen-lockfile`、`typechec
 
 - [驗證遊戲太簡單，測不到霧港測得到的邊界情況] → 依上表逐項對照舊測試，每個舊測試都要有對應的新測試；改寫完比對新舊測試數量與標題。
 - [Fogport 之後繼續改平台程式碼，兩邊分岔] → 合併後在 Fogport 的 README 標註平台已移到本 repo，Fogport 只改遊戲。之後 Fogport 的平台修改要回到本 repo 做。
-- [依賴版本：Fogport 的 lockfile 帶過來後，部分套件版本可能已過時] → 這個變更只照搬 lockfile，不升級，升級另外做。
+- [lockfile 對不上新的 workspace：拿掉 `games/fogport`、加上驗證遊戲後，照搬的 lockfile 缺少新套件的 importer，CI 的 `--frozen-lockfile` 會失敗] → 以 Fogport 的 lockfile 為起點重新產生，不升級既有依賴：用 `pnpm install`（不加 `--frozen-lockfile`）更新 importer，再比對新舊 lockfile，確認平台套件共有的依賴版本沒有變。
+- [依賴版本：部分套件版本可能已過時] → 這個變更不升級依賴，升級另外做。
 
 ## Migration Plan
 
