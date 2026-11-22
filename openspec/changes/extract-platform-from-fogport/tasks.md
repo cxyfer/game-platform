@@ -8,24 +8,27 @@
 
 ## 2. 驗證遊戲
 
-- [ ] 2.1 在 `games/` 下建立驗證遊戲的 `rules`，實作 design 第 2 點表格列出的每一項 SDK 功能，並用 vitest 與 fast-check 驗證確定性（同 seed 同指令得到同結果）與 `hiddenFacts` 不洩漏
-- [ ] 2.2 建立驗證遊戲的 `bots`（每個等級一個策略），用測試確認電腦對電腦能把對局下完、不出現非法指令
+- [ ] 2.1 在 `games/` 下建立驗證遊戲的 `rules`，實作 design 第 2 點表格列出的每一項 SDK 功能；用 SDK 的 `fuzz` 測試工具跑 SDK-INV-01～08（純函式、確定性含座位快照、可序列化、合法指令必成功、逾時指令合法、隱藏資訊不洩漏、不卡死、終局沒有待決行動），測試標題帶對應的 `SDK-INV` 編號，用 `pnpm test` 確認通過
+- [ ] 2.2 建立驗證遊戲的 `bots`（每個等級一個策略），用測試確認電腦對電腦能把對局下完、不出現非法指令（P-BOT-02、P-BOT-03、P-BOT-04、SDK-INV-07），用 `pnpm test` 確認通過
 - [ ] 2.3 建立驗證遊戲的 `client` 與 `bundle`，並補上繁中與英文字串；用 `pnpm build:games` 確認產物出現在 `dist/games/<id>/`
 - [ ] 2.4 把 `apps/server/src/dev-games.ts`、`apps/web/src/dev-games.ts` 改成載入驗證遊戲，用 `pnpm dev` 確認能建房、開局、下完一局
 
 ## 3. 改寫平台測試
 
-- [ ] 3.1 改寫 `packages/platform-core/src/testkit.ts` 與 `lobby.test.ts`、`identity.test.ts` 使用驗證遊戲，用 `pnpm test` 確認通過
-- [ ] 3.2 改寫 `match/actor.test.ts`，保留隱藏資訊、回應窗口、重播一致、觀戰視角的測試意圖與 `P-` 舊編號，用 `pnpm test` 確認通過
+以下每個任務都保留原測試標題裡的舊編號。括號內是 Fogport 該檔目前引用的編號，改寫後的檔案必須仍然引用同一組編號。
+
+- [ ] 3.1 改寫 `packages/platform-core/src/testkit.ts` 與 `lobby.test.ts`（P-ROOM-01～08、P-ROOM-10、P-CHAT-01、P-CHAT-02）、`identity.test.ts`（P-ID-01～07、P-ID-11、P-RATE-03、P-RATE-05）使用驗證遊戲，用 `pnpm test` 確認通過
+- [ ] 3.2 改寫 `match/actor.test.ts`（P-MATCH-01、02、05、06、10、11、12、15、20，P-REC-01，P-RT-02，P-SEC-01，P-BOT-05），保留隱藏資訊、回應窗口、重播一致、觀戰視角的測試意圖，用 `pnpm test` 確認通過
 - [ ] 3.3 改寫 `match/gender-snapshot.test.ts`（P-REC-06），用 `pnpm test` 確認通過
-- [ ] 3.4 改寫 `apps/server/test/server.test.ts` 與 `games.test.ts`，用 `pnpm test` 確認通過
-- [ ] 3.5 改寫 `apps/web/src/i18n/i18n.test.ts`，讓遊戲字串檢查不寫死任何遊戲 id，用 `pnpm test` 確認通過
-- [ ] 3.6 改寫 `e2e/smoke.spec.ts` 使用驗證遊戲，用 `pnpm build && pnpm e2e` 確認通過
-- [ ] 3.7 列出 Fogport 與本 repo 的測試標題清單互相比對，確認每個平台測試都有對應，結果寫進 PR 說明
+- [ ] 3.4 改寫 `apps/server/test/server.test.ts`（P-ID-01、02、08、11，P-REC-02、P-REC-06，P-BOT-01）與 `games.test.ts`，用 `pnpm test` 確認通過
+- [ ] 3.5 改寫 `apps/web/src/i18n/i18n.test.ts`，讓遊戲字串檢查不寫死任何遊戲 id（原檔沒有引用編號，維持字串對等的測試意圖），用 `pnpm test` 確認通過
+- [ ] 3.6 改寫 `e2e/smoke.spec.ts` 使用驗證遊戲（原檔沒有引用編號，維持建房、開局、下完一局的冒煙流程），用 `pnpm build && pnpm e2e` 確認通過
+- [ ] 3.7 用腳本列出 Fogport 與本 repo 每個測試檔引用的編號集合（`P-`、`SDK-INV-`）並比對，確認沒有遺失；比對結果寫進 PR 說明
+- [ ] 3.8 確認沒有依賴霧港的測試照常通過：`db/migrations.test.ts`（P-ID-11、P-REC-06）、`game-sdk/src/testing/sdk.test.ts`（SDK-INV-01、06）、`seats.test.ts`（SDK-INV-02），用 `pnpm test` 確認
 
 ## 4. CI 與追溯
 
-- [ ] 4.1 寫追溯檢查腳本：解析 spec 需求編號與測試標題的 `[XXX-00]` 編號雙向比對、忽略 `P-` 舊編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「舊編號豁免」三種情況
+- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點的格式 `[A-Z]+-\d{2}[a-z]?` 解析 spec 需求編號與測試標題的編號並雙向比對，忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」四種情況
 - [ ] 4.2 建立 GitHub Actions workflow：install、`typecheck`、`test`、`build`、`openspec validate --all --strict`（固定 2.1.1、關閉 telemetry）、追溯檢查；推上 PR 確認全部通過
 - [ ] 4.3 在 workflow 加上 e2e job，推上 PR 確認通過
 
