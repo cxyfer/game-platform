@@ -44,7 +44,7 @@
 - [x] 7.1 在 `docs/legacy/fogport/platform/SPEC.md` 的 §8（P-RATE-01～08）與 P-REC-05、`API.md` 的 `/api/users/:id`、`DECISIONS.md` 的 D-PLAT-09 加上已遷移標註，更新 `docs/legacy/fogport/README.md` 的遷移狀態表；用 `grep` 確認每處標註都在
 - [x] 7.2 更新 `docs/ROADMAP.md`：變更 4 的狀態；刪掉變更 4 草稿（規則：展開成 spec 後刪草稿），把 REPORT-11 與 REPORT-01 的外接半句搬到變更 6 的新草稿區；更新待決事項表的「歷史報告的保存期限」與「對局分類」兩列；README 補上報告契約與 `contracts/` 的說明
 - [x] 7.3 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，全部通過
-- [ ] 7.4 archive 後確認 `openspec/specs/report/spec.md`、`rate/spec.md` 產生，`rec/spec.md` 多了 REC-05、REC-05a，`sdk/spec.md` 多了 SDK-07 系列；把 `rec` spec 的 Purpose 改成涵蓋 REC-05 與 REC-06，並把實測結果補在 CLAUDE.md「編號」段（本變更沒有 MODIFIED，MODIFIED 比對仍未驗證）
+- [x] 7.4 archive 後確認 `openspec/specs/report/spec.md`、`rate/spec.md` 產生，`rec/spec.md` 多了 REC-05、REC-05a，`sdk/spec.md` 多了 SDK-07 系列；把 `rec` spec 的 Purpose 改成涵蓋 REC-05 與 REC-06，並把實測結果補在 CLAUDE.md「編號」段（本變更沒有 MODIFIED，MODIFIED 比對仍未驗證）
 
 ## Workflow follow-up
 
