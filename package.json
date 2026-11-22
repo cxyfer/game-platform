@@ -1,0 +1,29 @@
+{
+  "name": "game-platform",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev": "pnpm --parallel --filter @platform/server --filter @platform/web dev",
+    "build": "pnpm --filter @platform/web build && pnpm --filter @platform/server build && pnpm build:games",
+    "build:games": "pnpm --filter \"./games/*/bundle\" build && node scripts/collect-games.mjs",
+    "start": "node apps/server/dist/main.js",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^24.10.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "fast-check": "^4.10.2",
+    "tsx": "^4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.0"
+  }
+}

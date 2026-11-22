@@ -1,0 +1,216 @@
+import type { Insertable, Kysely, Selectable, Transaction } from 'kysely';
+
+/**
+ * 邏輯模型（SPEC §12）。為了讓 SQLite 與 Postgres 共用同一份程式：
+ * - id 一律是 text（UUID）
+ * - 時間一律是 epoch 毫秒（bigint；Postgres 端在連線層轉回 number）
+ * - 布林一律是 integer 0／1
+ * - JSON 一律存成 text
+ */
+export interface UsersTable {
+  id: string;
+  display_name: string;
+  kind: 'guest' | 'member';
+  role: 'user' | 'admin';
+  created_at: number;
+  banned_at: number | null;
+  /** 選填的玩家性別（P-ID-11）；null＝未填。只供對局開始時快照，不對外公開 */
+  gender: 'male' | 'female' | null;
+}
+
+export interface CredentialsTable {
+  id: string;
+  user_id: string;
+  type: 'password' | 'google' | 'discord';
+  /** Email（小寫）或 provider 的穩定 user id */
+  subject: string;
+  secret_hash: string | null;
+  verified_at: number | null;
+  created_at: number;
+}
+
+export interface SessionsTable {
+  token_hash: string;
+  user_id: string;
+  created_at: number;
+  last_seen_at: number;
+  expires_at: number;
+  user_agent: string | null;
+}
+
+export interface EmailTokensTable {
+  token_hash: string;
+  user_id: string;
+  purpose: 'verify' | 'reset';
+  /** verify：要驗證的 Email */
+  subject: string;
+  expires_at: number;
+  used_at: number | null;
+}
+
+export interface RoomsTable {
+  id: string;
+  invite_code: string;
+  host_user_id: string;
+  game_id: string;
+  ruleset_id: string;
+  /** RoomSettings JSON */
+  options: string;
+  visibility: 'public' | 'private';
+  ranked: number;
+  state: 'waiting' | 'playing' | 'finished' | 'closed';
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RoomSeatsTable {
+  room_id: string;
+  seat: number;
+  user_id: string | null;
+  bot_level: string | null;
+  ready: number;
+}
+
+export interface MatchesTable {
+  id: string;
+  room_id: string;
+  game_id: string;
+  rules_version: string;
+  ruleset_id: string;
+  /** { settings, gameOptions } JSON */
+  options: string;
+  /** AES-256-GCM 加密後的 seed（base64） */
+  seed: string;
+  status: 'playing' | 'finished' | 'aborted' | 'paused';
+  ranked: number;
+  version: number;
+  outcome: string | null;
+  started_at: number;
+  ended_at: number | null;
+}
+
+export interface MatchSeatsTable {
+  match_id: string;
+  seat: number;
+  user_id: string | null;
+  bot_level: string | null;
+  name: string;
+  result: string | null;
+  team: string | null;
+  stats: string | null;
+  /** 開局時的性別快照（P-REC-06）；電腦、未填、舊對局為 null。重播與重建只讀這一欄 */
+  gender: 'male' | 'female' | null;
+}
+
+export interface MatchCommandsTable {
+  match_id: string;
+  version: number;
+  seat: number;
+  /** auto＝伺服器自動略過（沒有合法回應，或玩家開了自動略過） */
+  source: 'player' | 'bot' | 'timeout' | 'autopilot' | 'auto';
+  command_id: string | null;
+  payload: string;
+  created_at: number;
+}
+
+export interface MatchSnapshotsTable {
+  match_id: string;
+  version: number;
+  state: string;
+}
+
+export interface SeasonsTable {
+  id: string;
+  game_id: string;
+  name: string;
+  started_at: number;
+  ended_at: number | null;
+  active: number;
+  /** 核可的規則組 family 清單 JSON（P-ROOM-06） */
+  approved: string;
+}
+
+export interface LaddersTable {
+  id: string;
+  game_id: string;
+  family: string;
+  season_id: string;
+}
+
+export interface RatingsTable {
+  user_id: string;
+  ladder_id: string;
+  mu: number;
+  sigma: number;
+  games: number;
+  wins: number;
+  updated_at: number;
+}
+
+export interface RatingEventsTable {
+  match_id: string;
+  user_id: string;
+  ladder_id: string;
+  mu_before: number;
+  sigma_before: number;
+  mu_after: number;
+  sigma_after: number;
+  created_at: number;
+}
+
+export interface ChatMessagesTable {
+  id: string;
+  room_id: string;
+  match_id: string | null;
+  user_id: string;
+  text: string | null;
+  phrase: string | null;
+  created_at: number;
+}
+
+export interface ReportsTable {
+  id: string;
+  reporter_id: string;
+  target_user_id: string;
+  match_id: string | null;
+  message_id: string | null;
+  reason: string;
+  status: 'open' | 'resolved';
+  created_at: number;
+  handled_by: string | null;
+}
+
+export interface AuditLogTable {
+  id: string;
+  actor_id: string | null;
+  action: string;
+  detail: string;
+  created_at: number;
+}
+
+export interface DB {
+  users: UsersTable;
+  credentials: CredentialsTable;
+  sessions: SessionsTable;
+  email_tokens: EmailTokensTable;
+  rooms: RoomsTable;
+  room_seats: RoomSeatsTable;
+  matches: MatchesTable;
+  match_seats: MatchSeatsTable;
+  match_commands: MatchCommandsTable;
+  match_snapshots: MatchSnapshotsTable;
+  seasons: SeasonsTable;
+  ladders: LaddersTable;
+  ratings: RatingsTable;
+  rating_events: RatingEventsTable;
+  chat_messages: ChatMessagesTable;
+  reports: ReportsTable;
+  audit_log: AuditLogTable;
+}
+
+export type Db = Kysely<DB>;
+export type Tx = Transaction<DB>;
+export type DbOrTx = Kysely<DB> | Transaction<DB>;
+export type UserRow = Selectable<UsersTable>;
+export type NewUser = Insertable<UsersTable>;
+export type MatchRow = Selectable<MatchesTable>;

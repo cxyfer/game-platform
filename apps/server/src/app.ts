@@ -1,0 +1,772 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { createServer, STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { resolve } from 'node:path';
+import { getRequestListener, type HttpBindings } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import {
+  ensureSeason,
+  fileReport,
+  Hub,
+  Identity,
+  IdentityError,
+  InlineBotRunner,
+  jsonLogger,
+  leaderboard,
+  listReports,
+  Lobby,
+  LobbyError,
+  LoginThrottle,
+  MatchManager,
+  migrate,
+  nextSeason,
+  profileOf,
+  publicUser,
+  purgeOldMatches,
+  RateLimiter,
+  realClock,
+  replayOf,
+  SeedCipher,
+  SESSION_TTL_MS,
+  setBanned,
+  type BotRunner,
+  type Clock,
+  type Connection,
+  type Db,
+  type Logger,
+  type Mailer,
+  type PacingSpec,
+  type PasswordHasher,
+  type UserRow,
+} from '@platform/core';
+import { createRoomBody, credentialsBody, id as idSchema, patchMeBody, reportBody, type PublicConfig, type ServerMsg } from '@platform/protocol';
+import { Hono, type Context } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { sql } from 'kysely';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { z, type ZodType } from 'zod';
+import { WorkerBotPool } from './bot-pool';
+import type { Config } from './config';
+import { openDb } from './db';
+import { buildRegistry, loadGames, type LoadedGame } from './games';
+import { createOAuthProviders, generateCodeVerifier, generateState, type OAuthProviders, type Provider } from './oauth';
+import { argon2Hasher, createMailer } from './services';
+
+export interface ServerOptions {
+  config: Config;
+  log?: Logger;
+  clock?: Clock;
+  db?: Db;
+  bots?: BotRunner;
+  hasher?: PasswordHasher;
+  /** undefined＝依設定建立；null＝停用 Email */
+  mailer?: Mailer | null;
+  oauth?: OAuthProviders;
+  pacing?: Partial<PacingSpec>;
+}
+
+export interface PlatformServer {
+  http: Server;
+  app: Hono<HonoEnv>;
+  listen(port?: number, host?: string): Promise<number>;
+  close(): Promise<void>;
+  /** 給測試與管理用 */
+  ctx: { db: Db; identity: Identity; lobby: Lobby; matches: MatchManager; hub: Hub };
+}
+
+type HonoEnv = { Bindings: HttpBindings; Variables: { user: UserRow | null; sid: string | null } };
+type C = Context<HonoEnv>;
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+  }
+}
+
+/** 錯誤碼對應的 HTTP 狀態；沒列出的一律 400 */
+const STATUS: Record<string, number> = {
+  unauthorized: 401,
+  'bad-credentials': 401,
+  banned: 403,
+  forbidden: 403,
+  'bad-origin': 403,
+  'not-host': 403,
+  'credential-taken': 409,
+  'already-has-password': 409,
+  'not-found': 404,
+  'no-room': 404,
+  'rate-limited': 429,
+  'email-disabled': 503,
+};
+
+/**
+ * 注入 index.html 的遊戲清單、modulepreload 與樣式（D-PLAT-32）。
+ * 檔名與 id 已由 manifest schema 限制成安全字元；JSON 裡的 < 轉義，避免提早結束 script
+ */
+function gameHeadTags(games: LoadedGame[]): string {
+  const list = games.flatMap((g) =>
+    g.client
+      ? [{ id: g.id, version: g.version, script: `/games/${g.id}/${g.client.script}`, styles: g.client.styles.map((s) => `/games/${g.id}/${s}`) }]
+      : [],
+  );
+  if (!list.length) return '';
+  const json = JSON.stringify(list).replace(/</g, '\\u003c');
+  return [
+    `<script type="application/json" id="platform-games">${json}</script>`,
+    ...list.map((g) => `<link rel="modulepreload" href="${g.script}">`),
+    ...list.flatMap((g) => g.styles.map((s) => `<link rel="stylesheet" href="${s}">`)),
+  ].join('');
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
+const HEARTBEAT_MS = 15_000; // P-RT-03
+const DEAD_AFTER_MS = 45_000;
+const PURGE_EVERY_MS = 6 * 3600_000;
+const MAX_BUFFERED = 4 * 1024 * 1024;
+
+export async function createPlatformServer(opts: ServerOptions): Promise<PlatformServer> {
+  const { config } = opts;
+  const env = config.env;
+  const log = opts.log ?? jsonLogger;
+  const clock = opts.clock ?? realClock;
+  const db = opts.db ?? openDb(env.DATABASE_URL).db;
+  await migrate(db);
+
+  // 遊戲在啟動時載入（ADR-0005）；電腦 worker 依同一個來源載入同一份清單
+  const gameSource = { gamesDir: env.GAMES_DIR ? resolve(env.GAMES_DIR) : undefined, production: config.production };
+  const games = await loadGames(gameSource, log);
+  const registry = buildRegistry(games);
+  const workers = env.BOT_WORKERS ?? 2;
+  const bots = opts.bots ?? (workers > 0 ? new WorkerBotPool(workers, log, gameSource) : new InlineBotRunner(registry));
+  const cipher = new SeedCipher(config.seedKey);
+  const matches = new MatchManager({ db, registry, bots, clock, log, cipher, pacing: opts.pacing });
+  const mailer = opts.mailer === undefined ? createMailer(config, log) : opts.mailer;
+  const reservedNames = games.flatMap((g) => g.reservedNames);
+  const identity = new Identity(db, clock, opts.hasher ?? argon2Hasher, mailer, env.PUBLIC_ORIGIN, reservedNames);
+  const oauth = opts.oauth ?? createOAuthProviders(config);
+  // Lobby 需要知道使用者是否在線，而 Hub 需要 Lobby：先宣告再補上
+  let hub!: Hub;
+  const lobby = new Lobby({ db, registry, matches, identity, clock, log, isOnline: (u) => hub.isOnline(u) });
+  hub = new Hub({ db, registry, lobby, matches, clock, log });
+
+  for (const g of registry.list()) {
+    const families = [...new Set(g.rulesets.filter((r) => r.rankedEligible).map((r) => r.family))];
+    await ensureSeason(db, g.id, families, clock.now());
+  }
+
+  // 重啟恢復（D-PLAT-10）：先恢復對局，再把它們的房間重建回來
+  const recovered = await matches.recover();
+  await lobby.recover(async (uid) => {
+    const u = await db.selectFrom('users').selectAll().where('id', '=', uid).executeTakeFirst();
+    return u ? publicUser(u) : null;
+  });
+  if (recovered.length) log.info('matches recovered', { count: recovered.length });
+
+  async function syncAdmins(): Promise<void> {
+    if (!config.adminEmails.length) return;
+    const rows = await db
+      .selectFrom('credentials')
+      .select('user_id')
+      .where('type', '=', 'password')
+      .where('subject', 'in', config.adminEmails)
+      .where('verified_at', 'is not', null)
+      .execute();
+    if (rows.length) await db.updateTable('users').set({ role: 'admin' }).where('id', 'in', rows.map((r) => r.user_id)).execute();
+  }
+  await syncAdmins();
+
+  // ─── HTTP ───
+
+  const SID = config.secureCookies ? '__Host-fp_sid' : 'fp_sid';
+  const OAUTH_COOKIE = config.secureCookies ? '__Host-fp_oauth' : 'fp_oauth';
+  const authLimit = new RateLimiter(20, 60_000, clock);
+  const guestLimit = new RateLimiter(20, 60_000, clock);
+  const roomLimit = new RateLimiter(10, 60_000, clock);
+  const reportLimit = new RateLimiter(5, 10 * 60_000, clock);
+  const wsLimit = new RateLimiter(30, 60_000, clock);
+  const throttle = new LoginThrottle(clock);
+
+  const wsOrigin = env.PUBLIC_ORIGIN.replace(/^http/, 'ws');
+  const CSP = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    `connect-src 'self' ${wsOrigin}`,
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "object-src 'none'",
+  ].join('; ');
+
+  const app = new Hono<HonoEnv>();
+
+  const fail = (c: C, status: number, code: string) =>
+    c.json({ error: code, messageKey: `platform.err.${code}` }, status as 400);
+
+  const clientIp = (headers: Record<string, string | string[] | undefined>, remote: string | undefined) => {
+    if (env.TRUST_PROXY) {
+      const xf = headers['x-forwarded-for'];
+      const first = (Array.isArray(xf) ? xf[0] : xf)?.split(',')[0]?.trim();
+      if (first) return first;
+    }
+    return remote ?? 'unknown';
+  };
+  const ipOf = (c: C) => clientIp(c.env.incoming.headers, c.env.incoming.socket.remoteAddress);
+
+  async function body<T>(c: C, schema: ZodType<T>): Promise<T> {
+    const raw = await c.req.json().catch(() => undefined);
+    const r = schema.safeParse(raw);
+    if (!r.success) throw new HttpError(400, 'bad-request');
+    return r.data;
+  }
+
+  function need(c: C): UserRow {
+    const u = c.get('user');
+    if (!u) throw new HttpError(401, 'unauthorized');
+    return u;
+  }
+
+  function needAdmin(c: C): UserRow {
+    const u = need(c);
+    if (u.role !== 'admin') throw new HttpError(403, 'forbidden');
+    return u;
+  }
+
+  function limit(rl: RateLimiter, key: string) {
+    if (!rl.allow(key)) throw new HttpError(429, 'rate-limited');
+  }
+
+  function setSession(c: C, token: string) {
+    setCookie(c, SID, token, { httpOnly: true, secure: config.secureCookies, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL_MS / 1000 });
+  }
+
+  /** 登入、綁定時輪換 session（P-ID-07） */
+  async function rotate(c: C, userId: string) {
+    const t = await identity.rotate(c.get('sid'), userId, c.req.header('user-agent') ?? null);
+    setSession(c, t);
+  }
+
+  app.onError((err, c) => {
+    if (err instanceof HttpError) return fail(c, err.status, err.code);
+    if (err instanceof IdentityError || err instanceof LobbyError) return fail(c, STATUS[err.code] ?? 400, err.code);
+    log.error('http error', { method: c.req.method, path: c.req.path, error: String(err?.stack ?? err) });
+    return fail(c, 500, 'internal');
+  });
+
+  app.use('*', async (c, next) => {
+    await next();
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'same-origin');
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Cross-Origin-Opener-Policy', 'same-origin');
+    if (c.res.headers.get('content-type')?.includes('text/html')) c.header('Content-Security-Policy', CSP);
+  });
+
+  // 遊戲的子網域是別名（D-OPS-03）：<gameId>.<PUBLIC_ORIGIN 主機> 一律 301 轉回主網域，
+  // 讓 session cookie、Origin 檢查與 OAuth callback 都只有一個網域。首頁轉到 /<gameId>，其他路徑原樣轉過去
+  const publicHost = new URL(env.PUBLIC_ORIGIN).hostname;
+  const gameIds = new Set(games.map((g) => g.id));
+  app.use('*', async (c, next) => {
+    const raw = (env.TRUST_PROXY && c.req.header('x-forwarded-host')?.split(',')[0]?.trim()) || c.req.header('host') || '';
+    const host = raw.replace(/:\d+$/, '').toLowerCase();
+    const sub = host.endsWith(`.${publicHost}`) ? host.slice(0, -publicHost.length - 1) : null;
+    if (!sub || !gameIds.has(sub) || !['GET', 'HEAD'].includes(c.req.method)) return next();
+    const url = new URL(c.req.url);
+    const path = url.pathname === '/' ? `/${sub}` : url.pathname;
+    return c.redirect(`${env.PUBLIC_ORIGIN}${path}${url.search}`, 301);
+  });
+
+  app.get('/healthz', async (c) => {
+    try {
+      await sql`select 1`.execute(db);
+      return c.json({ ok: true, matches: matches.all().filter((m) => m.status === 'playing').length });
+    } catch (e) {
+      log.error('healthz failed', { error: String(e) });
+      return c.json({ ok: false }, 503);
+    }
+  });
+
+  app.use('/api/*', async (c, next) => {
+    // 會改變狀態的請求要檢查 Origin（P-ID-08）；OAuth callback 是 GET，靠 state 防護
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
+      const origin = c.req.header('origin');
+      if (!origin || !config.allowedOrigins.has(origin)) return fail(c, 403, 'bad-origin');
+    }
+    const sid = getCookie(c, SID) ?? null;
+    const user = await identity.userBySession(sid);
+    c.set('sid', user ? sid : null);
+    c.set('user', user && !user.banned_at ? user : null);
+    await next();
+    c.header('Cache-Control', 'no-store');
+  });
+
+  // ─── 設定與身分 ───
+
+  app.get('/api/config', async (c) => {
+    const cfg: PublicConfig = {
+      platform: { name: env.PLATFORM_NAME },
+      oauth: { google: !!oauth.google, discord: !!oauth.discord },
+      email: identity.emailEnabled,
+      games: registry.list().map((g) => ({
+        id: g.id,
+        rulesVersion: g.rulesVersion,
+        rulesets: g.rulesets.map((r) => ({ id: r.id, family: r.family, nameKey: r.nameKey, seats: r.seats, rankedEligible: r.rankedEligible })),
+      })),
+      season: null,
+    };
+    const s = await db.selectFrom('seasons').select(['id', 'name']).where('active', '=', 1).executeTakeFirst();
+    cfg.season = s ?? null;
+    return c.json(cfg);
+  });
+
+  /** 首次造訪自動建立訪客與 session（P-ID-01）；已經有 session 就直接回傳 */
+  app.post('/api/session', async (c) => {
+    let user = c.get('user');
+    if (!user) {
+      limit(guestLimit, ipOf(c));
+      const locale = c.req.header('accept-language')?.toLowerCase().startsWith('en') ? 'en' : 'zh-TW';
+      user = await identity.createGuest(locale);
+      const t = await identity.createSession(user.id, c.req.header('user-agent') ?? null);
+      setSession(c, t);
+    }
+    return c.json(await identity.me(user));
+  });
+
+  app.get('/api/me', async (c) => c.json(await identity.me(need(c))));
+
+  /** 修改暱稱與（或）性別；`gender: null` 清除。訪客一樣可以設定（P-ID-11） */
+  app.patch('/api/me', async (c) => {
+    const u = need(c);
+    const { name, gender } = await body(c, patchMeBody);
+    let row = u;
+    // 暱稱驗證失敗會拋錯，此時性別也不會被改
+    if (name !== undefined) row = await identity.rename(u.id, name);
+    if (gender !== undefined) row = await identity.setGender(u.id, gender);
+    hub.updateUser(publicUser(row));
+    return c.json(await identity.me(row));
+  });
+
+  app.post('/api/auth/register', async (c) => {
+    const u = need(c);
+    limit(authLimit, ipOf(c));
+    const b = await body(c, credentialsBody);
+    await identity.register(u, b.email, b.password);
+    await rotate(c, u.id);
+    const row = await db.selectFrom('users').selectAll().where('id', '=', u.id).executeTakeFirstOrThrow();
+    hub.updateUser(publicUser(row));
+    return c.json(await identity.me(row));
+  });
+
+  app.post('/api/auth/login', async (c) => {
+    const ip = ipOf(c);
+    limit(authLimit, ip);
+    const b = await body(c, credentialsBody);
+    const key = `${ip}|${b.email.trim().toLowerCase()}`;
+    // 連續失敗時逐步增加延遲（P-ID-09）
+    const delay = throttle.delayMs(key);
+    if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    let user: UserRow;
+    try {
+      user = await identity.login(b.email, b.password);
+      throttle.ok(key);
+    } catch (e) {
+      throttle.fail(key);
+      throw e;
+    }
+    await rotate(c, user.id);
+    return c.json(await identity.me(user));
+  });
+
+  app.post('/api/auth/logout', async (c) => {
+    const sid = c.get('sid');
+    if (sid) await identity.logout(sid);
+    deleteCookie(c, SID, { path: '/', secure: config.secureCookies });
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/auth/logout-others', async (c) => {
+    const u = need(c);
+    const n = await identity.logoutOthers(u.id, c.get('sid')!);
+    return c.json({ ok: true, count: n });
+  });
+
+  app.post('/api/auth/verify', async (c) => {
+    const { token } = await body(c, z.strictObject({ token: z.string().min(10).max(200) }));
+    await identity.verifyEmail(token);
+    await syncAdmins();
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/auth/resend', async (c) => {
+    const u = need(c);
+    limit(authLimit, ipOf(c));
+    await identity.resendVerification(u.id);
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/auth/reset-request', async (c) => {
+    limit(authLimit, ipOf(c));
+    const { email } = await body(c, z.strictObject({ email: z.email().max(254) }));
+    await identity.requestReset(email);
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/auth/reset', async (c) => {
+    limit(authLimit, ipOf(c));
+    const b = await body(c, z.strictObject({ token: z.string().min(10).max(200), password: credentialsBody.shape.password }));
+    await identity.resetPassword(b.token, b.password);
+    return c.json({ ok: true });
+  });
+
+  // ─── OAuth（P-ID-03）：authorization code + PKCE + state ───
+
+  const providerOf = (c: C): Provider => {
+    const p = c.req.param('provider');
+    if ((p !== 'google' && p !== 'discord') || !oauth[p]) throw new HttpError(404, 'not-found');
+    return p;
+  };
+
+  app.get('/api/auth/oauth/:provider', async (c) => {
+    const p = providerOf(c);
+    const mode = c.req.query('mode') === 'bind' ? 'bind' : 'login';
+    if (!c.get('user')) {
+      limit(guestLimit, ipOf(c));
+      const g = await identity.createGuest();
+      setSession(c, await identity.createSession(g.id, c.req.header('user-agent') ?? null));
+    }
+    const state = generateState();
+    const verifier = generateCodeVerifier();
+    setCookie(c, OAUTH_COOKIE, JSON.stringify({ state, verifier, p, mode }), {
+      httpOnly: true,
+      secure: config.secureCookies,
+      sameSite: 'Lax',
+      path: '/',
+      maxAge: 600,
+    });
+    return c.redirect(oauth[p]!.authorizationURL(state, verifier).toString());
+  });
+
+  app.get('/api/auth/oauth/:provider/callback', async (c) => {
+    const p = providerOf(c);
+    const raw = getCookie(c, OAUTH_COOKIE);
+    deleteCookie(c, OAUTH_COOKIE, { path: '/', secure: config.secureCookies });
+    const back = (path: string) => c.redirect(`${env.PUBLIC_ORIGIN}${path}`);
+    let saved: { state: string; verifier: string; p: string; mode: 'login' | 'bind' } | null = null;
+    try {
+      saved = raw ? JSON.parse(raw) : null;
+    } catch {
+      saved = null;
+    }
+    const code = c.req.query('code');
+    if (!saved || !code || saved.p !== p || saved.state !== c.req.query('state')) return back('/login?error=oauth-state');
+    let current = c.get('user');
+    if (!current) {
+      // session 在跳轉期間過期：建立新訪客承接
+      current = await identity.createGuest();
+    }
+    try {
+      const who = await oauth[p]!.complete(code, saved.verifier);
+      const user = await identity.oauthComplete(current, p, who.subject, who.displayName, saved.mode);
+      await rotate(c, user.id);
+      hub.updateUser(publicUser(user));
+      return back(saved.mode === 'bind' ? `/profile?bound=${p}` : '/');
+    } catch (e) {
+      if (e instanceof IdentityError) return back(`/login?error=${e.code}`);
+      log.warn('oauth failed', { provider: p, error: String(e) });
+      return back('/login?error=oauth-failed');
+    }
+  });
+
+  // ─── 房間、排行榜、紀錄 ───
+
+  app.get('/api/rooms', (c) => {
+    const ranked = c.req.query('ranked');
+    return c.json(
+      lobby.list({
+        gameId: c.req.query('gameId') || undefined,
+        rulesetId: c.req.query('rulesetId') || undefined,
+        ranked: ranked === undefined || ranked === '' ? undefined : ranked === 'true',
+      }),
+    );
+  });
+
+  app.post('/api/rooms', async (c) => {
+    const u = need(c);
+    limit(roomLimit, u.id);
+    const { settings } = await body(c, createRoomBody);
+    const r = await lobby.create(publicUser(u), settings);
+    return c.json({ roomId: r.id, code: r.code });
+  });
+
+  app.get('/api/rooms/by-code/:code', (c) => {
+    const id = lobby.idByCode(c.req.param('code'));
+    if (!id) throw new HttpError(404, 'no-room');
+    return c.json({ roomId: id });
+  });
+
+  app.get('/api/leaderboard', async (c) => {
+    const gameId = c.req.query('gameId') ?? registry.list()[0]?.id ?? '';
+    const game = registry.current(gameId);
+    if (!game) throw new HttpError(404, 'not-found');
+    const families = [...new Set(game.module.rulesets.filter((r) => r.rankedEligible).map((r) => r.family))];
+    const family = c.req.query('family') ?? families[0];
+    if (!family || !families.includes(family)) throw new HttpError(404, 'not-found');
+    const seasons = await db.selectFrom('seasons').select(['id', 'name', 'active']).where('game_id', '=', gameId).orderBy('started_at', 'desc').execute();
+    const season = seasons.find((s) => s.id === c.req.query('season')) ?? seasons.find((s) => s.active) ?? seasons[0];
+    if (!season) return c.json({ gameId, families, family, seasons: [], season: null, rows: [] });
+    const ladderId = `${family}:${season.id.split(':').pop()}`;
+    return c.json({
+      gameId,
+      families,
+      family,
+      seasons: seasons.map((s) => ({ id: s.id, name: s.name, active: !!s.active })),
+      season: season.id,
+      rows: await leaderboard(db, ladderId),
+    });
+  });
+
+  app.get('/api/users/:id', async (c) => {
+    const id = idSchema.safeParse(c.req.param('id'));
+    const p = id.success ? await profileOf(db, id.data) : null;
+    if (!p) throw new HttpError(404, 'not-found');
+    return c.json(p);
+  });
+
+  /** seed 只在對局結束後提供（P-REC-02） */
+  app.get('/api/matches/:id/replay', async (c) => {
+    const r = await replayOf(db, cipher, c.req.param('id'));
+    if (!r) throw new HttpError(404, 'not-found');
+    return c.json(r);
+  });
+
+  app.post('/api/reports', async (c) => {
+    const u = need(c);
+    limit(reportLimit, u.id);
+    const b = await body(c, reportBody);
+    const id = await fileReport(db, u.id, b, clock.now());
+    return c.json({ ok: true, id });
+  });
+
+  // ─── 管理（P-CHAT-03） ───
+
+  app.get('/api/admin/reports', async (c) => {
+    needAdmin(c);
+    return c.json(await listReports(db));
+  });
+
+  app.post('/api/admin/users/:id/ban', async (c) => {
+    const admin = needAdmin(c);
+    const { banned } = await body(c, z.strictObject({ banned: z.boolean() }));
+    const target = c.req.param('id');
+    if (target === admin.id) throw new HttpError(400, 'cannot-ban-self');
+    await setBanned(db, admin.id, target, banned, clock.now());
+    if (banned) hub.kickUser(target);
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/admin/seasons/next', async (c) => {
+    const admin = needAdmin(c);
+    const { gameId } = await body(c, z.strictObject({ gameId: z.string().min(1).max(32) }));
+    if (!registry.current(gameId)) throw new HttpError(404, 'not-found');
+    return c.json({ ok: true, season: await nextSeason(db, gameId, clock.now(), admin.id) });
+  });
+
+  app.get('/api/admin/stats', (c) => {
+    needAdmin(c);
+    return c.json({
+      matches: matches.all().filter((m) => m.status === 'playing').length,
+      rooms: lobby.list({}).length,
+      connections: wss.clients.size,
+      bots: bots instanceof WorkerBotPool ? bots.stats() : null,
+    });
+  });
+
+  app.all('/api/*', (c) => fail(c, 404, 'not-found'));
+
+  // 遊戲的前端檔案（ADR-0005）：只提供套件的 client/，伺服器入口不對外；檔名帶 hash，長快取
+  for (const g of games) {
+    if (!g.client) continue;
+    const prefix = `/games/${g.id}`;
+    app.use(
+      `${prefix}/*`,
+      serveStatic({
+        root: g.client.dir,
+        precompressed: true,
+        rewriteRequestPath: (p) => p.slice(prefix.length),
+        onFound: (_p, c) => void c.header('Cache-Control', 'public, max-age=31536000, immutable'),
+      }),
+    );
+  }
+  app.get('/games/*', (c) => c.text('not found', 404));
+
+  // 前端靜態檔（production）；SPA 路由回 index.html
+  const webDist = env.WEB_DIST ? resolve(env.WEB_DIST) : null;
+  if (webDist && existsSync(resolve(webDist, 'index.html'))) {
+    const indexPath = resolve(webDist, 'index.html');
+    const gameTags = gameHeadTags(games);
+    const title = `<title>${escapeHtml(env.PLATFORM_NAME)}</title>`;
+    // index.html 不快取，且每次讀檔：重新建置前端後不必重啟伺服器。
+    // 注入平台名稱、遊戲清單與 modulepreload，前端開機時不必再問一次 API（D-PLAT-32、D-PLAT-36）
+    const serveIndex = (c: C) => {
+      c.header('Cache-Control', 'no-cache');
+      const html = readFileSync(indexPath, 'utf8').replace(/<title>[^<]*<\/title>/, title);
+      return c.html(html.replace('</head>', `${gameTags}</head>`));
+    };
+    // `/` 與 `/index.html` 要先攔下來，不能讓 serveStatic 直接送出沒有注入的檔案
+    app.get('/', serveIndex);
+    app.get('/index.html', serveIndex);
+    // precompressed：前端建置時產生的 .br／.gz 依 Accept-Encoding 直接送出（P-NFR-03）
+    app.use(
+      '/assets/*',
+      serveStatic({ root: webDist, precompressed: true, onFound: (_p, c) => void c.header('Cache-Control', 'public, max-age=31536000, immutable') }),
+    );
+    // 帶 hash 的資產找不到（例如部署後舊分頁要舊檔）要回 404，不能回 index.html 造成 MIME 錯誤
+    app.get('/assets/*', (c) => c.text('not found', 404));
+    app.use(
+      '*',
+      serveStatic({ root: webDist, precompressed: true, onFound: (p, c) => void (/\.html(\.br|\.gz|\.zst)?$/.test(p) && c.header('Cache-Control', 'no-cache')) }),
+    );
+    app.get('*', serveIndex);
+  }
+
+  // ─── WebSocket ───
+
+  const http = createServer(getRequestListener(app.fetch));
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const alive = new Map<WebSocket, number>();
+  let stopping = false;
+
+  const refuse = (socket: Duplex, status: number) => {
+    socket.write(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    socket.destroy();
+  };
+
+  http.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    void (async () => {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      if (url.pathname !== '/ws' || stopping) return refuse(socket, 404);
+      // WebSocket upgrade 要檢查 Origin 和 session（P-ID-08）
+      const origin = req.headers.origin;
+      if (!origin || !config.allowedOrigins.has(origin)) return refuse(socket, 403);
+      if (!wsLimit.allow(clientIp(req.headers, req.socket.remoteAddress))) return refuse(socket, 429);
+      const sid = parseCookies(req.headers.cookie)[SID];
+      const user = await identity.userBySession(sid);
+      if (!user || user.banned_at) return refuse(socket, 401);
+      wss.handleUpgrade(req, socket, head, (ws) => attach(ws, user));
+    })().catch((e) => {
+      log.error('ws upgrade failed', { error: String(e) });
+      refuse(socket, 500);
+    });
+  });
+
+  function attach(ws: WebSocket, user: UserRow) {
+    const conn: Connection = {
+      id: hub.newConnId(),
+      userId: user.id,
+      user: publicUser(user),
+      send(msg: ServerMsg) {
+        if (ws.readyState !== ws.OPEN) return;
+        // 接收太慢的用戶端：關掉讓它重連後重新同步，避免記憶體無限成長
+        if (ws.bufferedAmount > MAX_BUFFERED) return void ws.terminate();
+        ws.send(JSON.stringify(msg));
+      },
+      close(code?: number, reason?: string) {
+        ws.close(code ?? 1000, reason);
+      },
+    };
+    alive.set(ws, clock.now());
+    // 同一條連線的訊息依序處理：room.join 一定在 room.sit 之前完成
+    let chain: Promise<void> = hub.open(conn).catch((e) => log.error('ws open failed', { error: String(e) }));
+    ws.on('pong', () => alive.set(ws, clock.now()));
+    ws.on('message', (data, isBinary) => {
+      alive.set(ws, clock.now());
+      if (isBinary) return void ws.close(1003, 'text only');
+      const raw = data.toString();
+      chain = chain.then(() => hub.message(conn, raw)).catch((e) => log.error('ws message failed', { error: String(e) }));
+    });
+    ws.on('close', () => {
+      alive.delete(ws);
+      if (!stopping) chain = chain.then(() => hub.close(conn)).catch((e) => log.error('ws close failed', { error: String(e) }));
+    });
+    ws.on('error', (e) => log.warn('ws error', { error: String(e) }));
+  }
+
+  // 心跳每 15 秒；45 秒沒有任何回應就視為斷線（P-RT-03）
+  const heartbeat = setInterval(() => {
+    const now = clock.now();
+    for (const [ws, at] of alive) {
+      if (now - at > DEAD_AFTER_MS) ws.terminate();
+      else if (ws.readyState === ws.OPEN) ws.ping();
+    }
+  }, HEARTBEAT_MS);
+  heartbeat.unref();
+
+  async function purge() {
+    try {
+      const now = clock.now();
+      const n = await purgeOldMatches(db, now);
+      await db.deleteFrom('sessions').where('expires_at', '<', now).execute();
+      await db.deleteFrom('email_tokens').where('expires_at', '<', now - 24 * 3600_000).execute();
+      if (n) log.info('purged casual matches', { count: n });
+    } catch (e) {
+      log.error('purge failed', { error: String(e) });
+    }
+  }
+  const purgeTimer = setInterval(() => void purge(), PURGE_EVERY_MS);
+  purgeTimer.unref();
+  const firstPurge = setTimeout(() => void purge(), 60_000);
+  firstPurge.unref();
+
+  return {
+    http,
+    app,
+    ctx: { db, identity, lobby, matches, hub },
+    listen(port = env.PORT, host = env.HOST) {
+      return new Promise((res, rej) => {
+        http.once('error', rej);
+        http.listen(port, host, () => {
+          const addr = http.address();
+          res(typeof addr === 'object' && addr ? addr.port : port);
+        });
+      });
+    },
+    /** 優雅關機：停止接收新連線與指令、寫入快照，再關閉連線（SPEC §13） */
+    async close() {
+      if (stopping) return;
+      stopping = true;
+      clearInterval(heartbeat);
+      clearInterval(purgeTimer);
+      clearTimeout(firstPurge);
+      const closed = new Promise<void>((r) => http.close(() => r()));
+      await matches.shutdown();
+      for (const ws of wss.clients) ws.close(1012, 'restarting');
+      wss.close();
+      http.closeAllConnections();
+      await closed;
+      await bots.close();
+      await db.destroy();
+    },
+  };
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (header ?? '').split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}

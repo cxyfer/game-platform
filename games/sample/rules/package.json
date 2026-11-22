@@ -1,0 +1,12 @@
+{
+  "name": "@sample/rules",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@platform/game-sdk": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}

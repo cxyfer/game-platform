@@ -1,0 +1,12 @@
+{
+  "name": "@sample/bots",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@platform/game-sdk": "workspace:*",
+    "@sample/rules": "workspace:*"
+  }
+}

@@ -1,0 +1,46 @@
+# Postgres 版（SPEC §13）
+#   POSTGRES_PASSWORD=… SEED_ENCRYPTION_KEY=$(openssl rand -hex 32) docker compose -f docker-compose.postgres.yml up -d
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: platform
+      POSTGRES_DB: platform
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?請設定 POSTGRES_PASSWORD}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U platform -d platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  platform:
+    build:
+      context: .
+      # bundled＝平台＋repo 內的遊戲；只要平台時用 target: platform 並掛載遊戲目錄（ADR-0005）
+      target: bundled
+    image: game-platform:latest
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PLATFORM_PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:3000}
+      SEED_ENCRYPTION_KEY: ${SEED_ENCRYPTION_KEY:?請設定 SEED_ENCRYPTION_KEY（64 位 hex），遺失會讓舊對局無法重播}
+      DATABASE_URL: postgres://platform:${POSTGRES_PASSWORD}@db:5432/platform
+      DATA_DIR: /data
+      WEB_DIST: /app/web
+      GAMES_DIR: /app/games
+    stop_grace_period: 30s
+
+volumes:
+  pg-data:

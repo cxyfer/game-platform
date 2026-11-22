@@ -1,0 +1,14 @@
+{
+  "name": "@platform/game-build",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@platform/game-sdk": "workspace:*",
+    "@vitejs/plugin-react": "6.3.0",
+    "esbuild": "^0.28.2",
+    "vite": "8.3.8"
+  }
+}

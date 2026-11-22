@@ -1,0 +1,19 @@
+{
+  "name": "@sample/client",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@platform/game-sdk": "workspace:*",
+    "@platform/ui-kit": "workspace:*",
+    "@sample/rules": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "react": "19.3.1"
+  }
+}

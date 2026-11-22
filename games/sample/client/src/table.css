@@ -1,0 +1,20 @@
+/* 驗證遊戲的牌桌：只用 ui-kit 的 token，樣式刻意簡單 */
+.sm-table { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-4); color: var(--text-on-ink); }
+.sm-summary { margin: 0; color: var(--text-on-ink-muted); font-size: var(--fs-sm); }
+.sm-seats { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+.sm-seat { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--ink-600); border-radius: 4px; background: var(--ink-800); }
+.sm-seat.is-turn { border-color: var(--brass-500); }
+.sm-seat__name { font-weight: 600; }
+.sm-seat__score, .sm-seat__cards, .sm-seat__open { color: var(--text-on-ink-muted); font-size: var(--fs-sm); }
+.sm-center { display: flex; gap: var(--sp-4); align-items: center; min-height: 48px; font-family: var(--font-mono); }
+.sm-window { padding: var(--sp-1) var(--sp-3); border: 1px dashed var(--brass-300); border-radius: 4px; color: var(--brass-300); }
+.sm-prompt { margin: 0; font-weight: 600; }
+.sm-error { margin: 0; color: #f2a99c; }
+.sm-hand { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.sm-card { min-width: 48px; min-height: 64px; border: 1px solid var(--ink-400); border-radius: 6px; background: var(--paper-100); color: var(--text-on-paper); font-size: var(--fs-xl); font-family: var(--font-display); cursor: pointer; }
+.sm-card:disabled { opacity: 0.5; cursor: not-allowed; }
+.sm-card.is-legal:not(:disabled) { border-color: var(--brass-500); box-shadow: var(--glow-brass); }
+.sm-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.sm-log h3 { margin: 0 0 var(--sp-1); font-size: var(--fs-sm); color: var(--text-on-ink-muted); }
+.sm-log__list { margin: 0; padding-left: var(--sp-5); max-height: 180px; overflow: auto; font-size: var(--fs-sm); }
+.sm-help { display: flex; flex-direction: column; gap: var(--sp-3); }

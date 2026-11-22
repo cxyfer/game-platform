@@ -1,0 +1,90 @@
+import type { GameModule, Pending, SeatId, Viewer } from '@platform/game-sdk';
+import type { ComponentType } from 'react';
+
+export type Locale = 'zh-TW' | 'en';
+
+/** 遊戲專屬 i18n 字串：扁平 key → 文字，支援 {name} 參數 */
+export type Messages = Record<string, string>;
+
+/** 座位上的玩家（平台提供，遊戲只拿來顯示） */
+export interface TableSeat {
+  seat: SeatId;
+  name: string;
+  userId: string | null;
+  bot: 'easy' | 'normal' | 'hard' | null;
+  connected: boolean;
+  autopilot: boolean;
+  left: boolean;
+}
+
+export type SendResult = { ok: true; queued?: boolean } | { ok: false; messageKey: string };
+
+/**
+ * GAME_MODULE §6 的 TableProps，另外加上 seats、locale、t、serverNow、banks、queued、mode（D-UI-02）：
+ * 牌桌需要玩家名稱與連線狀態、伺服器時鐘（計時環）、自己在窗口已送出的指令，以及重播模式。
+ */
+export interface TableProps<V = unknown, C = unknown, E = unknown> {
+  view: V;
+  viewer: Viewer;
+  legal: C[];
+  /** 只包含跟此觀看者有關的項目 */
+  pending: Pending[];
+  /** 各座位的截止時間（伺服器 epoch ms，不含時間庫） */
+  deadlines: Record<SeatId, number>;
+  /** 各座位剩下的時間庫（ms） */
+  banks: Record<SeatId, number>;
+  /**
+   * 只用來播動畫與寫日誌。live：本次更新的新事件；
+   * replay：從開局到目前步驟的完整歷史（可任意跳步，牌桌應整個重建日誌）
+   */
+  events: E[];
+  /** 事件流水號：每次有新事件就遞增，讓牌桌知道要播哪一批 */
+  eventSeq: number;
+  /** 自己在目前回應窗口已提交、尚未結算的指令 */
+  queued: C | null;
+  seats: TableSeat[];
+  locale: Locale;
+  /** 平台＋遊戲字串翻譯 */
+  t: (key: string, params?: Record<string, string | number>) => string;
+  /** 換算成伺服器時間的現在時刻 */
+  serverNow: () => number;
+  send(cmd: C): Promise<SendResult>;
+  /** live：線上對局；replay：重播（不能操作） */
+  mode: 'live' | 'replay';
+}
+
+export interface GameClientModule<V = unknown, C = unknown, E = unknown> {
+  id: string;
+  /** 遊戲名稱與一句話介紹的字串 key（在 messages 裡）；平台首頁的遊戲列表與遊戲大廳使用 */
+  nameKey: string;
+  taglineKey?: string;
+  Table: ComponentType<TableProps<V, C, E>>;
+  RulesHelp: ComponentType<{ locale: Locale; t: TableProps['t'] }>;
+  messages: Record<Locale, Messages>;
+  /** 預先載入字型與圖像 */
+  preload(): Promise<void>;
+  /** 房主可以調整的規則組選項（布林開關）；積分局一律用預設值（D-PLAT-03） */
+  optionFields?: Array<{ key: string; labelKey: string; default: boolean }>;
+  /** 把 outcome.stats 的值翻成顯示文字（例如陣營、人物代碼 → 名稱）；平台的結算頁與個人頁使用 */
+  formatStat?(key: string, value: string | number, locale: Locale): string;
+  /** 從遊戲的 view 取得規則組 key（頂欄顯示用） */
+  summary?(view: V, t: TableProps['t']): { title: string; detail: string };
+  /** 開發用素材總覽（ART A-06）；平台的 /dev/assets 會列出每款遊戲提供的這一頁 */
+  AssetGallery?: ComponentType<{ locale: Locale }>;
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * 遊戲套件前端入口的 default export（GAME_MODULE §9）。
+ * rules 給前端算 legal 與重播（D-PLAT-14），依規則版本由舊到新，最後一個是最新版。
+ */
+export interface GameClientEntry {
+  client: GameClientModule<any, any, any>;
+  rules: GameModule<any, any, any, any>[];
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+export function interpolate(text: string, params?: Record<string, string | number>): string {
+  if (!params) return text;
+  return text.replace(/\{(\w+)\}/g, (m, k: string) => (k in params ? String(params[k]) : m));
+}

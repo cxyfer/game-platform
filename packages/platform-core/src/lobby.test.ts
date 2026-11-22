@@ -1,0 +1,181 @@
+import type { RoomSettings } from '@platform/protocol';
+import { describe, expect, it } from 'vitest';
+import { LobbyError } from './lobby';
+import { guest, member, Recorder, world } from './testkit';
+import { INVITE_ALPHABET } from './util';
+
+const casual = (over: Partial<RoomSettings> = {}): RoomSettings => ({
+  gameId: 'sample',
+  rulesetId: 'sample/solo@1',
+  seats: 4,
+  visibility: 'public',
+  ranked: false,
+  timing: 'standard',
+  windowMode: 'standard',
+  botFill: null,
+  spectators: true,
+  gameOptions: {},
+  ...over,
+});
+
+const code = async (p: Promise<unknown>) => {
+  try {
+    await p;
+  } catch (e) {
+    return (e as LobbyError).code;
+  }
+  return 'ok';
+};
+
+describe('房間（P-ROOM）', () => {
+  it('邀請碼 6 碼且不含易混淆字元（P-ROOM-01）', async () => {
+    const w = await world();
+    const host = await guest(w);
+    for (let i = 0; i < 30; i++) {
+      const r = await w.lobby.create(host, casual());
+      expect(r.code).toMatch(new RegExp(`^[${INVITE_ALPHABET}]{6}$`));
+      expect(r.code).not.toMatch(/[01OIL]/);
+    }
+  });
+
+  it('入座、準備、開始條件；設定變更會取消所有人的準備（P-ROOM-02、P-ROOM-03）', async () => {
+    const w = await world();
+    const a = await guest(w);
+    const b = await guest(w);
+    const r = await w.lobby.create(a, casual({ seats: 3 }));
+    const ra = new Recorder(a.id);
+    const rb = new Recorder(b.id);
+    w.lobby.join(r.id, a, ra);
+    w.lobby.join(r.id, b, rb);
+    expect(ra.last('room.state')!.room.seats.map((s) => s.user?.id ?? null)).toEqual([a.id, b.id, null]);
+    expect(ra.last('room.state')!.room.blockedKey).toBe('room.blocked.not-enough');
+    await w.lobby.setBot(r.id, a.id, 2, 'easy');
+    expect(ra.last('room.state')!.room.blockedKey).toBe('room.blocked.not-ready');
+    await w.lobby.ready(r.id, b.id, true);
+    expect(ra.last('room.state')!.room.blockedKey).toBeNull();
+    await w.lobby.updateSettings(r.id, a.id, { timing: 'fast' });
+    expect(ra.last('room.state')!.room.seats.every((s) => !s.ready)).toBe(true);
+    expect(await code(w.lobby.start(r.id, b.id))).toBe('not-host');
+    await w.lobby.ready(r.id, b.id, true);
+    const matchId = await w.lobby.start(r.id, a.id);
+    expect(ra.last('room.state')!.room).toMatchObject({ state: 'playing', matchId });
+    expect(ra.last('view')).toBeDefined();
+  });
+
+  it('房主離開移交給最早入座的真人；踢人後 10 分鐘內不能再加入（P-ROOM-04、P-ROOM-05）', async () => {
+    const w = await world();
+    const [a, b, c] = [await guest(w), await guest(w), await guest(w)];
+    const r = await w.lobby.create(a, casual());
+    for (const u of [a, b, c]) w.lobby.join(r.id, u, new Recorder(u.id));
+    await w.lobby.kick(r.id, a.id, c.id);
+    expect(await code(Promise.resolve().then(() => w.lobby.join(r.id, c, new Recorder(c.id))))).toBe('kicked');
+    await w.clock.advance(10 * 60_000 + 1);
+    expect(await code(Promise.resolve().then(() => w.lobby.join(r.id, c, new Recorder(c.id))))).toBe('ok');
+    await w.lobby.leave(r.id, a.id);
+    expect(w.lobby.get(r.id)!.hostId).toBe(b.id);
+    await w.lobby.leave(r.id, b.id);
+    // 剩下的 c 沒有比 b 早入座的人可以移交：c 成為房主
+    expect(w.lobby.get(r.id)?.hostId).toBe(c.id);
+  });
+
+  it('電腦補位：開始時空位由電腦補上；不補位時略過空位', async () => {
+    const w = await world();
+    const a = await guest(w);
+    const r = await w.lobby.create(a, casual({ seats: 5, botFill: 'normal' }));
+    w.lobby.join(r.id, a, new Recorder(a.id));
+    const id = await w.lobby.start(r.id, a.id);
+    const m = w.matches.get(id)!;
+    expect(m.seats.map((s) => s.bot)).toEqual([null, 'normal', 'normal', 'normal', 'normal']);
+  });
+
+  it('全電腦對局：休閒房的房主在房內觀戰時可以開（G4）', async () => {
+    const w = await world();
+    const a = await guest(w);
+    const r = await w.lobby.create(a, casual({ seats: 4, botFill: 'easy' }));
+    const rec = new Recorder(a.id);
+    w.lobby.join(r.id, a, rec, 'spectator');
+    expect(w.lobby.get(r.id)!.seats.every((s) => !s.userId)).toBe(true);
+    const id = await w.lobby.start(r.id, a.id);
+    expect(w.matches.get(id)!.seats.every((s) => s.bot === 'easy')).toBe(true);
+    // 房主沒有佔座位，不算在對局裡
+    expect(w.matches.activeMatchOf(a.id)).toBeNull();
+  });
+
+  it('積分局：訪客不能開、不能有電腦；同一個人同時只能在一場對局（P-ROOM-06、P-ROOM-10）', async () => {
+    const w = await world();
+    const g = await guest(w);
+    expect(await code(w.lobby.create(g, casual({ ranked: true })))).toBe('ranked-requires-member');
+    const [a, b, c] = [await member(w, 'Alice'), await member(w, 'Bob'), await member(w, 'Cara')];
+    const r = await w.lobby.create(a, casual({ ranked: true, seats: 3, botFill: 'easy', windowMode: 'turbo' }));
+    // 積分局設定鎖定
+    expect(w.lobby.get(r.id)!.settings).toMatchObject({ botFill: null, windowMode: 'standard' });
+    expect(await code(w.lobby.setBot(r.id, a.id, 1, 'easy'))).toBe('ranked-no-bots');
+    for (const u of [a, b, c]) w.lobby.join(r.id, u, new Recorder(u.id));
+    await w.lobby.ready(r.id, b.id, true);
+    await w.lobby.ready(r.id, c.id, true);
+    await w.lobby.start(r.id, a.id);
+    const r2 = await w.lobby.create(b, casual());
+    w.lobby.join(r2.id, b, new Recorder(b.id));
+    expect(w.lobby.get(r2.id)!.seats.some((s) => s.userId === b.id)).toBe(false);
+    expect(await code(w.lobby.sit(r2.id, b.id, 0))).toBe('already-in-match');
+  });
+
+  it('公開房列表可篩選；私人房不出現（P-ROOM-07）', async () => {
+    const w = await world();
+    const a = await guest(w);
+    await w.lobby.create(a, casual());
+    await w.lobby.create(a, casual({ visibility: 'private' }));
+    await w.lobby.create(a, casual({ rulesetId: 'sample/teams@1', seats: 4 }));
+    expect(w.lobby.list({})).toHaveLength(2);
+    expect(w.lobby.list({ rulesetId: 'sample/teams@1' })).toHaveLength(1);
+  });
+
+  it('聊天：最多 200 字、每 10 秒 5 則；快捷短語（P-CHAT-01、P-CHAT-02）', async () => {
+    const w = await world();
+    const a = await guest(w);
+    const r = await w.lobby.create(a, casual());
+    const rec = new Recorder(a.id);
+    w.lobby.join(r.id, a, rec);
+    for (let i = 0; i < 5; i++) await w.lobby.chat(r.id, a, `hi ${i}`, undefined);
+    expect(await code(w.lobby.chat(r.id, a, 'too many', undefined))).toBe('chat-rate');
+    await w.clock.advance(10_001);
+    await w.lobby.chat(r.id, a, undefined, 'gg');
+    expect(rec.last('chat')!.message).toMatchObject({ phrase: 'gg', text: null });
+    expect(await code(w.lobby.chat(r.id, a, undefined, 'nope'))).toBe('bad-phrase');
+  });
+});
+
+describe('快速配對（P-ROOM-08）', () => {
+  it('休閒：湊滿上限立刻成桌；有人等超過 45 秒就用電腦補到下限', async () => {
+    const w = await world();
+    const users = await Promise.all(Array.from({ length: 5 }, () => guest(w)));
+    for (const u of users) await w.lobby.queue.join(u, new Recorder(u.id), 'sample', 'sample/solo@1', false, 1000);
+    expect(w.lobby.queue.size()).toBe(0);
+    expect(w.matches.activeMatchOf(users[0]!.id)?.seats).toHaveLength(5);
+
+    const solo = await guest(w);
+    const rec = new Recorder(solo.id);
+    await w.lobby.queue.join(solo, rec, 'sample', 'sample/solo@1', false, 1000);
+    await w.clock.advance(44_000);
+    expect(w.matches.activeMatchOf(solo.id)).toBeNull();
+    await w.clock.advance(2_000);
+    const m = w.matches.activeMatchOf(solo.id)!;
+    expect(m.seats.map((s) => (s.userId ? 'human' : s.bot))).toEqual(['human', 'normal', 'normal']);
+    expect(rec.last('room.state')!.room.state).toBe('playing');
+  });
+
+  it('積分：區間外的人不會被配在一起，等越久區間越寬', async () => {
+    const w = await world();
+    const [a, b, c] = [await member(w, 'Alice'), await member(w, 'Bobby'), await member(w, 'Carol')];
+    await w.lobby.queue.join(a, new Recorder(a.id), 'sample', 'sample/solo@1', true, 1000);
+    await w.lobby.queue.join(b, new Recorder(b.id), 'sample', 'sample/solo@1', true, 1100);
+    await w.lobby.queue.join(c, new Recorder(c.id), 'sample', 'sample/solo@1', true, 1300);
+    // 區間 150 → 250 → 350：c 與最早排隊的 a 差 300，要等第二次放寬
+    expect(w.lobby.queue.size()).toBe(3);
+    await w.clock.advance(31_000);
+    expect(w.lobby.queue.size()).toBe(3);
+    await w.clock.advance(30_000);
+    expect(w.lobby.queue.size()).toBe(0);
+    expect(w.matches.activeMatchOf(a.id)?.settings.ranked).toBe(true);
+  });
+});

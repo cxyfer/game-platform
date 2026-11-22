@@ -2,30 +2,30 @@
 
 ## 1. 複製平台程式碼
 
-- [ ] 1.1 從 Fogport `e01e8fe` 複製 `apps/`、`packages/`、`scripts/`、`e2e/` 與根目錄設定檔（`package.json`、`pnpm-workspace.yaml`、`pnpm-lock.yaml`、`tsconfig.json`、`vitest.config.ts`、`playwright.config.ts`、`Dockerfile`、`.dockerignore`、`docker-compose*.yml`、`.env.example`、`.editorconfig`），不複製 `games/fogport/`；用 `git ls-files` 比對確認沒有漏檔或多帶霧港檔案
-- [ ] 1.2 合併 Fogport 的 `.gitignore` 到本 repo 的忽略規則，確認 `dist/`、`data/`、`test-results/` 不會被提交
-- [ ] 1.3 改名霧港專屬的預設值（root 套件名、`fogport.db`、Docker volume），用 `rg -i fogport` 確認平台程式碼與設定檔只剩說明來源的註解
+- [x] 1.1 從 Fogport `e01e8fe` 複製 `apps/`、`packages/`、`scripts/`、`e2e/` 與根目錄設定檔（`package.json`、`pnpm-workspace.yaml`、`pnpm-lock.yaml`、`tsconfig.json`、`vitest.config.ts`、`playwright.config.ts`、`Dockerfile`、`.dockerignore`、`docker-compose*.yml`、`.env.example`、`.editorconfig`），不複製 `games/fogport/`；用 `git ls-files` 比對確認沒有漏檔或多帶霧港檔案
+- [x] 1.2 合併 Fogport 的 `.gitignore` 到本 repo 的忽略規則，確認 `dist/`、`data/`、`test-results/` 不會被提交
+- [x] 1.3 改名霧港專屬的預設值（root 套件名、`fogport.db`、Docker volume），用 `rg -i fogport` 確認平台程式碼與設定檔只剩說明來源的註解
 
 ## 2. 驗證遊戲
 
-- [ ] 2.1 在 `games/` 下建立驗證遊戲的 `rules`，實作 design 第 2 點表格列出的每一項 SDK 功能；用 SDK 的 `fuzz` 測試工具跑 SDK-INV-01～08（純函式、確定性含座位快照、可序列化、合法指令必成功、逾時指令合法、隱藏資訊不洩漏、不卡死、終局沒有待決行動）。`fuzz` 的預設選項不會檢查其中兩項，所以要明確設定：`redactionEvery: 1` 讓每一步都檢查 SDK-INV-06；`seats` 給隨機的座位快照產生器，讓 SDK-INV-02 涵蓋座位快照。`fuzz` 只在套用指令之後檢查隱藏資訊，所以另外對每種座位數的 `setup` 初始狀態直接呼叫 `checkRedaction`，確認開局畫面也不洩漏。測試標題帶對應的 `SDK-INV` 編號，用 `pnpm test` 確認通過
-- [ ] 2.2 建立驗證遊戲的 `bots`（每個等級一個策略），用測試確認電腦對電腦能把對局下完、不出現非法指令（P-BOT-02、P-BOT-03、P-BOT-04、SDK-INV-07），用 `pnpm test` 確認通過
-- [ ] 2.3 建立驗證遊戲的 `client` 與 `bundle`，並補上繁中與英文字串；用 `pnpm build:games` 確認產物出現在 `dist/games/<id>/`
-- [ ] 2.4 以 Fogport 的 lockfile 為起點重新產生 `pnpm-lock.yaml`（移除霧港套件、加入驗證遊戲套件），用腳本比對新舊 lockfile，確認平台套件共有的依賴版本沒有變；再用 `pnpm install --frozen-lockfile` 確認可以安裝
-- [ ] 2.5 把 `apps/server/src/dev-games.ts`、`apps/web/src/dev-games.ts` 改成載入驗證遊戲，用 `pnpm dev` 確認能建房、開局、下完一局
+- [x] 2.1 在 `games/` 下建立驗證遊戲的 `rules`，實作 design 第 2 點表格列出的每一項 SDK 功能；用 SDK 的 `fuzz` 測試工具跑 SDK-INV-01～08（純函式、確定性含座位快照、可序列化、合法指令必成功、逾時指令合法、隱藏資訊不洩漏、不卡死、終局沒有待決行動）。`fuzz` 的預設選項不會檢查其中兩項，所以要明確設定：`redactionEvery: 1` 讓每一步都檢查 SDK-INV-06；`seats` 給隨機的座位快照產生器，讓 SDK-INV-02 涵蓋座位快照。`fuzz` 只在套用指令之後檢查隱藏資訊，所以另外對每種座位數的 `setup` 初始狀態直接呼叫 `checkRedaction`，確認開局畫面也不洩漏。測試標題帶對應的 `SDK-INV` 編號，用 `pnpm test` 確認通過
+- [x] 2.2 建立驗證遊戲的 `bots`（每個等級一個策略），用測試確認電腦對電腦能把對局下完、不出現非法指令（P-BOT-02、P-BOT-03、P-BOT-04、SDK-INV-07），用 `pnpm test` 確認通過
+- [x] 2.3 建立驗證遊戲的 `client` 與 `bundle`，並補上繁中與英文字串；用 `pnpm build:games` 確認產物出現在 `dist/games/<id>/`
+- [x] 2.4 以 Fogport 的 lockfile 為起點重新產生 `pnpm-lock.yaml`（移除霧港套件、加入驗證遊戲套件），用腳本比對新舊 lockfile，確認平台套件共有的依賴版本沒有變；再用 `pnpm install --frozen-lockfile` 確認可以安裝
+- [x] 2.5 把 `apps/server/src/dev-games.ts`、`apps/web/src/dev-games.ts` 改成載入驗證遊戲，用 `pnpm dev` 確認能建房、開局、下完一局
 
 ## 3. 改寫平台測試
 
 以下每個任務都保留原測試標題裡的舊編號。括號內是 Fogport 該檔目前引用的編號，改寫後的檔案必須仍然引用同一組編號。
 
-- [ ] 3.1 改寫 `packages/platform-core/src/testkit.ts` 與 `lobby.test.ts`（P-ROOM-01～08、P-ROOM-10、P-CHAT-01、P-CHAT-02）、`identity.test.ts`（P-ID-01～07、P-ID-11、P-RATE-03、P-RATE-05）使用驗證遊戲，用 `pnpm test` 確認通過
-- [ ] 3.2 改寫 `match/actor.test.ts`（P-MATCH-01、02、05、06、10、11、12、15、20，P-REC-01，P-RT-02，P-SEC-01，P-BOT-05），保留隱藏資訊、回應窗口、重播一致、觀戰視角的測試意圖，用 `pnpm test` 確認通過
-- [ ] 3.3 改寫 `match/gender-snapshot.test.ts`（P-REC-06），用 `pnpm test` 確認通過
-- [ ] 3.4 改寫 `apps/server/test/server.test.ts`（P-ID-01、02、08、11，P-REC-02、P-REC-06，P-BOT-01）與 `games.test.ts`，用 `pnpm test` 確認通過
-- [ ] 3.5 改寫 `apps/web/src/i18n/i18n.test.ts`，讓遊戲字串檢查不寫死任何遊戲 id（原檔沒有引用編號，維持字串對等的測試意圖），用 `pnpm test` 確認通過
-- [ ] 3.6 改寫 `e2e/smoke.spec.ts` 使用驗證遊戲（原檔沒有引用編號，維持建房、開局、下完一局的冒煙流程），用 `pnpm build && pnpm e2e` 確認通過
-- [ ] 3.7 用腳本列出 Fogport 與本 repo 每個測試檔的測試清單並比對：每個編號（`P-`、`SDK-INV-`）對應的測試數量不能減少，測試標題（去掉遊戲專屬字詞後）逐一要有對應；遺失或合併的測試要在 PR 說明裡列出並說明理由
-- [ ] 3.8 確認沒有依賴霧港的測試照常通過：`db/migrations.test.ts`（P-ID-11、P-REC-06）、`game-sdk/src/testing/sdk.test.ts`（SDK-INV-01、06）、`seats.test.ts`（SDK-INV-02），用 `pnpm test` 確認
+- [x] 3.1 改寫 `packages/platform-core/src/testkit.ts` 與 `lobby.test.ts`（P-ROOM-01～08、P-ROOM-10、P-CHAT-01、P-CHAT-02）、`identity.test.ts`（P-ID-01～07、P-ID-11、P-RATE-03、P-RATE-05）使用驗證遊戲，用 `pnpm test` 確認通過
+- [x] 3.2 改寫 `match/actor.test.ts`（P-MATCH-01、02、05、06、10、11、12、15、20，P-REC-01，P-RT-02，P-SEC-01，P-BOT-05），保留隱藏資訊、回應窗口、重播一致、觀戰視角的測試意圖，用 `pnpm test` 確認通過
+- [x] 3.3 改寫 `match/gender-snapshot.test.ts`（P-REC-06），用 `pnpm test` 確認通過
+- [x] 3.4 改寫 `apps/server/test/server.test.ts`（P-ID-01、02、08、11，P-REC-02、P-REC-06，P-BOT-01）與 `games.test.ts`，用 `pnpm test` 確認通過
+- [x] 3.5 改寫 `apps/web/src/i18n/i18n.test.ts`，讓遊戲字串檢查不寫死任何遊戲 id（原檔沒有引用編號，維持字串對等的測試意圖），用 `pnpm test` 確認通過
+- [x] 3.6 改寫 `e2e/smoke.spec.ts` 使用驗證遊戲（原檔沒有引用編號，維持建房、開局、下完一局的冒煙流程），用 `pnpm build && pnpm e2e` 確認通過
+- [x] 3.7 用腳本列出 Fogport 與本 repo 每個測試檔的測試清單並比對：每個編號（`P-`、`SDK-INV-`）對應的測試數量不能減少，測試標題（去掉遊戲專屬字詞後）逐一要有對應；遺失或合併的測試要在 PR 說明裡列出並說明理由
+- [x] 3.8 確認沒有依賴霧港的測試照常通過：`db/migrations.test.ts`（P-ID-11、P-REC-06）、`game-sdk/src/testing/sdk.test.ts`（SDK-INV-01、06）、`seats.test.ts`（SDK-INV-02），用 `pnpm test` 確認
 
 ## 4. CI 與追溯
 

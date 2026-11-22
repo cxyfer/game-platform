@@ -1,0 +1,32 @@
+# SQLite 版（SPEC §13）：資料庫與 seed 金鑰以外的狀態都在 platform-data volume
+#   SEED_ENCRYPTION_KEY=$(openssl rand -hex 32) PUBLIC_ORIGIN=https://ddddd.app docker compose up -d
+# 其他設定（OAuth、SMTP、ADMIN_EMAILS…）寫在 .env，參考 .env.example
+services:
+  platform:
+    build:
+      context: .
+      # bundled＝平台＋repo 內的遊戲；只要平台時用 target: platform 並掛載遊戲目錄（ADR-0005）
+      target: bundled
+    image: game-platform:latest
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${PLATFORM_PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:3000}
+      SEED_ENCRYPTION_KEY: ${SEED_ENCRYPTION_KEY:?請設定 SEED_ENCRYPTION_KEY（64 位 hex），遺失會讓舊對局無法重播}
+      DATABASE_URL: sqlite:/data/platform.db
+      DATA_DIR: /data
+      WEB_DIST: /app/web
+      GAMES_DIR: /app/games
+    volumes:
+      - platform-data:/data
+    # 優雅關機需要時間寫入快照
+    stop_grace_period: 30s
+
+volumes:
+  platform-data:

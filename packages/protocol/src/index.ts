@@ -1,0 +1,307 @@
+import { z } from 'zod';
+import { GENDERS, type Gender } from './gender';
+
+/**
+ * 平台 wire 協定（SPEC §6、docs/platform/API.md）。
+ * 所有訊息都用 strict schema：有未知欄位就拒絕（P-RT-01）。
+ * 遊戲內容（view、events、payload）在這一層是不透明的 unknown，由遊戲模組定義。
+ */
+
+export const BOT_LEVELS = ['easy', 'normal', 'hard'] as const;
+export const TIMING_PRESETS = ['fast', 'standard', 'relaxed'] as const;
+export const LOCALES = ['zh-TW', 'en'] as const;
+
+export const id = z.string().min(1).max(64);
+export const seat = z.number().int().min(0).max(15);
+export const botLevel = z.enum(BOT_LEVELS);
+export const gender = z.enum(GENDERS);
+export { GENDERS, type Gender };
+
+export const roomSettings = z.strictObject({
+  gameId: z.string().min(1).max(32),
+  rulesetId: z.string().min(1).max(64),
+  seats: z.number().int().min(2).max(12),
+  visibility: z.enum(['public', 'private']),
+  ranked: z.boolean(),
+  timing: z.enum(TIMING_PRESETS),
+  /** standard＝防洩漏；turbo＝沒有人能回應時直接跳過（休閒限定，P-MATCH-16） */
+  windowMode: z.enum(['standard', 'turbo']),
+  /** 開始時空位由電腦補上；null＝不補 */
+  botFill: botLevel.nullable(),
+  spectators: z.boolean(),
+  gameOptions: z.record(z.string(), z.unknown()),
+});
+export type RoomSettings = z.infer<typeof roomSettings>;
+
+export const userPublic = z.strictObject({
+  id,
+  name: z.string(),
+  kind: z.enum(['guest', 'member']),
+});
+export type UserPublic = z.infer<typeof userPublic>;
+
+export interface RoomSeatState {
+  seat: number;
+  user: UserPublic | null;
+  bot: (typeof BOT_LEVELS)[number] | null;
+  ready: boolean;
+  connected: boolean;
+}
+
+export interface RoomState {
+  id: string;
+  code: string;
+  hostId: string;
+  settings: RoomSettings;
+  state: 'waiting' | 'playing' | 'finished' | 'closed';
+  seats: RoomSeatState[];
+  spectators: UserPublic[];
+  matchId: string | null;
+  lastMatchId: string | null;
+  /** 開始條件不滿足的原因（i18n key）；可以開始時為 null */
+  blockedKey: string | null;
+  quick: boolean;
+}
+
+export interface RoomSummary {
+  id: string;
+  code: string | null;
+  gameId: string;
+  rulesetId: string;
+  ranked: boolean;
+  seats: number;
+  taken: number;
+  state: RoomState['state'];
+  hostName: string;
+  spectators: boolean;
+}
+
+export interface PendingPublic {
+  seat: number;
+  kind: string;
+  window?: 'response';
+  windowId?: string;
+  timeoutClass: 'turn' | 'decision' | 'response';
+}
+
+export interface PresenceSeat {
+  seat: number;
+  connected: boolean;
+  /** 代打中（P-MATCH-21） */
+  autopilot: boolean;
+  /** 已離開房間，由電腦代打到結束（P-ROOM-09） */
+  left: boolean;
+}
+
+export interface MatchSeatPublic {
+  seat: number;
+  name: string;
+  userId: string | null;
+  bot: (typeof BOT_LEVELS)[number] | null;
+}
+
+export interface RatingChange {
+  userId: string;
+  ladderId: string;
+  before: number;
+  after: number;
+  provisional: boolean;
+}
+
+// ─── Client → Server ─────────────────────────────────────
+
+export const clientMsg = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('hello'),
+    resume: z.strictObject({ matchId: id, lastVersion: z.number().int().min(0) }).optional(),
+  }),
+  z.strictObject({ type: z.literal('ping'), t: z.number() }),
+  z.strictObject({ type: z.literal('room.join'), roomId: id, as: z.enum(['player', 'spectator']).optional() }),
+  z.strictObject({ type: z.literal('room.leave'), roomId: id }),
+  z.strictObject({ type: z.literal('room.sit'), roomId: id, seat }),
+  z.strictObject({ type: z.literal('room.stand'), roomId: id }),
+  z.strictObject({ type: z.literal('room.ready'), roomId: id, ready: z.boolean() }),
+  z.strictObject({ type: z.literal('room.settings'), roomId: id, settings: roomSettings.partial() }),
+  z.strictObject({ type: z.literal('room.kick'), roomId: id, userId: id }),
+  z.strictObject({ type: z.literal('room.transfer'), roomId: id, userId: id }),
+  z.strictObject({ type: z.literal('room.bot'), roomId: id, seat, level: botLevel.nullable() }),
+  z.strictObject({ type: z.literal('room.start'), roomId: id }),
+  z.strictObject({ type: z.literal('room.rematch'), roomId: id }),
+  z.strictObject({ type: z.literal('queue.join'), gameId: id, rulesetId: id, ranked: z.boolean() }),
+  z.strictObject({ type: z.literal('queue.leave') }),
+  z.strictObject({ type: z.literal('match.watch'), matchId: id }),
+  z.strictObject({ type: z.literal('match.unwatch'), matchId: id }),
+  z.strictObject({
+    type: z.literal('cmd'),
+    commandId: z.uuid(),
+    matchId: id,
+    expectedVersion: z.number().int().min(0),
+    payload: z.unknown(),
+  }),
+  z.strictObject({ type: z.literal('match.autopass'), matchId: id, on: z.boolean() }),
+  z.strictObject({
+    type: z.literal('chat'),
+    roomId: id,
+    text: z.string().min(1).max(200).optional(),
+    phrase: z.string().min(1).max(32).optional(),
+  }),
+]);
+export type ClientMsg = z.infer<typeof clientMsg>;
+
+// ─── Server → Client ─────────────────────────────────────
+
+export type ServerMsg =
+  | { type: 'welcome'; user: UserPublic; serverTime: number; activeMatch: { matchId: string; roomId: string } | null }
+  | { type: 'pong'; t: number; serverTime: number }
+  | { type: 'room.state'; room: RoomState }
+  | { type: 'room.closed'; roomId: string; reason: string }
+  | { type: 'queue.state'; queued: boolean; gameId?: string; rulesetId?: string; ranked?: boolean; since?: number }
+  | {
+      type: 'view';
+      matchId: string;
+      roomId: string;
+      gameId: string;
+      /** 對局固定在開局時的規則版本（P-MATCH-06）；前端用同一版本算 legal */
+      rulesVersion: string;
+      rulesetId: string;
+      version: number;
+      viewer: { kind: 'seat'; seat: number } | { kind: 'spectator' };
+      view: unknown;
+      /** 只包含跟此觀看者有關的 pending */
+      pending: PendingPublic[];
+      /** 每個有 pending 的座位的截止時間（epoch ms，不含時間銀行） */
+      deadlines: Record<number, number>;
+      /** 每個座位剩下的時間銀行（ms） */
+      banks: Record<number, number>;
+      /** 本人在目前回應窗口已提交、尚未結算的指令 */
+      queued: unknown | null;
+      autopass: boolean;
+      presence: PresenceSeat[];
+      seats: MatchSeatPublic[];
+      status: 'playing' | 'finished' | 'aborted' | 'paused';
+    }
+  | { type: 'events'; matchId: string; fromVersion: number; toVersion: number; events: unknown[] }
+  | { type: 'ack'; commandId: string; version: number }
+  /** 回應窗口的提交已收到，窗口關閉時才會結算 */
+  | { type: 'queued'; commandId: string }
+  | { type: 'reject'; commandId: string; code: string; messageKey: string; resync: boolean }
+  | { type: 'presence'; matchId: string; seats: PresenceSeat[] }
+  | {
+      type: 'match.end';
+      matchId: string;
+      status: 'finished' | 'aborted';
+      outcome: unknown | null;
+      ratings: RatingChange[] | null;
+    }
+  | {
+      type: 'chat';
+      roomId: string;
+      message: { id: string; userId: string; name: string; text: string | null; phrase: string | null; at: number };
+    }
+  | { type: 'error'; code: string; messageKey: string };
+
+/** 快捷短語（P-CHAT-02）；文字在前端 i18n */
+export { QUICK_PHRASES } from './phrases';
+export { PLATFORM_PATHS } from './routes';
+
+// ─── HTTP ───────────────────────────────────────────────
+
+export const nickname = z
+  .string()
+  .trim()
+  .min(2)
+  .max(16)
+  .regex(/^[\p{L}\p{N}_\- ·]+$/u);
+
+/**
+ * 修改個人資料：暱稱與性別至少給一個；`gender: null` 表示清除（P-ID-11）。
+ * 沒給的欄位維持原值。
+ */
+export const patchMeBody = z
+  .strictObject({ name: z.string().max(64).optional(), gender: gender.nullable().optional() })
+  .refine((b) => b.name !== undefined || b.gender !== undefined);
+
+export const credentialsBody = z.strictObject({
+  email: z.email().max(254),
+  password: z.string().min(8).max(128),
+});
+
+export const createRoomBody = z.strictObject({ settings: roomSettings });
+
+export const reportBody = z.strictObject({
+  targetUserId: id,
+  matchId: id.optional(),
+  messageId: id.optional(),
+  reason: z.string().min(1).max(500),
+});
+
+export interface PublicConfig {
+  /** 平台品牌（PLATFORM_NAME，D-PLAT-36） */
+  platform: { name: string };
+  oauth: { google: boolean; discord: boolean };
+  email: boolean;
+  games: Array<{
+    id: string;
+    rulesVersion: string;
+    rulesets: Array<{ id: string; family: string; nameKey: string; seats: { min: number; max: number }; rankedEligible: boolean }>;
+  }>;
+  season: { id: string; name: string } | null;
+}
+
+export interface MeResponse {
+  user: UserPublic & {
+    role: 'user' | 'admin';
+    emailVerified: boolean;
+    credentials: Array<'password' | 'google' | 'discord'>;
+    /** 只有本人看得到；不出現在 UserPublic、公開個人頁、排行榜與房間座位（P-ID-11） */
+    gender: Gender | null;
+  };
+}
+
+export interface LeaderboardRow {
+  rank: number;
+  userId: string;
+  name: string;
+  score: number;
+  games: number;
+  wins: number;
+  mu: number;
+  sigma: number;
+}
+
+export interface ProfileResponse {
+  user: UserPublic;
+  totals: { games: number; wins: number };
+  byFaction: Record<string, { games: number; wins: number }>;
+  byCharacter: Record<string, { games: number; wins: number }>;
+  ratings: Array<{ ladderId: string; family: string; season: string; score: number; games: number; provisional: boolean }>;
+  recent: Array<{
+    matchId: string;
+    rulesetId: string;
+    endedAt: number | null;
+    result: string | null;
+    faction: string | null;
+    ranked: boolean;
+    status: string;
+  }>;
+}
+
+export interface ReplayResponse {
+  matchId: string;
+  gameId: string;
+  rulesVersion: string;
+  rulesetId: string;
+  options: unknown;
+  seatCount: number;
+  /** base64，只在對局結束後提供（P-REC-02） */
+  seed: string;
+  seats: MatchSeatPublic[];
+  /**
+   * 開局時的座位快照，重算時傳給 `GameModule.setup` 的第 5 個參數（P-REC-06）。
+   * 刻意與 `seats` 分開：公開座位資訊不含性別，由遊戲自己決定怎麼公開。
+   */
+  seatInit: Array<{ gender: Gender | null }>;
+  commands: Array<{ version: number; seat: number; source: string; payload: unknown; at: number }>;
+  outcome: unknown | null;
+  status: string;
+}

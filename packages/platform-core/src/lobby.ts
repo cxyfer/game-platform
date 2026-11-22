@@ -1,0 +1,658 @@
+import type { BotLevel, Gender } from '@platform/game-sdk';
+import type { RoomSeatState, RoomSettings, RoomState, RoomSummary, ServerMsg, UserPublic } from '@platform/protocol';
+import { QUICK_PHRASES, roomSettings } from '@platform/protocol';
+import type { Db } from './db/schema';
+import type { Identity } from './identity';
+import type { Subscriber } from './match/actor';
+import type { MatchManager } from './match/manager';
+import { activeSeason } from './rating';
+import type { GameRegistry } from './registry';
+import { inviteCode, RateLimiter, uuid, type Clock, type Logger } from './util';
+
+export class LobbyError extends Error {
+  constructor(readonly code: string) {
+    super(code);
+  }
+}
+
+interface SeatSlot {
+  userId: string | null;
+  bot: BotLevel | null;
+  ready: boolean;
+  seatedAt: number;
+}
+
+interface Member {
+  user: UserPublic;
+  subs: Set<Subscriber>;
+}
+
+const KICK_BAN_MS = 10 * 60_000;
+const IDLE_CLOSE_MS = 10 * 60_000;
+
+class Room {
+  id = uuid();
+  code = inviteCode();
+  state: RoomState['state'] = 'waiting';
+  seats: SeatSlot[] = [];
+  members = new Map<string, Member>();
+  kicked = new Map<string, number>();
+  matchId: string | null = null;
+  lastMatchId: string | null = null;
+  idleSince: number | null = null;
+  constructor(
+    public hostId: string,
+    public settings: RoomSettings,
+    public quick: boolean,
+  ) {
+    this.resize(settings.seats);
+  }
+  resize(n: number) {
+    while (this.seats.length < n) this.seats.push({ userId: null, bot: null, ready: false, seatedAt: 0 });
+    this.seats.length = n;
+  }
+  seatOf(userId: string): number {
+    return this.seats.findIndex((s) => s.userId === userId);
+  }
+  unreadyAll() {
+    for (const s of this.seats) s.ready = false;
+  }
+}
+
+export interface LobbyDeps {
+  db: Db;
+  registry: GameRegistry;
+  matches: MatchManager;
+  identity: Identity;
+  clock: Clock;
+  log: Logger;
+  /** 使用者是否有任何連線（房間座位顯示用） */
+  isOnline: (userId: string) => boolean;
+}
+
+/** 房間與配對（SPEC §4） */
+export class Lobby {
+  private rooms = new Map<string, Room>();
+  private byCode = new Map<string, string>();
+  private chatLimit: RateLimiter;
+  readonly queue: QuickMatch;
+
+  constructor(private d: LobbyDeps) {
+    this.chatLimit = new RateLimiter(5, 10_000, d.clock);
+    this.queue = new QuickMatch(this, d);
+    d.matches.onEnded = (m, status) => void this.matchEnded(m.roomId, m.id, status);
+  }
+
+  // ─── 查詢 ───
+
+  get(roomId: string): Room | null {
+    return this.rooms.get(roomId) ?? null;
+  }
+
+  idByCode(code: string): string | null {
+    return this.byCode.get(code.toUpperCase()) ?? null;
+  }
+
+  /** 公開房列表（P-ROOM-07） */
+  list(filter: { gameId?: string; rulesetId?: string; ranked?: boolean }): RoomSummary[] {
+    const out: RoomSummary[] = [];
+    for (const r of this.rooms.values()) {
+      if (r.settings.visibility !== 'public' || r.state === 'closed' || r.quick) continue;
+      if (filter.gameId && r.settings.gameId !== filter.gameId) continue;
+      if (filter.rulesetId && r.settings.rulesetId !== filter.rulesetId) continue;
+      if (filter.ranked !== undefined && r.settings.ranked !== filter.ranked) continue;
+      out.push({
+        id: r.id,
+        code: null,
+        gameId: r.settings.gameId,
+        rulesetId: r.settings.rulesetId,
+        ranked: r.settings.ranked,
+        seats: r.seats.length,
+        taken: r.seats.filter((s) => s.userId || s.bot).length,
+        state: r.state,
+        hostName: r.members.get(r.hostId)?.user.name ?? '',
+        spectators: r.settings.spectators,
+      });
+    }
+    return out.sort((a, b) => Number(a.state !== 'waiting') - Number(b.state !== 'waiting'));
+  }
+
+  stateOf(r: Room): RoomState {
+    const seats: RoomSeatState[] = r.seats.map((s, seat) => {
+      const m = s.userId ? r.members.get(s.userId) : null;
+      return { seat, user: m?.user ?? null, bot: s.bot, ready: s.ready, connected: s.userId ? this.d.isOnline(s.userId) : true };
+    });
+    const seated = new Set(r.seats.map((s) => s.userId).filter(Boolean));
+    return {
+      id: r.id,
+      code: r.code,
+      hostId: r.hostId,
+      settings: r.settings,
+      state: r.state,
+      seats,
+      spectators: [...r.members.values()].filter((m) => !seated.has(m.user.id)).map((m) => m.user),
+      matchId: r.matchId,
+      lastMatchId: r.lastMatchId,
+      blockedKey: r.state === 'waiting' ? this.blockedReasonSync(r) : null,
+      quick: r.quick,
+    };
+  }
+
+  private broadcast(r: Room, msg?: ServerMsg) {
+    const m = msg ?? { type: 'room.state', room: this.stateOf(r) };
+    for (const mem of r.members.values()) for (const s of mem.subs) s.send(m);
+  }
+
+  // ─── 設定驗證 ───
+
+  private validate(settings: RoomSettings): RoomSettings {
+    const s = roomSettings.parse(settings);
+    const ruleset = this.d.registry.ruleset(s.gameId, s.rulesetId);
+    if (!ruleset) throw new LobbyError('unknown-ruleset');
+    if (s.seats < ruleset.seats.min || s.seats > ruleset.seats.max) throw new LobbyError('bad-seat-count');
+    const opts = ruleset.options.safeParse(s.gameOptions);
+    if (!opts.success) throw new LobbyError('bad-game-options');
+    if (s.ranked) {
+      // 積分局設定鎖定：標準窗口、不補電腦、遊戲選項用預設值（P-ROOM-06、P-MATCH-16、D-PLAT-03）
+      return { ...s, windowMode: 'standard', botFill: null, gameOptions: {} };
+    }
+    return { ...s, gameOptions: opts.data as Record<string, unknown> };
+  }
+
+  // ─── 房間操作 ───
+
+  async create(host: UserPublic, settings: RoomSettings, opts: { quick?: boolean } = {}): Promise<Room> {
+    const s = this.validate(settings);
+    if (s.ranked && !opts.quick && !(await this.d.identity.isVerifiedMember(host.id))) throw new LobbyError('ranked-requires-member');
+    const r = new Room(host.id, s, !!opts.quick);
+    while (this.byCode.has(r.code)) r.code = inviteCode();
+    this.rooms.set(r.id, r);
+    this.byCode.set(r.code, r.id);
+    r.members.set(host.id, { user: host, subs: new Set() });
+    r.idleSince = this.d.clock.now();
+    await this.persist(r);
+    this.scheduleIdle(r);
+    return r;
+  }
+
+  join(roomId: string, user: UserPublic, sub: Subscriber, as: 'player' | 'spectator' = 'player'): RoomState {
+    const r = this.mustGet(roomId);
+    const until = r.kicked.get(user.id);
+    if (until && until > this.d.clock.now()) throw new LobbyError('kicked');
+    let m = r.members.get(user.id);
+    if (!m) {
+      m = { user, subs: new Set() };
+      r.members.set(user.id, m);
+    }
+    m.user = user;
+    m.subs.add(sub);
+    r.idleSince = null;
+    // 入房時自動入座第一個空位（還沒開始、而且不是觀戰）
+    if (as === 'player' && r.state === 'waiting' && r.seatOf(user.id) < 0) {
+      const free = r.seats.findIndex((s) => !s.userId && !s.bot);
+      if (free >= 0 && !this.d.matches.activeMatchOf(user.id)) this.seatUser(r, user.id, free);
+    }
+    this.broadcast(r);
+    return this.stateOf(r);
+  }
+
+  /** 連線關閉時，把這個連線從所有房間移除（不等於離開房間） */
+  detach(sub: Subscriber): void {
+    for (const r of this.rooms.values()) {
+      if (!sub.userId) continue;
+      const m = r.members.get(sub.userId);
+      if (m?.subs.delete(sub)) this.broadcast(r);
+    }
+  }
+
+  /** 使用者上線／離線時更新座位顯示 */
+  presenceChanged(userId: string): void {
+    for (const r of this.rooms.values()) if (r.members.has(userId)) this.broadcast(r);
+  }
+
+  async leave(roomId: string, userId: string): Promise<void> {
+    const r = this.mustGet(roomId);
+    const seat = r.seatOf(userId);
+    if (r.state === 'playing' && r.matchId) {
+      // 對局中離開房間等於放棄，由電腦代打到結束（P-ROOM-09）
+      await this.d.matches.get(r.matchId)?.leave(userId);
+    }
+    if (seat >= 0 && r.state !== 'playing') r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    const subs = r.members.get(userId)?.subs ?? new Set();
+    r.members.delete(userId);
+    for (const s of subs) s.send({ type: 'room.closed', roomId: r.id, reason: 'left' });
+    if (r.hostId === userId) this.transferHost(r);
+    if (r.state === 'closed') return;
+    if (!r.members.size) r.idleSince = this.d.clock.now();
+    await this.persist(r);
+    this.broadcast(r);
+  }
+
+  /** 房主離開：移交給最早入座的真人；沒有真人就關房（P-ROOM-04） */
+  private transferHost(r: Room) {
+    const next = r.seats
+      .filter((s) => s.userId && s.userId !== r.hostId && r.members.has(s.userId))
+      .sort((a, b) => a.seatedAt - b.seatedAt)[0];
+    if (next) r.hostId = next.userId!;
+    else if (r.state !== 'playing') void this.close(r, 'host-left');
+  }
+
+  private seatUser(r: Room, userId: string, seat: number) {
+    const cur = r.seatOf(userId);
+    if (cur >= 0) r.seats[cur] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    r.seats[seat] = { userId, bot: null, ready: false, seatedAt: this.d.clock.now() };
+  }
+
+  async sit(roomId: string, userId: string, seat: number): Promise<void> {
+    const r = this.mustWaiting(roomId);
+    if (!r.members.has(userId)) throw new LobbyError('not-in-room');
+    if (seat < 0 || seat >= r.seats.length) throw new LobbyError('bad-seat');
+    const s = r.seats[seat]!;
+    if (s.userId && s.userId !== userId) throw new LobbyError('seat-taken');
+    if (s.bot) throw new LobbyError('seat-taken');
+    if (this.d.matches.activeMatchOf(userId)) throw new LobbyError('already-in-match');
+    this.seatUser(r, userId, seat);
+    await this.changed(r);
+  }
+
+  async stand(roomId: string, userId: string): Promise<void> {
+    const r = this.mustWaiting(roomId);
+    const seat = r.seatOf(userId);
+    if (seat >= 0) r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    await this.changed(r);
+  }
+
+  async ready(roomId: string, userId: string, ready: boolean): Promise<void> {
+    const r = this.mustWaiting(roomId);
+    const seat = r.seatOf(userId);
+    if (seat < 0) throw new LobbyError('not-seated');
+    r.seats[seat]!.ready = ready;
+    await this.changed(r);
+  }
+
+  /** 開始前房主可以改設定；任何設定變更都會取消所有人的準備狀態（P-ROOM-03） */
+  async updateSettings(roomId: string, userId: string, patch: Partial<RoomSettings>): Promise<void> {
+    const r = this.mustWaiting(roomId);
+    this.mustHost(r, userId);
+    if (patch.ranked && !r.settings.ranked && !(await this.d.identity.isVerifiedMember(userId))) throw new LobbyError('ranked-requires-member');
+    const next = this.validate({ ...r.settings, ...patch });
+    if (next.seats < r.seats.filter((s) => s.userId || s.bot).length) {
+      // 縮減座位時不能把已入座的人擠掉
+      const lost = r.seats.slice(next.seats).some((s) => s.userId || s.bot);
+      if (lost) throw new LobbyError('seats-occupied');
+    }
+    if (next.ranked) for (const s of r.seats) s.bot = null;
+    r.settings = next;
+    r.resize(next.seats);
+    r.unreadyAll();
+    await this.changed(r);
+  }
+
+  /** 開始前房主可以踢人；被踢的人 10 分鐘內不能再加入同一房（P-ROOM-05） */
+  async kick(roomId: string, hostId: string, userId: string): Promise<void> {
+    const r = this.mustWaiting(roomId);
+    this.mustHost(r, hostId);
+    if (userId === hostId) throw new LobbyError('cannot-kick-self');
+    r.kicked.set(userId, this.d.clock.now() + KICK_BAN_MS);
+    const seat = r.seatOf(userId);
+    if (seat >= 0) r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    const subs = r.members.get(userId)?.subs ?? new Set();
+    r.members.delete(userId);
+    for (const s of subs) s.send({ type: 'room.closed', roomId: r.id, reason: 'kicked' });
+    await this.changed(r);
+  }
+
+  async transfer(roomId: string, hostId: string, userId: string): Promise<void> {
+    const r = this.mustGet(roomId);
+    this.mustHost(r, hostId);
+    if (!r.members.has(userId)) throw new LobbyError('not-in-room');
+    r.hostId = userId;
+    await this.changed(r);
+  }
+
+  async setBot(roomId: string, hostId: string, seat: number, level: BotLevel | null): Promise<void> {
+    const r = this.mustWaiting(roomId);
+    this.mustHost(r, hostId);
+    if (r.settings.ranked && level) throw new LobbyError('ranked-no-bots');
+    const s = r.seats[seat];
+    if (!s) throw new LobbyError('bad-seat');
+    if (s.userId) throw new LobbyError('seat-taken');
+    r.seats[seat] = { userId: null, bot: level, ready: false, seatedAt: 0 };
+    await this.changed(r);
+  }
+
+  private async changed(r: Room) {
+    await this.persist(r);
+    this.broadcast(r);
+  }
+
+  /** 同步檢查開始條件（不含需要查資料庫的積分資格），回傳 i18n key */
+  private blockedReasonSync(r: Room): string | null {
+    const ruleset = this.d.registry.ruleset(r.settings.gameId, r.settings.rulesetId);
+    if (!ruleset) return 'room.blocked.ruleset';
+    const humans = r.seats.filter((s) => s.userId);
+    const bots = r.seats.filter((s) => s.bot);
+    const fill = r.settings.botFill ? r.seats.length - humans.length - bots.length : 0;
+    // 全電腦對局（G4）：只限休閒房，而且房主在房內觀戰（D-PLAT-27）
+    if (!humans.length && (r.settings.ranked || !r.members.has(r.hostId))) return 'room.blocked.no-humans';
+    if (humans.length + bots.length + fill < ruleset.seats.min) return 'room.blocked.not-enough';
+    if (humans.some((s) => !s.ready && s.userId !== r.hostId)) return 'room.blocked.not-ready';
+    if (r.settings.ranked && (bots.length || r.settings.botFill)) return 'room.blocked.ranked-bots';
+    return null;
+  }
+
+  /** 開始條件：人數達下限、所有真人都已準備；積分局另見 P-ROOM-06 */
+  async start(roomId: string, hostId: string, opts: { force?: boolean } = {}): Promise<string> {
+    const r = this.mustWaiting(roomId);
+    if (!opts.force) this.mustHost(r, hostId);
+    // 房主按下開始就等於準備好了
+    const hs = r.seatOf(hostId);
+    if (hs >= 0) r.seats[hs]!.ready = true;
+    if (opts.force) for (const s of r.seats) if (s.userId) s.ready = true;
+    const blocked = this.blockedReasonSync(r);
+    if (blocked) throw new LobbyError(blocked.replace('room.blocked.', 'start-'));
+    const g = this.d.registry.current(r.settings.gameId)!;
+    const ruleset = g.module.rulesets.find((x) => x.id === r.settings.rulesetId)!;
+    const humans = r.seats.filter((s) => s.userId);
+    for (const s of humans) if (this.d.matches.activeMatchOf(s.userId!)) throw new LobbyError('already-in-match');
+    if (r.settings.ranked) {
+      if (!ruleset.rankedEligible) throw new LobbyError('ranked-ruleset');
+      const season = await activeSeason(this.d.db, r.settings.gameId);
+      const approved: string[] = season ? JSON.parse(season.approved) : [];
+      if (!approved.includes(ruleset.family)) throw new LobbyError('ranked-ruleset');
+      for (const s of humans) if (!(await this.d.identity.isVerifiedMember(s.userId!))) throw new LobbyError('ranked-requires-member');
+    }
+    // 開局當下快照每位真人的性別（P-REC-06）；之後玩家改設定不影響這一局，電腦座位為 null
+    const genders = await this.d.identity.gendersOf(humans.map((s) => s.userId!));
+    // 依座位順序組成對局：空位由電腦補上，沒有補位就略過空位
+    const seats: Array<{ userId: string | null; bot: BotLevel | null; name: string; gender: Gender | null }> = [];
+    let botN = 0;
+    for (const s of r.seats) {
+      if (s.userId) seats.push({ userId: s.userId, bot: null, name: r.members.get(s.userId)?.user.name ?? '?', gender: genders.get(s.userId) ?? null });
+      else if (s.bot) seats.push({ userId: null, bot: s.bot, name: `bot-${++botN}`, gender: null });
+      else if (r.settings.botFill) seats.push({ userId: null, bot: r.settings.botFill, name: `bot-${++botN}`, gender: null });
+    }
+    if (seats.length < ruleset.seats.min) throw new LobbyError('start-not-enough');
+    const m = await this.d.matches.create({
+      roomId: r.id,
+      gameId: r.settings.gameId,
+      rulesetId: r.settings.rulesetId,
+      gameOptions: r.settings.gameOptions,
+      seats: seats.map((x, seat) => ({ seat, ...x })),
+      settings: { timing: r.settings.timing, windowMode: r.settings.windowMode, ranked: r.settings.ranked, spectators: r.settings.spectators },
+    });
+    r.state = 'playing';
+    r.matchId = m.id;
+    await this.changed(r);
+    // 房間裡的人自動訂閱對局
+    for (const mem of r.members.values()) for (const sub of mem.subs) await m.subscribe(sub);
+    return m.id;
+  }
+
+  private async matchEnded(roomId: string, matchId: string, _status: 'finished' | 'aborted') {
+    const r = this.rooms.get(roomId);
+    if (!r || r.matchId !== matchId) return;
+    r.state = 'finished';
+    r.lastMatchId = matchId;
+    r.matchId = null;
+    // 對局中離開的人移出座位
+    r.seats.forEach((s, i) => {
+      if (s.userId && !r.members.has(s.userId)) r.seats[i] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    });
+    if (!r.members.size) {
+      await this.close(r, 'empty');
+      return;
+    }
+    if (!r.members.has(r.hostId)) this.transferHost(r);
+    await this.changed(r);
+  }
+
+  /** 再來一局：finished → waiting（SPEC §4 狀態機） */
+  async rematch(roomId: string, userId: string): Promise<void> {
+    const r = this.mustGet(roomId);
+    if (r.state !== 'finished') throw new LobbyError('not-finished');
+    this.mustHost(r, userId);
+    r.state = 'waiting';
+    r.unreadyAll();
+    await this.changed(r);
+  }
+
+  async close(r: Room, reason: string): Promise<void> {
+    if (r.state === 'closed') return;
+    r.state = 'closed';
+    this.rooms.delete(r.id);
+    this.byCode.delete(r.code);
+    this.broadcast(r, { type: 'room.closed', roomId: r.id, reason });
+    await this.persist(r);
+  }
+
+  private scheduleIdle(r: Room) {
+    const check = () => {
+      if (r.state === 'closed') return;
+      if (r.state !== 'playing' && r.idleSince !== null && this.d.clock.now() - r.idleSince >= IDLE_CLOSE_MS) {
+        void this.close(r, 'idle');
+        return;
+      }
+      this.d.clock.setTimeout(check, 60_000);
+    };
+    this.d.clock.setTimeout(check, 60_000);
+  }
+
+  // ─── 聊天（P-CHAT-01、P-CHAT-02） ───
+
+  async chat(roomId: string, user: UserPublic, text: string | undefined, phrase: string | undefined): Promise<void> {
+    const r = this.mustGet(roomId);
+    if (!r.members.has(user.id)) throw new LobbyError('not-in-room');
+    if (!text && !phrase) throw new LobbyError('empty-chat');
+    if (phrase && !(QUICK_PHRASES as readonly string[]).includes(phrase)) throw new LobbyError('bad-phrase');
+    if (!this.chatLimit.allow(user.id)) throw new LobbyError('chat-rate');
+    const clean = text ? text.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200) : null;
+    if (text && !clean) throw new LobbyError('empty-chat');
+    const msg = { id: uuid(), userId: user.id, name: user.name, text: clean, phrase: phrase ?? null, at: this.d.clock.now() };
+    await this.d.db
+      .insertInto('chat_messages')
+      .values({ id: msg.id, room_id: r.id, match_id: r.matchId, user_id: user.id, text: msg.text, phrase: msg.phrase, created_at: msg.at })
+      .execute();
+    this.broadcast(r, { type: 'chat', roomId: r.id, message: msg });
+  }
+
+  // ─── 內部 ───
+
+  private mustGet(roomId: string): Room {
+    const r = this.rooms.get(roomId);
+    if (!r) throw new LobbyError('no-room');
+    return r;
+  }
+
+  private mustWaiting(roomId: string): Room {
+    const r = this.mustGet(roomId);
+    if (r.state !== 'waiting') throw new LobbyError('room-not-waiting');
+    return r;
+  }
+
+  private mustHost(r: Room, userId: string) {
+    if (r.hostId !== userId) throw new LobbyError('not-host');
+  }
+
+  private async persist(r: Room) {
+    const now = this.d.clock.now();
+    const row = {
+      id: r.id,
+      invite_code: r.code,
+      host_user_id: r.hostId,
+      game_id: r.settings.gameId,
+      ruleset_id: r.settings.rulesetId,
+      options: JSON.stringify(r.settings),
+      visibility: r.settings.visibility,
+      ranked: r.settings.ranked ? 1 : 0,
+      state: r.state,
+      created_at: now,
+      updated_at: now,
+    };
+    await this.d.db.transaction().execute(async (tx) => {
+      const exists = await tx.selectFrom('rooms').select('id').where('id', '=', r.id).executeTakeFirst();
+      if (exists) {
+        const { created_at: _c, id: _i, ...rest } = row;
+        await tx.updateTable('rooms').set(rest).where('id', '=', r.id).execute();
+      } else {
+        await tx.insertInto('rooms').values(row).execute();
+      }
+      await tx.deleteFrom('room_seats').where('room_id', '=', r.id).execute();
+      const seats = r.seats.map((s, seat) => ({ room_id: r.id, seat, user_id: s.userId, bot_level: s.bot, ready: s.ready ? 1 : 0 }));
+      if (seats.length) await tx.insertInto('room_seats').values(seats).execute();
+    });
+  }
+
+  /** 重啟後：把進行中對局的房間重建回記憶體；其餘等待中的房間關閉（D-PLAT-10） */
+  async recover(users: (id: string) => Promise<UserPublic | null>): Promise<void> {
+    const rows = await this.d.db.selectFrom('rooms').selectAll().where('state', '!=', 'closed').execute();
+    for (const row of rows) {
+      const match = this.d.matches.all().find((m) => m.roomId === row.id && m.status === 'playing');
+      if (!match) {
+        await this.d.db.updateTable('rooms').set({ state: 'closed', updated_at: this.d.clock.now() }).where('id', '=', row.id).execute();
+        continue;
+      }
+      const settings = JSON.parse(row.options) as RoomSettings;
+      const r = new Room(row.host_user_id, settings, false);
+      r.id = row.id;
+      r.code = row.invite_code;
+      r.state = 'playing';
+      r.matchId = match.id;
+      const seats = await this.d.db.selectFrom('room_seats').selectAll().where('room_id', '=', row.id).orderBy('seat').execute();
+      r.seats = seats.map((s) => ({ userId: s.user_id, bot: s.bot_level as BotLevel | null, ready: !!s.ready, seatedAt: s.seat }));
+      for (const s of match.humanSeats) {
+        const u = await users(s.userId!);
+        if (u) r.members.set(u.id, { user: u, subs: new Set() });
+      }
+      this.rooms.set(r.id, r);
+      this.byCode.set(r.code, r.id);
+      this.scheduleIdle(r);
+    }
+  }
+
+  /** 快速配對成桌後建立房間並直接開始 */
+  async createQuick(users: Array<{ user: UserPublic; sub: Subscriber | null }>, settings: RoomSettings): Promise<string> {
+    const r = await this.create(users[0]!.user, settings, { quick: true });
+    users.forEach((u, i) => {
+      r.members.set(u.user.id, { user: u.user, subs: new Set(u.sub ? [u.sub] : []) });
+      r.seats[i] = { userId: u.user.id, bot: null, ready: true, seatedAt: this.d.clock.now() + i };
+    });
+    this.broadcast(r);
+    await this.start(r.id, r.hostId, { force: true });
+    return r.id;
+  }
+}
+
+interface QueueEntry {
+  user: UserPublic;
+  sub: Subscriber;
+  gameId: string;
+  rulesetId: string;
+  ranked: boolean;
+  since: number;
+  score: number;
+}
+
+/**
+ * 快速配對（P-ROOM-08）：依（遊戲、規則組、積分或休閒）分佇列。
+ * 休閒：湊滿上限立刻成桌；有人等超過 T 秒，就用電腦補到人數下限（PS-Q2：T = 45 秒）。
+ * 積分：從等最久的人開始，在積分區間內湊到下限就成桌；每等 30 秒區間放寬一級。
+ */
+export class QuickMatch {
+  private entries = new Map<string, QueueEntry>();
+  static CASUAL_WAIT_MS = 45_000;
+  static BAND_BASE = 150;
+  static BAND_STEP = 100;
+  static BAND_EVERY_MS = 30_000;
+  private ticking = false;
+
+  constructor(
+    private lobby: Lobby,
+    private d: LobbyDeps,
+  ) {}
+
+  async join(user: UserPublic, sub: Subscriber, gameId: string, rulesetId: string, ranked: boolean, score: number): Promise<void> {
+    if (!this.d.registry.ruleset(gameId, rulesetId)) throw new LobbyError('unknown-ruleset');
+    if (this.d.matches.activeMatchOf(user.id)) throw new LobbyError('already-in-match');
+    if (ranked && !(await this.d.identity.isVerifiedMember(user.id))) throw new LobbyError('ranked-requires-member');
+    this.entries.set(user.id, { user, sub, gameId, rulesetId, ranked, since: this.d.clock.now(), score });
+    sub.send({ type: 'queue.state', queued: true, gameId, rulesetId, ranked, since: this.d.clock.now() });
+    this.ensureTick();
+    await this.tick();
+  }
+
+  leave(userId: string): void {
+    const e = this.entries.get(userId);
+    if (!e) return;
+    this.entries.delete(userId);
+    e.sub.send({ type: 'queue.state', queued: false });
+  }
+
+  size(): number {
+    return this.entries.size;
+  }
+
+  private ensureTick() {
+    if (this.ticking) return;
+    this.ticking = true;
+    const loop = () => {
+      if (!this.entries.size) {
+        this.ticking = false;
+        return;
+      }
+      void this.tick().finally(() => this.d.clock.setTimeout(loop, 1_000));
+    };
+    this.d.clock.setTimeout(loop, 1_000);
+  }
+
+  async tick(): Promise<void> {
+    const now = this.d.clock.now();
+    const groups = new Map<string, QueueEntry[]>();
+    for (const e of this.entries.values()) {
+      const k = `${e.gameId}|${e.rulesetId}|${e.ranked}`;
+      groups.set(k, [...(groups.get(k) ?? []), e]);
+    }
+    for (const list of groups.values()) {
+      list.sort((a, b) => a.since - b.since);
+      const ruleset = this.d.registry.ruleset(list[0]!.gameId, list[0]!.rulesetId)!;
+      const { min, max } = ruleset.seats;
+      if (!list[0]!.ranked) {
+        if (list.length >= max) await this.form(list.slice(0, max), max, null);
+        else if (now - list[0]!.since >= QuickMatch.CASUAL_WAIT_MS) {
+          await this.form(list.slice(0, max), Math.max(min, list.length), 'normal');
+        }
+        continue;
+      }
+      const head = list[0]!;
+      const band = QuickMatch.BAND_BASE + QuickMatch.BAND_STEP * Math.floor((now - head.since) / QuickMatch.BAND_EVERY_MS);
+      const near = list.filter((e) => Math.abs(e.score - head.score) <= band).slice(0, max);
+      if (near.length >= min) await this.form(near, near.length, null);
+    }
+  }
+
+  private async form(entries: QueueEntry[], seats: number, botFill: BotLevel | null) {
+    for (const e of entries) this.entries.delete(e.user.id);
+    const first = entries[0]!;
+    try {
+      await this.lobby.createQuick(
+        entries.map((e) => ({ user: e.user, sub: e.sub })),
+        {
+          gameId: first.gameId,
+          rulesetId: first.rulesetId,
+          seats,
+          visibility: 'private',
+          ranked: first.ranked,
+          timing: 'standard',
+          windowMode: 'standard',
+          botFill,
+          spectators: true,
+          gameOptions: {},
+        },
+      );
+      for (const e of entries) e.sub.send({ type: 'queue.state', queued: false });
+    } catch (err) {
+      this.d.log.warn('quick match failed', { error: String(err) });
+      for (const e of entries) e.sub.send({ type: 'queue.state', queued: false });
+    }
+  }
+}

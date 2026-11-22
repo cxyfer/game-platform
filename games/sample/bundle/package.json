@@ -1,0 +1,28 @@
+{
+  "name": "@sample/bundle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./meta": "./src/meta.ts",
+    "./server": "./src/server.ts",
+    "./client": "./src/client.ts"
+  },
+  "scripts": {
+    "build": "tsx scripts/build.ts"
+  },
+  "dependencies": {
+    "@platform/game-sdk": "workspace:*",
+    "@platform/ui-kit": "workspace:*",
+    "@sample/bots": "workspace:*",
+    "@sample/client": "workspace:*",
+    "@sample/rules": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@platform/game-build": "workspace:*",
+    "react": "19.3.1"
+  }
+}

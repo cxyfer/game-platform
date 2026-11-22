@@ -1,0 +1,21 @@
+import type { BotProvider, GameModule } from './types';
+
+/**
+ * 遊戲套件格式版本（ADR-0005、GAME_MODULE §9）。
+ * 前端共用模組的大版本（React 19、ui-kit v1）綁在這裡：任何一個的介面改變就遞增，所有遊戲重新建置。
+ */
+export const SDK_VERSION = 1;
+
+/** 前端共用模組：一律由平台提供單一份，遊戲建置時不能自己打包 */
+export const SHARED_MODULES = ['react', 'react-dom', 'react/jsx-runtime', '@platform/ui-kit'] as const;
+export type SharedModuleId = (typeof SHARED_MODULES)[number];
+
+/** 平台放共用模組的全域變數名稱（globalThis[SHARED_GLOBAL][模組名稱]） */
+export const SHARED_GLOBAL = '__platformShared';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** 伺服器入口的 default export：依規則版本由舊到新，最後一個是新對局用的版本 */
+export interface GameServerEntry {
+  modules: Array<{ module: GameModule<any, any, any, any>; bots: BotProvider<any, any> }>;
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */

@@ -1,0 +1,114 @@
+/*
+ * 設計 token（ART §3、A-01）：色彩、字級、間距、陰影、動效。
+ * 類別與陣營一律顏色加形狀（◆ ● ▲ ✕），不單靠顏色辨識。
+ */
+:root {
+  /* 色彩 */
+  --ink-950: #121110;
+  --ink-900: #1a1917;
+  --ink-800: #23211d;
+  --ink-700: #2d2a25;
+  --ink-600: #3a3731;
+  --ink-400: #6b665c;
+  --paper-50: #f3ecdd;
+  --paper-100: #ebe2cf;
+  --paper-200: #e2d6bc;
+  --paper-400: #b9ab8e;
+  --kraft-400: #c2a273;
+  --kraft-600: #8f7550;
+  --brass-300: #d4b673;
+  --brass-500: #b08a3e;
+  --brass-700: #7a5f2a;
+  --vermilion-600: #a93a2b;
+  --vermilion-400: #c85a4a;
+  --class-a: #2f6f6b;
+  --class-a-light: #4f9a95;
+  --class-b: #c07a28;
+  --class-b-light: #d99a50;
+  --class-false: #4a4744;
+  --independent: #6a4d6b;
+  --independent-light: #8f6d90;
+  --ok-500: #5f8f4e;
+
+  /* 文字色：對比都至少 4.5:1（ART §10） */
+  --text-on-ink: #ece4d2;
+  --text-on-ink-muted: #b3a990;
+  --text-on-paper: #23211d;
+  --text-on-paper-muted: #5a5246;
+
+  /* 字體（ART §4）；Sarasa Mono TC 沒有可自架的 unicode-range 切片套件，日誌改用 Noto Sans Mono＋Noto Sans TC（D-UI-04） */
+  --font-display: 'Noto Serif TC', 'Songti TC', serif;
+  --font-deco: 'Limelight', 'Noto Serif TC', serif;
+  --font-body: 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', system-ui, sans-serif;
+  --font-mono: 'Noto Sans Mono', 'Noto Sans TC', ui-monospace, monospace;
+
+  /* 字級 */
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.875rem;
+  --fs-md: 1rem;
+  --fs-lg: 1.125rem;
+  --fs-xl: 1.375rem;
+  --fs-2xl: 1.75rem;
+  --fs-3xl: 2.25rem;
+
+  /* 間距 */
+  --sp-1: 0.25rem;
+  --sp-2: 0.5rem;
+  --sp-3: 0.75rem;
+  --sp-4: 1rem;
+  --sp-5: 1.5rem;
+  --sp-6: 2rem;
+  --sp-7: 3rem;
+
+  /* 圓角與線 */
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --hairline: 1px solid var(--ink-600);
+  --deco-line: 1px solid var(--brass-500);
+
+  /* 陰影：單一左上光源（ART §2 黑色電影光影） */
+  --shadow-1: 2px 3px 0 rgba(0, 0, 0, 0.35);
+  --shadow-2: 4px 6px 14px rgba(0, 0, 0, 0.45);
+  --shadow-3: 8px 12px 28px rgba(0, 0, 0, 0.55);
+  --glow-brass: 0 0 0 2px var(--brass-500), 0 0 18px rgba(176, 138, 62, 0.55);
+
+  /* 動效（ART §9） */
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-back: cubic-bezier(0.3, 1.5, 0.5, 1);
+  --dur-xmit: 350ms;
+  --dur-arrive: 150ms;
+  --dur-stamp: 250ms;
+  --dur-reject: 200ms;
+  --dur-stack: 200ms;
+  --dur-elim: 500ms;
+  --dur-reveal: 400ms;
+
+  /* 點擊目標（ART §10：手機至少 44×44） */
+  --tap: 44px;
+
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-xmit: 1ms;
+    --dur-arrive: 1ms;
+    --dur-stamp: 1ms;
+    --dur-reject: 1ms;
+    --dur-stack: 1ms;
+    --dur-elim: 1ms;
+    --dur-reveal: 1ms;
+  }
+}
+
+/* 設定裡手動開啟「減少動態」時，由外殼在 <html> 加上這個 class */
+:root.reduce-motion {
+  --dur-xmit: 1ms;
+  --dur-arrive: 1ms;
+  --dur-stamp: 1ms;
+  --dur-reject: 1ms;
+  --dur-stack: 1ms;
+  --dur-elim: 1ms;
+  --dur-reveal: 1ms;
+}

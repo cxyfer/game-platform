@@ -1,0 +1,267 @@
+import type { Kysely } from 'kysely';
+import { Migrator, type Migration, type MigrationProvider } from 'kysely/migration';
+
+/** 方言中立的 migration：只用 text、integer、bigint、double precision */
+const m0001: Migration = {
+  async up(db: Kysely<any>) {
+    await db.schema
+      .createTable('users')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('display_name', 'text', (c) => c.notNull())
+      .addColumn('kind', 'text', (c) => c.notNull())
+      .addColumn('role', 'text', (c) => c.notNull().defaultTo('user'))
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .addColumn('banned_at', 'bigint')
+      .execute();
+
+    await db.schema
+      .createTable('credentials')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('user_id', 'text', (c) => c.notNull().references('users.id'))
+      .addColumn('type', 'text', (c) => c.notNull())
+      .addColumn('subject', 'text', (c) => c.notNull())
+      .addColumn('secret_hash', 'text')
+      .addColumn('verified_at', 'bigint')
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .addUniqueConstraint('credentials_type_subject', ['type', 'subject'])
+      .execute();
+    await db.schema.createIndex('credentials_user').on('credentials').column('user_id').execute();
+
+    await db.schema
+      .createTable('sessions')
+      .addColumn('token_hash', 'text', (c) => c.primaryKey())
+      .addColumn('user_id', 'text', (c) => c.notNull().references('users.id'))
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .addColumn('last_seen_at', 'bigint', (c) => c.notNull())
+      .addColumn('expires_at', 'bigint', (c) => c.notNull())
+      .addColumn('user_agent', 'text')
+      .execute();
+    await db.schema.createIndex('sessions_user').on('sessions').column('user_id').execute();
+
+    await db.schema
+      .createTable('email_tokens')
+      .addColumn('token_hash', 'text', (c) => c.primaryKey())
+      .addColumn('user_id', 'text', (c) => c.notNull().references('users.id'))
+      .addColumn('purpose', 'text', (c) => c.notNull())
+      .addColumn('subject', 'text', (c) => c.notNull())
+      .addColumn('expires_at', 'bigint', (c) => c.notNull())
+      .addColumn('used_at', 'bigint')
+      .execute();
+
+    await db.schema
+      .createTable('rooms')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('invite_code', 'text', (c) => c.notNull())
+      .addColumn('host_user_id', 'text', (c) => c.notNull())
+      .addColumn('game_id', 'text', (c) => c.notNull())
+      .addColumn('ruleset_id', 'text', (c) => c.notNull())
+      .addColumn('options', 'text', (c) => c.notNull())
+      .addColumn('visibility', 'text', (c) => c.notNull())
+      .addColumn('ranked', 'integer', (c) => c.notNull())
+      .addColumn('state', 'text', (c) => c.notNull())
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .addColumn('updated_at', 'bigint', (c) => c.notNull())
+      .execute();
+    await db.schema.createIndex('rooms_state').on('rooms').column('state').execute();
+
+    await db.schema
+      .createTable('room_seats')
+      .addColumn('room_id', 'text', (c) => c.notNull().references('rooms.id'))
+      .addColumn('seat', 'integer', (c) => c.notNull())
+      .addColumn('user_id', 'text')
+      .addColumn('bot_level', 'text')
+      .addColumn('ready', 'integer', (c) => c.notNull())
+      .addPrimaryKeyConstraint('room_seats_pk', ['room_id', 'seat'])
+      .execute();
+
+    await db.schema
+      .createTable('matches')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('room_id', 'text', (c) => c.notNull())
+      .addColumn('game_id', 'text', (c) => c.notNull())
+      .addColumn('rules_version', 'text', (c) => c.notNull())
+      .addColumn('ruleset_id', 'text', (c) => c.notNull())
+      .addColumn('options', 'text', (c) => c.notNull())
+      .addColumn('seed', 'text', (c) => c.notNull())
+      .addColumn('status', 'text', (c) => c.notNull())
+      .addColumn('ranked', 'integer', (c) => c.notNull())
+      .addColumn('version', 'integer', (c) => c.notNull())
+      .addColumn('outcome', 'text')
+      .addColumn('started_at', 'bigint', (c) => c.notNull())
+      .addColumn('ended_at', 'bigint')
+      .execute();
+    await db.schema.createIndex('matches_status').on('matches').column('status').execute();
+
+    await db.schema
+      .createTable('match_seats')
+      .addColumn('match_id', 'text', (c) => c.notNull().references('matches.id'))
+      .addColumn('seat', 'integer', (c) => c.notNull())
+      .addColumn('user_id', 'text')
+      .addColumn('bot_level', 'text')
+      .addColumn('name', 'text', (c) => c.notNull())
+      .addColumn('result', 'text')
+      .addColumn('team', 'text')
+      .addColumn('stats', 'text')
+      .addPrimaryKeyConstraint('match_seats_pk', ['match_id', 'seat'])
+      .execute();
+    await db.schema.createIndex('match_seats_user').on('match_seats').column('user_id').execute();
+
+    await db.schema
+      .createTable('match_commands')
+      .addColumn('match_id', 'text', (c) => c.notNull().references('matches.id'))
+      .addColumn('version', 'integer', (c) => c.notNull())
+      .addColumn('seat', 'integer', (c) => c.notNull())
+      .addColumn('source', 'text', (c) => c.notNull())
+      .addColumn('command_id', 'text')
+      .addColumn('payload', 'text', (c) => c.notNull())
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .addPrimaryKeyConstraint('match_commands_pk', ['match_id', 'version'])
+      .execute();
+    await db.schema
+      .createIndex('match_commands_cid')
+      .on('match_commands')
+      .columns(['match_id', 'command_id'])
+      .unique()
+      .execute();
+
+    await db.schema
+      .createTable('match_snapshots')
+      .addColumn('match_id', 'text', (c) => c.notNull().references('matches.id'))
+      .addColumn('version', 'integer', (c) => c.notNull())
+      .addColumn('state', 'text', (c) => c.notNull())
+      .addPrimaryKeyConstraint('match_snapshots_pk', ['match_id', 'version'])
+      .execute();
+
+    await db.schema
+      .createTable('seasons')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('game_id', 'text', (c) => c.notNull())
+      .addColumn('name', 'text', (c) => c.notNull())
+      .addColumn('started_at', 'bigint', (c) => c.notNull())
+      .addColumn('ended_at', 'bigint')
+      .addColumn('active', 'integer', (c) => c.notNull())
+      .addColumn('approved', 'text', (c) => c.notNull())
+      .execute();
+
+    await db.schema
+      .createTable('ladders')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('game_id', 'text', (c) => c.notNull())
+      .addColumn('family', 'text', (c) => c.notNull())
+      .addColumn('season_id', 'text', (c) => c.notNull().references('seasons.id'))
+      .execute();
+
+    await db.schema
+      .createTable('ratings')
+      .addColumn('user_id', 'text', (c) => c.notNull().references('users.id'))
+      .addColumn('ladder_id', 'text', (c) => c.notNull().references('ladders.id'))
+      .addColumn('mu', 'double precision', (c) => c.notNull())
+      .addColumn('sigma', 'double precision', (c) => c.notNull())
+      .addColumn('games', 'integer', (c) => c.notNull())
+      .addColumn('wins', 'integer', (c) => c.notNull())
+      .addColumn('updated_at', 'bigint', (c) => c.notNull())
+      .addPrimaryKeyConstraint('ratings_pk', ['user_id', 'ladder_id'])
+      .execute();
+    await db.schema.createIndex('ratings_ladder').on('ratings').column('ladder_id').execute();
+
+    await db.schema
+      .createTable('rating_events')
+      .addColumn('match_id', 'text', (c) => c.notNull())
+      .addColumn('user_id', 'text', (c) => c.notNull())
+      .addColumn('ladder_id', 'text', (c) => c.notNull())
+      .addColumn('mu_before', 'double precision', (c) => c.notNull())
+      .addColumn('sigma_before', 'double precision', (c) => c.notNull())
+      .addColumn('mu_after', 'double precision', (c) => c.notNull())
+      .addColumn('sigma_after', 'double precision', (c) => c.notNull())
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .addPrimaryKeyConstraint('rating_events_pk', ['match_id', 'user_id'])
+      .execute();
+
+    await db.schema
+      .createTable('chat_messages')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('room_id', 'text', (c) => c.notNull())
+      .addColumn('match_id', 'text')
+      .addColumn('user_id', 'text', (c) => c.notNull())
+      .addColumn('text', 'text')
+      .addColumn('phrase', 'text')
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .execute();
+
+    await db.schema
+      .createTable('reports')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('reporter_id', 'text', (c) => c.notNull())
+      .addColumn('target_user_id', 'text', (c) => c.notNull())
+      .addColumn('match_id', 'text')
+      .addColumn('message_id', 'text')
+      .addColumn('reason', 'text', (c) => c.notNull())
+      .addColumn('status', 'text', (c) => c.notNull())
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .addColumn('handled_by', 'text')
+      .execute();
+
+    await db.schema
+      .createTable('audit_log')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('actor_id', 'text')
+      .addColumn('action', 'text', (c) => c.notNull())
+      .addColumn('detail', 'text', (c) => c.notNull())
+      .addColumn('created_at', 'bigint', (c) => c.notNull())
+      .execute();
+  },
+  async down(db: Kysely<any>) {
+    for (const t of [
+      'audit_log',
+      'reports',
+      'chat_messages',
+      'rating_events',
+      'ratings',
+      'ladders',
+      'seasons',
+      'match_snapshots',
+      'match_commands',
+      'match_seats',
+      'matches',
+      'room_seats',
+      'rooms',
+      'email_tokens',
+      'sessions',
+      'credentials',
+      'users',
+    ])
+      await db.schema.dropTable(t).execute();
+  },
+};
+
+/**
+ * 玩家性別（選填，P-ID-11、P-REC-06）：
+ * - users.gender：目前的設定，訪客與會員都存在這一欄（訪客升級為會員時 user id 不變，所以會保留）
+ * - match_seats.gender：開局時的快照，重播與狀態重建都只讀這一欄，之後改設定不影響已開始的對局
+ * 兩欄都可為 null（未填、電腦座位、舊對局）。
+ */
+const m0002: Migration = {
+  async up(db: Kysely<any>) {
+    await db.schema.alterTable('users').addColumn('gender', 'text').execute();
+    await db.schema.alterTable('match_seats').addColumn('gender', 'text').execute();
+  },
+  async down(db: Kysely<any>) {
+    await db.schema.alterTable('match_seats').dropColumn('gender').execute();
+    await db.schema.alterTable('users').dropColumn('gender').execute();
+  },
+};
+
+export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002 };
+
+class InlineProvider implements MigrationProvider {
+  async getMigrations() {
+    return MIGRATIONS;
+  }
+}
+
+export async function migrate(db: Kysely<any>): Promise<void> {
+  const migrator = new Migrator({ db, provider: new InlineProvider() });
+  const { error, results } = await migrator.migrateToLatest();
+  for (const r of results ?? []) if (r.status === 'Error') throw new Error(`migration ${r.migrationName} failed`);
+  if (error) throw error;
+}
