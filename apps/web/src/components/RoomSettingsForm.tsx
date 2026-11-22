@@ -93,14 +93,16 @@ export function RoomSettingsForm({
         <Segmented
           label={t('settings.ranked')}
           value={value.ranked ? 'ranked' : 'casual'}
-          onChange={(v) => !disabled && onChange(v === 'ranked' ? { ranked: true, botFill: null, windowMode: 'standard', gameOptions: {}, ...(value.timing === 'untimed' ? { timing: 'standard' as const } : {}) } : { ranked: false })}
+          onChange={(v) => !disabled && onChange(v === 'ranked' ? { ranked: true, botFill: null, windowMode: 'standard', gameOptions: {} } : { ranked: false })}
           options={[
             { value: 'casual', label: t('common.casual'), disabled },
-            { value: 'ranked', label: t('common.ranked'), disabled: disabled || !canRanked || !ruleset.rankedEligible },
+            // 不計時的房間不能改成積分（MATCH-18）：先改計時檔位，不替使用者改寫已選的檔位
+            { value: 'ranked', label: t('common.ranked'), disabled: disabled || !canRanked || !ruleset.rankedEligible || value.timing === 'untimed' },
           ]}
         />
       </div>
       {!canRanked && <p className="muted small">{t('platform.err.ranked-requires-member')}</p>}
+      {canRanked && !value.ranked && value.timing === 'untimed' && <p className="muted small">{t('platform.err.ranked-untimed')}</p>}
       <div className="settings-form__row">
         <span className="uk-field__label">{t('settings.timing')}</span>
         <Segmented
