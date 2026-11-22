@@ -77,7 +77,7 @@ docker run -d -p 3000:3000 -v platform-data:/data -v "$PWD/dist/games:/app/games
 #   COPY dist/games/ /app/games/
 ```
 
-- 平台啟動時檢查每個套件：`format` 必須等於平台支援的版本（目前是 2；1 → 2 把座位快照的 `gender` 改成遊戲宣告的 `attributes`，舊套件要重新建置），目錄名稱必須等於遊戲 id。不合格的套件會被跳過並記在 log（`game package skipped`），其他遊戲照常上架。
+- 平台啟動時檢查每個套件：`format` 必須等於平台支援的版本（目前是 3；1 → 2 把座位快照的 `gender` 改成遊戲宣告的 `attributes`，2 → 3 要求對局結果的統計鍵由遊戲在 `statKeys` 宣告，舊套件要重新建置），目錄名稱必須等於遊戲 id。不合格的套件會被跳過並記在 log（`game package skipped`），其他遊戲照常上架。
 - 遊戲套件和平台跑在同一個行程、權限相同，只能放自己建置或信任的套件。
 - 拿掉遊戲的舊規則版本後，用那個版本開局、還沒結束的對局會在重啟時暫停。
 
@@ -121,7 +121,9 @@ games/sample/        驗證遊戲
   bundle/            遊戲套件的入口與建置腳本（輸出 dist/sample/）
 scripts/
   traceability/      需求追溯檢查（pnpm trace）
+  contracts/         由 zod 產生契約檔（pnpm contracts、pnpm contracts:check）
   docker-smoke.sh    Docker image 的冒煙測試（CI 的 docker job 用）
+contracts/           機器可讀的契約（JSON Schema），由 zod 產生，不手改：目前是結算報告 match-report.schema.json
 openspec/            spec（需求的唯一來源）與進行中的變更
 docs/                ADR、ROADMAP、從 Fogport 帶來的舊文件（只當素材）
 ```
@@ -133,4 +135,6 @@ docs/                ADR、ROADMAP、從 Fogport 帶來的舊文件（只當素�
 採 spec-driven development，用 OpenSpec 管理需求：行為變更先改 spec，審過再實作，測試標題帶需求編號。完整規則見 [CLAUDE.md](CLAUDE.md)。
 
 - `pnpm trace`：spec 裡每個需求編號至少有一個測試引用，測試標題裡方括號內的編號（例如 `[MATCH-10]`）必須存在於有效 spec。比較基準預設 `origin/main`，可用 `--base <ref>` 指定。
-- CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：`check`（型別檢查、測試、建置、`openspec validate --all --strict`、追溯檢查）、`e2e`、`docker`（兩個 target 的冒煙測試）三個 job，可以單獨重跑。
+- `pnpm contracts`：由 zod schema 重新產生 `contracts/`；`pnpm contracts:check` 檢查已提交的檔案與重新產生的結果相同。結算報告（`MatchReport`，格式版本 `format` 與遊戲套件的 `SDK_VERSION` 各自獨立）是戰績、積分與成就的唯一來源，外接遊戲伺服器之後依這份契約送報告。
+- 積分重算：管理員 `POST /api/admin/ratings/recompute`（body `{ "apply": true }` 才寫入，預設只比對）依結算序號從歷史報告與換季紀錄重播；資料庫有沒有對應報告的舊積分紀錄時拒絕套用（409 `legacy-history`）。
+- CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：`check`（型別檢查、測試、建置、`openspec validate --all --strict`、契約檔檢查、追溯檢查）、`e2e`、`docker`（兩個 target 的冒煙測試）三個 job，可以單獨重跑。

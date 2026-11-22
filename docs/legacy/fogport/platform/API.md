@@ -50,7 +50,7 @@
 | POST | `/api/rooms` | `{ settings: RoomSettings }` → `{ roomId, code }`；之後用 WebSocket `room.join` 進房 |
 | GET | `/api/rooms/by-code/:code` | 6 碼邀請碼 → `{ roomId }` |
 | GET | `/api/leaderboard?gameId=&family=&season=` | `{ gameId, families, family, seasons, season, rows: LeaderboardRow[] }`（`seasons` 每項為 `{ id, name, active }`）；只列已完成定級的玩家 |
-| GET | `/api/users/:id` | `ProfileResponse`：總戰績、各陣營／人物、各排行榜分數、最近對局 |
+| GET | `/api/users/:id` | `ProfileResponse`：總戰績、各陣營／人物、各排行榜分數、最近對局 **【已由變更 add-match-report 改成從結算報告算出：`byFaction`、`byCharacter` 換成依遊戲統計宣告產生的 `byStat`，`recent[].faction` 移除，見 `openspec/specs/rate/spec.md`（RATE-08）】** |
 | GET | `/api/matches/:id/replay` | `ReplayResponse`：seed（base64）＋指令日誌＋`seatInit`（開局時的座位快照，`[{ gender }]`，重算時要原樣傳給 `GameModule.setup` 的第 5 個參數，P-REC-06）；**只有結束或中止的對局**才提供（P-REC-02）。`seats`（公開座位資訊）不含性別 **【性別相關部分已由變更 generalize-player-attributes 改成 `attributes`，見 `openspec/specs/id/spec.md`、`rec/spec.md`】** |
 | POST | `/api/reports` | `{ targetUserId, matchId?, messageId?, reason }` |
 

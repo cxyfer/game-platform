@@ -147,6 +147,8 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 
 ## 8. 積分與排行榜（P-RATE）
 
+> 已遷移至 openspec/specs/rate/spec.md（變更 add-match-report），本節不再維護。
+
 | ID | 需求 |
 |---|---|
 | P-RATE-01 | 只有積分局計分；結算和對局結束寫在同一個 transaction |
@@ -166,7 +168,7 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 | P-REC-02 | 對局結束前，seed 不得出現在任何送往 client 的資料 |
 | P-REC-03 | 賽後重播可以選視角：任一座位，或全知 |
 | P-REC-04 | 觀看進行中的對局時，只看得到公開資訊（`viewer = spectator`） |
-| P-REC-05 | 保存期限：積分局永久保存，休閒局保存 90 天 |
+| P-REC-05 | 保存期限：積分局永久保存，休閒局保存 90 天 **【已遷移至 `openspec/specs/rec/spec.md`（變更 add-match-report，REC-05、REC-05a；結算報告永久保存），本條不再維護】** |
 | P-REC-06 | 開局時把每個座位的玩家性別快照進對局紀錄（電腦座位與未填為 null），並以同一份快照呼叫 `GameModule.setup` 的 `seats`；伺服器重啟恢復、賽後重播（重播 API 的 `seatInit`）、測試重算都只用這份快照，不再讀使用者目前的設定，所以結果與即時對局完全一致 **【已遷移至 `openspec/specs/rec/spec.md`（變更 generalize-player-attributes），本條不再維護】** |
 
 ## 10. 聊天與檢舉（P-CHAT）

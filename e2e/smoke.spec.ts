@@ -121,3 +121,19 @@ test('[ID-11][ID-11c] 訪客可以在個人頁設定遊戲宣告的玩家資料�
   expect(((await (await page.request.get('/api/me')).json()) as Me).user.attributes).toEqual({});
   expect(errors).toEqual([]);
 });
+
+test('[RATE-08] 個人頁從結算報告算出戰績：沒有對局時局數與勝場是 0，驗證遊戲沒有宣告類別統計鍵所以沒有任何分項', async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto('/');
+  await expect(page.locator('.conn--open')).toBeAttached();
+  const me = (await (await page.request.get('/api/me')).json()) as { user: { id: string } };
+  const profile = (await (await page.request.get(`/api/users/${me.user.id}`)).json()) as { totals: { games: number; wins: number }; byStat: unknown[]; recent: unknown[] };
+  expect(profile).toMatchObject({ totals: { games: 0, wins: 0 }, byStat: [], recent: [] });
+  await page.goto(`/u/${me.user.id}`);
+  const totals = page.locator('.stats');
+  await expect(totals.locator('div', { hasText: '局數' }).locator('dd')).toHaveText('0');
+  await expect(totals.locator('div', { hasText: '勝場' }).locator('dd')).toHaveText('0');
+  // 沒有分項：依統計宣告產生的分項清單（.mini-stats--wrap）一個都沒有
+  await expect(page.locator('.mini-stats--wrap')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
