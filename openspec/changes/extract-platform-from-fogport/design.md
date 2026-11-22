@@ -67,11 +67,15 @@ ADR-0001 已決定。複製來源寫進 commit 訊息：Fogport `master` `e01e8f
 
 ### 4. 追溯檢查只認新編號
 
-追溯腳本解析 `openspec/specs/**/spec.md` 的需求標題編號，以及測試標題裡方括號內的編號，雙向比對。
+追溯腳本解析需求標題編號，以及測試標題裡方括號內的編號，雙向比對。
 
+- 比對的需求集合是「有效 spec」，不只看主 spec，因為行為變更的需求在 archive 之前都還在變更資料夾裡：
+  - 起點是 `openspec/specs/**/spec.md` 的需求。
+  - 加上所有進行中變更（`openspec/changes/*/specs/**/spec.md`，不含 `archive/`）的 ADDED 與 MODIFIED 需求。
+  - 扣掉這些變更 REMOVED 的需求，並套用 RENAMED 的新標題。
 - 編號格式：大寫領域代號、`-`、兩位數字，再加上選用的小寫字母後綴，也就是 `[A-Z]+-\d{2}[a-z]?`。例如 `MATCH-10` 與拆開後的 `MATCH-20a` 都算。
 - `P-` 開頭的舊編號（例如 `P-ROOM-04`）與 SDK 不變式編號（例如 `SDK-INV-02`）不列入比對。舊測試改寫時保留它們，對應關係由 tasks 逐項列出（見第 3 點）。
-- 現在 `openspec/specs/` 是空的，所以這個變更合併時檢查會直接通過；第一個有 spec 的變更（變更 2）會開始真正擋。
+- 這個變更本身沒有 spec 差異，但變更 2 的提案已經在 `openspec/changes/` 裡。實作變更 1 時，如果變更 2 還沒 archive，有效 spec 就會包含 MATCH-10～18，而它們的測試要到變更 2 實作時才寫。所以 CI 只對「本 PR 新增或修改了 spec 的變更」要求完整覆蓋，其他進行中變更的需求只檢查「測試引用的編號必須存在」。
 
 ### 5. CI 用 GitHub Actions
 

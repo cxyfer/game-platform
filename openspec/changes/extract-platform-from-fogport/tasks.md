@@ -29,7 +29,7 @@
 
 ## 4. CI 與追溯
 
-- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點的格式 `[A-Z]+-\d{2}[a-z]?` 解析 spec 需求編號與測試標題的編號並雙向比對，忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」四種情況
+- [ ] 4.1 寫追溯檢查腳本：依 design 第 4 點，由主 spec 加上進行中變更的 delta 組出有效 spec，用格式 `[A-Z]+-\d{2}[a-z]?` 解析編號並與測試標題雙向比對，忽略 `P-` 舊編號與 `SDK-INV-` 編號；用腳本自己的測試涵蓋「缺測試」「引用不存在的編號」「帶字母後綴的編號（如 `MATCH-20a`）能對上」「舊編號與 SDK 不變式豁免」「delta 的 ADDED 需求被測試引用時不算未知」「REMOVED 需求被測試引用時算未知」「只對本 PR 改到 spec 的變更要求完整覆蓋」七種情況
 - [ ] 4.2 建立 GitHub Actions workflow：install、`typecheck`、`test`、`build`、`openspec validate --all --strict`（固定 2.1.1、關閉 telemetry）、追溯檢查；推上 PR 確認全部通過
 - [ ] 4.3 在 workflow 加上 e2e job，推上 PR 確認通過
 
