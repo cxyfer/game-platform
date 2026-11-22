@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-11-22
+# 只搬移程式碼與替換測試用遊戲，平台的可觀察行為不變（ADR-0001）
+skip_specs: true
