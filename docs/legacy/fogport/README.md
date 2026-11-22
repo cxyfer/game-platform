@@ -20,6 +20,7 @@
 | `platform/SPEC.md` | §5.2 計時與回應窗口（P-MATCH-10～16） | 已遷移至 `match` spec（變更 make-turn-timer-optional） |
 | `platform/SPEC.md` | 其餘章節 | 未遷移 |
 | `platform/API.md` | 全部 | 未遷移 |
-| `sdk/GAME_MODULE.md` | 全部 | 未遷移 |
+| `sdk/GAME_MODULE.md` | §3 介面、§4 不變式、§5 電腦策略、§8 版本與相容 | 已遷移至 `sdk` spec（變更 specify-hosted-module） |
+| `sdk/GAME_MODULE.md` | 其餘章節（§1、§2、§6、§7、§9、§10） | 未遷移 |
 | `DECISIONS.md` | 全部（含霧港遊戲的決定，只參考 `D-PLAT`、`D-SDK` 等平台條目） | 未遷移 |
 | `adr/0001`～`0003`、`0005` | — | 背景參考；新的決定寫在 `docs/adr/` |

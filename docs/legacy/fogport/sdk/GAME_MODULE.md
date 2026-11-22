@@ -66,6 +66,8 @@ type ApplyResult<S, E> =
 
 ## 3. 介面
 
+> 已遷移至 `openspec/specs/sdk/spec.md`（變更 specify-hosted-module），本節不再維護。
+
 ```ts
 interface GameModule<S, C, V, E> {
   id: string;
@@ -98,6 +100,8 @@ interface GameModule<S, C, V, E> {
 
 ## 4. 不變式（測試工具自動檢查）
 
+> 已遷移至 `openspec/specs/sdk/spec.md`（變更 specify-hosted-module），本節不再維護。
+
 | ID | 不變式 |
 |---|---|
 | SDK-INV-01 | 純函式：`apply`、`view`、`redact`、`pending`、`legal` 不讀時間、亂數、I/O，也不修改輸入（`D-SDK-05`） |
@@ -110,6 +114,8 @@ interface GameModule<S, C, V, E> {
 | SDK-INV-08 | 終局：`outcome` 不是 null 時，`pending` 一定是空的 |
 
 ## 5. 電腦策略
+
+> 已遷移至 `openspec/specs/sdk/spec.md`（變更 specify-hosted-module），本節不再維護。
 
 ```ts
 interface BotPolicy<V, C> {
@@ -189,6 +195,8 @@ interface TableProps<V = unknown, C = unknown, E = unknown> {
 Fixture 編號格式為 `R-<領域>-<序號>`，對應 RULES.md 的條目。
 
 ## 8. 版本與相容
+
+> 已遷移至 `openspec/specs/sdk/spec.md`（變更 specify-hosted-module），本節不再維護。
 
 - 只要規則行為改變，就遞增 `rulesVersion`
 - 進行中的對局固定在開局版本（P-MATCH-06）

@@ -32,7 +32,7 @@
 | 6 | `add-external-game-servers` | P3 | EXT（新） | 完整 | 未開始 |
 | 7 | `add-suspend-resume` | P4 | MATCH、PKG（新） | 完整 | 草稿（見下） |
 | 8 | `add-remote-rules-service` | P5 | REMOTE（新）、MATCH | 完整（新增跨語言協定） | 草稿（見下） |
-| 9 | `specify-hosted-module` | P1 | SDK（新） | 完整（SDK 契約） | 提案已起草（`openspec/changes/specify-hosted-module`），待使用者審 spec 後實作 |
+| 9 | `specify-hosted-module` | P1 | SDK（新） | 完整（SDK 契約） | 已實作並 archive（本機驗證；Actions 尚未跑） |
 
 變更 9 是後來補上的，編號排在最後，但排在變更 2 之後、變更 3 之前：變更 3 會改 SDK 契約，要等 SDK spec 先建立。
 
@@ -108,24 +108,6 @@
 | MATCH-20～24：斷線保留座位、寬限期後代打、重連恢復、補送事件、所有真人離線後的處理 | Fogport `platform/SPEC.md` §5.3 | MATCH-34 改了 MATCH-24 的行為 |
 | PKG-01～05：遊戲套件發佈到 `GAMES_DIR` 並在啟動時載入；`format` 必須等於 `SDK_VERSION`；不合法的套件被跳過並記錄錯誤；遊戲 id 不能與平台頂層路徑撞名；前端共用模組由平台提供 | Fogport `sdk/GAME_MODULE.md` §9 | MATCH-30 要在套件裡宣告續玩層級 |
 | MATCH-01～06：指令去重、版本檢查、違規回傳錯誤、未提交的結果不推送、快照與重啟恢復、對局固定在開局的規則版本 | Fogport `platform/SPEC.md` §5.1 | 暫存與恢復會動到 MATCH-05、06。如果變更 8 先做，改由變更 8 遷移 |
-
-## 變更 9 草稿：託管模組的 SDK 契約（`specify-hosted-module`）
-
-> 已展開成 `openspec/changes/specify-hosted-module/`，以該處的 spec 為準；實作時刪除這一節（tasks 3.2）。下表是展開前的草稿，編號與切分已有調整。
-
-依 ADR-0002 第 1 點。託管模組是現有的接入方式，行為已經存在，但規則只寫在 Fogport 的舊文件裡。這個變更只把 SDK 契約遷移成正式 spec，不改行為，因為變更 3 會改它，katan 接入也依賴它。託管模組的其他部分（對局流程、斷線代打、套件載入）跟著會動到它們的變更一起遷移，見變更 7、8。編號是暫定的。
-
-SDK 不變式沿用 `SDK-INV-01`～`08` 的編號，追溯檢查繼續豁免（變更 1 design 第 4 點）。
-
-| 暫定編號 | 草稿 |
-|---|---|
-| SDK-01 | 遊戲以 `GameModule` 提供規則：開局、待決行動、套用指令、各觀看者的畫面、事件遮蔽、合法指令、逾時指令、對局結果，以及測試用的隱藏資訊清單（Fogport `sdk/GAME_MODULE.md` §3） |
-| SDK-02 | 遊戲模組必須通過 SDK-INV-01～08，由 SDK 測試工具的 `fuzz` 自動檢查；`runScenario` 比對規則 fixture 的事件與畫面，`replay` 依 seed、座位快照與指令日誌重建狀態，兩者不檢查不變式 |
-| SDK-03 | 回應窗口的待決行動共用同一個 `windowId`，平台據此判斷是同一個窗口還是新窗口 |
-| SDK-04 | 電腦策略只拿得到該座位的畫面、合法指令、思考預算與亂數；超過預算或出錯時，平台改送逾時指令 |
-| SDK-05 | 規則行為改變就遞增 `rulesVersion`；遊戲套件依舊到新列出各版本，最後一版用於新對局，舊版保留到不再有紀錄需要重播為止 |
-
-要遷移的舊章節：Fogport `sdk/GAME_MODULE.md` §3、§4、§5、§8。
 
 ## 變更 8 草稿：遠端規則服務（`add-remote-rules-service`）
 

@@ -97,14 +97,14 @@ describe('canonical', () => {
 });
 
 describe('testing tools', () => {
-  it('fuzz：正確實作沒有失敗，而且可重播', () => {
+  it('[SDK-02] fuzz：正確實作沒有失敗，而且可重播', () => {
     const toy = makeToy(false);
     const rep = fuzz(toy, { games: 40, rulesetIds: ['toy@1'], seatCounts: [2, 3, 4], redactionEvery: 1 });
     expect(rep.failures).toEqual([]);
     expect(rep.games).toBe(40);
   });
 
-  it('checkRedaction 抓得到洩漏', () => {
+  it('[SDK-02a] checkRedaction 抓得到洩漏', () => {
     const toy = makeToy(true);
     const s = toy.setup('toy@1', {}, 3, seedBytes(1));
     const leaks = checkRedaction(toy, s, { seatCount: 3 });
@@ -113,7 +113,7 @@ describe('testing tools', () => {
     expect(rep.failures.some((f) => f.invariant === 'SDK-INV-06')).toBe(true);
   });
 
-  it('runScenario 與 replay', () => {
+  it('[SDK-02b] runScenario 與 replay', () => {
     const toy = makeToy(false);
     const spec = { rulesetId: 'toy@1', seatCount: 2, seed: seedBytes(9) };
     const res = runScenario(toy, {
@@ -132,7 +132,7 @@ describe('testing tools', () => {
     expect(() => runScenario(toy, { ...spec, steps: [{ seat: 1, cmd: { t: 'guess', high: true } }] })).toThrow(/expected ok/);
   });
 
-  it('fuzz 抓得到非純函式', () => {
+  it('[SDK-02a] fuzz 抓得到非純函式', () => {
     const toy = makeToy(false);
     const impure: typeof toy = { ...toy, pending: (s) => (Math.random() > 2 ? [] : toy.pending(s)) };
     const rep = fuzz(impure, { games: 1, rulesetIds: ['toy@1'], seatCounts: [2] });

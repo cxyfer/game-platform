@@ -25,7 +25,7 @@ async function actFirstLegal(w: World, m: MatchActor, rec: Recorder, seat: numbe
 }
 
 describe('MatchActor：全電腦對局', () => {
-  it('沒有真人時加速跑完；指令日誌可以完整重播（P-BOT-05、P-REC-01）', async () => {
+  it('[SDK-01][SDK-02b] 沒有真人時加速跑完；指令日誌可以完整重播（P-BOT-05、P-REC-01）', async () => {
     const w = await world();
     const m = await startMatch(w, bots(4));
     for (let i = 0; i < 400 && m.status === 'playing'; i++) await w.clock.advance(1_000);
@@ -254,7 +254,7 @@ describe('MatchActor：斷線、代打與恢復（P-MATCH-20～24、P-MATCH-05�
     expect(after.status).toBe('paused');
   });
 
-  it('座位 view 由 module.view 產生：電腦代打只拿得到該座位的 view', async () => {
+  it('[SDK-04] 座位 view 由 module.view 產生：電腦代打只拿得到該座位的 view', async () => {
     const w = await world();
     const seen: unknown[] = [];
     const orig = w.deps.bots.decide.bind(w.deps.bots);
@@ -265,9 +265,14 @@ describe('MatchActor：斷線、代打與恢復（P-MATCH-20～24、P-MATCH-05�
     const m = await startMatch(w, bots(3));
     await w.clock.advance(2_000);
     expect(seen.length).toBeGreaterThan(0);
-    for (const req of seen as Array<{ view: unknown; seat: number }>) {
+    for (const req of seen as Array<{ view: unknown; seat: number; budgetMs: number; legal: unknown[] }>) {
       expect(JSON.stringify(req)).not.toContain('"rng":{"s"');
       expect((req.view as { seat: number }).seat).toBe(req.seat);
+      // 輸入只有畫面、合法指令、思考預算與亂數：沒有完整的對局狀態，畫面也不含全部座位的手牌
+      expect(Object.keys(req)).not.toContain('state');
+      expect(typeof req.budgetMs).toBe('number');
+      expect(Array.isArray(req.legal)).toBe(true);
+      expect((req.view as { hands?: unknown }).hands ?? null).toBeNull();
     }
     void m;
     void seatViewer;

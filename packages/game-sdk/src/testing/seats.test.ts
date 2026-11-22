@@ -46,7 +46,7 @@ const toy: GameModule<State, Cmd, View, never> = {
 const SEATS: SeatInit[] = [{ gender: 'male' }, { gender: 'female' }, { gender: null }];
 
 describe('SeatInit（setup 的第 5 個選用參數）', () => {
-  it('setupMatch／runScenario／replay 都把 spec.seats 傳給 setup', () => {
+  it('[SDK-01a] setupMatch／runScenario／replay 都把 spec.seats 傳給 setup', () => {
     const spec = { rulesetId: 'toy@1', seatCount: 3, seed: seedBytes(4), seats: SEATS };
     expect(setupMatch(toy, spec).received).toEqual(SEATS);
     const run = runScenario(toy, { ...spec, steps: [{ seat: 0, cmd: { t: 'pass' } }] });
@@ -54,13 +54,13 @@ describe('SeatInit（setup 的第 5 個選用參數）', () => {
     expect(replay(toy, spec, [{ seat: 0, cmd: { t: 'pass' } }]).received).toEqual(SEATS);
   });
 
-  it('省略 seats 時行為與舊版相同：setup 收到 undefined', () => {
+  it('[SDK-01a] 省略 seats 時行為與舊版相同：setup 收到 undefined', () => {
     const s = setupMatch(toy, { rulesetId: 'toy@1', seatCount: 3, seed: seedBytes(4) });
     expect(s.received).toBeNull();
     expect(s.score).toEqual([0, 0, 0]);
   });
 
-  it('同一份快照重播得到相同 state，不同快照就不同（證明重播必須用開局快照）', () => {
+  it('[SDK-01a] 同一份快照重播得到相同 state，不同快照就不同（證明重播必須用開局快照）', () => {
     const cmds = Array.from({ length: 6 }, (_, i) => ({ seat: i % 3, cmd: { t: 'pass' } as Cmd }));
     const base = { rulesetId: 'toy@1', seatCount: 3, seed: seedBytes(4) };
     const live = replay(toy, { ...base, seats: SEATS }, cmds);

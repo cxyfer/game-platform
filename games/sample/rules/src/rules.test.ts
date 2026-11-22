@@ -13,7 +13,7 @@ const randomSeats = ({ seatCount, rng }: { seatCount: number; rng: { pick<T>(xs:
   Array.from({ length: seatCount }, () => ({ gender: rng.pick(['male', 'female', null] as const) }));
 
 describe('驗證遊戲：SDK 不變式', () => {
-  it('[SDK-INV-01][SDK-INV-02][SDK-INV-03][SDK-INV-04][SDK-INV-05][SDK-INV-07][SDK-INV-08] 隨機對局：純函式、確定性（含座位快照）、可序列化、合法指令必成功、逾時指令合法、不卡死、終局沒有待決行動', () => {
+  it('[SDK-02][SDK-INV-01][SDK-INV-02][SDK-INV-03][SDK-INV-04][SDK-INV-05][SDK-INV-07][SDK-INV-08] 隨機對局：純函式、確定性（含座位快照）、可序列化、合法指令必成功、逾時指令合法、不卡死、終局沒有待決行動', () => {
     const rep = fuzz(sample, { games: 120, seed: 11, rulesetIds: [SOLO, TEAMS], seatCounts: ALL_SEAT_COUNTS, seats: randomSeats, legalSamples: 3, illegalSamples: 4 });
     expect(rep.failures).toEqual([]);
     expect(rep.games).toBe(120);
@@ -21,12 +21,12 @@ describe('驗證遊戲：SDK 不變式', () => {
     expect(Object.keys(rep.summaries)).toEqual(['sample.end.score']);
   });
 
-  it('[SDK-INV-06] 每一步都檢查隱藏資訊：手牌與牌堆不會出現在別人的畫面與事件', () => {
+  it('[SDK-02][SDK-INV-06] 每一步都檢查隱藏資訊：手牌與牌堆不會出現在別人的畫面與事件', () => {
     const rep = fuzz(sample, { games: 80, seed: 5, rulesetIds: [SOLO, TEAMS], seatCounts: ALL_SEAT_COUNTS, seats: randomSeats, redactionEvery: 1, capture: true });
     expect(rep.failures).toEqual([]);
   });
 
-  it('[SDK-INV-06] 每種座位數的開局畫面也不洩漏（fuzz 只在套用指令之後檢查）', () => {
+  it('[SDK-02][SDK-INV-06] 每種座位數的開局畫面也不洩漏（fuzz 只在套用指令之後檢查）', () => {
     for (const [rulesetId, counts] of [[SOLO, [3, 4, 5]], [TEAMS, [4]]] as const) {
       for (const n of counts) {
         for (let seed = 1; seed <= 5; seed++) {
@@ -43,7 +43,7 @@ describe('驗證遊戲：SDK 不變式', () => {
     }
   });
 
-  it('[SDK-INV-06] checkRedaction 抓得到洩漏（確認這個檢查有效）', () => {
+  it('[SDK-02a][SDK-INV-06] checkRedaction 抓得到洩漏（確認這個檢查有效）', () => {
     const leaky = { ...sample, view: (s: SampleState, v: Parameters<typeof sample.view>[1]) => ({ ...sample.view(s, v), hand: s.hands[0]! }) };
     const s = sample.setup(SOLO, {}, 3, seedBytes(2));
     expect(checkRedaction(leaky, s, { seatCount: 3 }).length).toBeGreaterThan(0);
@@ -153,7 +153,7 @@ describe('驗證遊戲：規則', () => {
     expect(fin(SOLO, [1, 2, 0]).stats).toEqual({ 0: { score: 1 }, 1: { score: 2 }, 2: { score: 0 } });
   });
 
-  it('座位快照進入 state；同一份快照重播得到相同 state，不同快照就不同', () => {
+  it('[SDK-01a] 座位快照進入 state；同一份快照重播得到相同 state，不同快照就不同', () => {
     const seats: SeatInit[] = [{ gender: 'female' }, { gender: null }, { gender: 'male' }];
     const s = sample.setup(SOLO, {}, 3, seedBytes(8), seats);
     expect(s.genders).toEqual(['female', null, 'male']);
