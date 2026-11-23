@@ -71,6 +71,9 @@ export default defineConfig({
         GAMES_DIR: 'dist/games',
         MAIL_TO_LOG: 'true',
         BOT_WORKERS: '1',
+        // 所有測試都從 localhost 連線、共用同一個 IP 的限流額度（WebSocket 每分鐘 30 次、訪客建立每分鐘 20 次），
+        // 測試一多就會被回 429；限流本身由伺服器測試涵蓋
+        RATE_LIMIT_SCALE: '50',
         EXTERNAL_GAMES_FILE: EXTERNAL_FILE,
         EXT_SECRET_ARENA: EXT_SECRET,
       },

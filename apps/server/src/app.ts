@@ -238,11 +238,12 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   const SID = config.secureCookies ? '__Host-fp_sid' : 'fp_sid';
   const OAUTH_COOKIE = config.secureCookies ? '__Host-fp_oauth' : 'fp_oauth';
-  const authLimit = new RateLimiter(20, 60_000, clock);
-  const guestLimit = new RateLimiter(20, 60_000, clock);
-  const roomLimit = new RateLimiter(10, 60_000, clock);
-  const reportLimit = new RateLimiter(5, 10 * 60_000, clock);
-  const wsLimit = new RateLimiter(30, 60_000, clock);
+  const scaled = (n: number) => Math.max(1, Math.round(n * env.RATE_LIMIT_SCALE));
+  const authLimit = new RateLimiter(scaled(20), 60_000, clock);
+  const guestLimit = new RateLimiter(scaled(20), 60_000, clock);
+  const roomLimit = new RateLimiter(scaled(10), 60_000, clock);
+  const reportLimit = new RateLimiter(scaled(5), 10 * 60_000, clock);
+  const wsLimit = new RateLimiter(scaled(30), 60_000, clock);
   const throttle = new LoginThrottle(clock);
 
   const wsOrigin = env.PUBLIC_ORIGIN.replace(/^http/, 'ws');

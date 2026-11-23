@@ -35,6 +35,8 @@ const schema = z.object({
   ADMIN_EMAILS: z.string().default(''),
   /** 在反向代理後面時，信任 X-Forwarded-For 取得用戶端 IP */
   TRUST_PROXY: z.stringbool().default(false),
+  /** 限流額度的倍率（訪客建立、登入類、建房、檢舉、WebSocket 連線）；預設 1。端到端測試全部來自同一個 IP，要調高 */
+  RATE_LIMIT_SCALE: z.coerce.number().positive().default(1),
   BOT_WORKERS: z.coerce.number().int().min(0).max(32).optional(),
   /** 前端建置輸出；存在時由伺服器直接提供靜態檔 */
   WEB_DIST: z.string().optional(),

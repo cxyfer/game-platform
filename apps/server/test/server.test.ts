@@ -140,6 +140,22 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
     expect(cfg.games[0].rulesets.map((r: { id: string }) => r.id)).toEqual(['sample/solo@1', 'sample/teams@1']);
   });
 
+  it('訪客建立依 IP 限流：預設每分鐘 20 次；RATE_LIMIT_SCALE 調整額度（端到端測試用它避免被 429）', async () => {
+    const created = async (base: string, n: number) => {
+      const out: number[] = [];
+      for (let i = 0; i < n; i++) out.push((await new Client(base).req('POST', '/api/session', {})).status);
+      return out;
+    };
+    const def = await boot();
+    const statuses = await created(def.base, 21);
+    expect(statuses.slice(0, 20).every((s) => s === 200)).toBe(true);
+    expect(statuses[20]).toBe(429);
+    const low = await boot('sqlite::memory:', { RATE_LIMIT_SCALE: '0.1' });
+    expect(await created(low.base, 3)).toEqual([200, 200, 429]);
+    const high = await boot('sqlite::memory:', { RATE_LIMIT_SCALE: '5' });
+    expect((await created(high.base, 30)).every((s) => s === 200)).toBe(true);
+  });
+
   it('前端靜態檔：SPA 路由回 index.html；找不到的資產回 404 而不是 HTML', async () => {
     const dist = mkdtempSync(join(tmpdir(), 'fp-web-'));
     dirs.push(dist);
