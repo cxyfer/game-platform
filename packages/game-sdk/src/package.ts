@@ -6,8 +6,9 @@ import type { BotProvider, GameModule } from './types';
  * 2：座位快照由 `{ gender }` 改成 `{ attributes }`，遊戲以 `playerFields` 宣告玩家資料欄位（SDK-06b）。
  * 3：對局結果的統計鍵必須由 `statKeys` 宣告（SDK-07、SDK-07b）；未宣告的鍵在結算時被丟棄。
  * 4：`GameModule.achievements` 宣告遊戲成就（SDK-08、SDK-08b）。
+ * 5：`GameModule.resume` 宣告續玩層級（SDK-09、SDK-09b）。
  */
-export const SDK_VERSION = 4;
+export const SDK_VERSION = 5;
 
 /** 前端共用模組：一律由平台提供單一份，遊戲建置時不能自己打包 */
 export const SHARED_MODULES = ['react', 'react-dom', 'react/jsx-runtime', '@platform/ui-kit'] as const;

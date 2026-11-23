@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8');
 
 describe('外殼路由與遊戲 id 不撞名', () => {
-  it('App.tsx 的頂層路徑都在 PLATFORM_PATHS 裡', () => {
+  it('[PKG-04] App.tsx 的頂層路徑都在 PLATFORM_PATHS 裡', () => {
     const literal = [...source.matchAll(/(?:path === |match\()'\/([a-z-]+)/g)].map((m) => m[1]!);
     expect(literal.length).toBeGreaterThan(10);
     const missing = [...new Set(literal)].filter((seg) => !(PLATFORM_PATHS as readonly string[]).includes(seg));

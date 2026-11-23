@@ -208,6 +208,8 @@ Fixture 編號格式為 `R-<領域>-<序號>`，對應 RULES.md 的條目。
 
 ## 9. 遊戲套件（ADR-0005）
 
+> 已遷移至 openspec/specs/pkg/spec.md（變更 add-suspend-resume）：載入、格式版本、不合法套件、id 撞名、前端共用模組分別是 PKG-01～05，本節不再維護（套件目錄結構與描述檔欄位的說明以程式為準：`packages/game-sdk/src/manifest.ts`）。
+
 遊戲以「遊戲套件」發佈給平台：`GAMES_DIR` 底下的一個子目錄。平台啟動時載入，不必重建平台。
 
 ```

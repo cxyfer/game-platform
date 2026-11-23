@@ -4,9 +4,9 @@ Workflow：使用者在 `/goal` 明確授權「直接開始實作」，略過 CL
 
 ## A. SDK 宣告與舊章節遷移
 
-- [ ] A1 先寫失敗的測試：[SDK-09][SDK-09a][SDK-09b] 宣告、拒絕補位續玩與未知層級、格式版本 5；再在 `game-sdk` 加 `GameModule.resume`、`SDK_VERSION = 5`、載入檢查，所有套件描述檔與測試固件改為格式 5，驗證遊戲宣告暫存續玩
-- [ ] A2 遷移 PKG-01～05：把現有測試加上編號、補 [PKG-05] 共用模組的測試；舊文件 §9 標註已遷移
-- [ ] A3 遷移 MATCH-01～06、MATCH-20～24：逐條對到具體測試（MATCH-03、04、23 與 MATCH-24 的各情境用 toy 遊戲補強），舊文件 §5.1、§5.3 標註已遷移；更新 `docs/legacy/fogport/README.md`
+- [x] A1 先寫失敗的測試：[SDK-09][SDK-09a][SDK-09b] 宣告、拒絕補位續玩與未知層級、格式版本 5；再在 `game-sdk` 加 `GameModule.resume`、`SDK_VERSION = 5`、載入檢查，所有套件描述檔與測試固件改為格式 5，驗證遊戲宣告暫存續玩
+- [x] A2 遷移 PKG-01～05：把現有測試加上編號、補 [PKG-05] 共用模組的測試；舊文件 §9 標註已遷移
+- [x] A3 遷移 MATCH-01～06、MATCH-20～24：逐條對到具體測試（MATCH-03、04、23 與 MATCH-24 的各情境用 toy 遊戲補強），舊文件 §5.1、§5.3 標註已遷移；更新 `docs/legacy/fogport/README.md`
 
 ## B. 暫存、續玩、到期
 

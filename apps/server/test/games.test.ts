@@ -4,7 +4,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { silentLogger, type Logger } from '@platform/core';
-import { SDK_VERSION } from '@platform/game-sdk';
+import { SDK_VERSION, resumeLevelOf } from '@platform/game-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createPlatformServer, type PlatformServer } from '../src/app';
 import { loadConfig } from '../src/config';
@@ -74,7 +74,7 @@ function recordingLogger() {
 }
 
 describe('遊戲套件載入（ADR-0005）', () => {
-  it('[SDK-06b][SDK-07b] 只載入合格的套件（格式版本必須等於平台支援的版本，舊格式與新格式都跳過），其他的跳過並記錄原因（D-PLAT-30）', async () => {
+  it('[PKG-02][PKG-03][PKG-04][SDK-06b][SDK-07b] 只載入合格的套件（格式版本必須等於平台支援的版本，舊格式與新格式都跳過），其他的跳過並記錄原因（D-PLAT-30）', async () => {
     const dir = tmp();
     writePackage({ dir, name: 'toy' });
     writePackage({ dir, name: 'future', manifest: { id: 'future', format: SDK_VERSION + 1 } });
@@ -109,7 +109,7 @@ describe('遊戲套件載入（ADR-0005）', () => {
     expect(skipped.empty).toMatch(/manifest.json is missing/);
   });
 
-  it('依載入順序註冊，同一款遊戲的最後一個版本給新對局用', async () => {
+  it('[PKG-01] 依載入順序註冊，同一款遊戲的最後一個版本給新對局用', async () => {
     const dir = tmp();
     writePackage({ dir, name: 'toy' });
     const [toy] = await loadGames({ gamesDir: dir, production: true }, silentLogger);
@@ -121,7 +121,7 @@ describe('遊戲套件載入（ADR-0005）', () => {
     expect(registry.get('toy', '1')?.module.rulesVersion).toBe('1');
   });
 
-  it('production 沒有 GAMES_DIR 就以零款遊戲啟動；開發模式用 workspace 的遊戲', async () => {
+  it('[PKG-01] production 沒有 GAMES_DIR 就以零款遊戲啟動；開發模式用 workspace 的遊戲', async () => {
     const { log, lines } = recordingLogger();
     expect(await loadGames({ production: true }, log)).toEqual([]);
     expect(lines.some((l) => l.level === 'warn' && /GAMES_DIR/.test(l.msg))).toBe(true);
@@ -131,7 +131,7 @@ describe('遊戲套件載入（ADR-0005）', () => {
     expect(await loadGames({ gamesDir: join(tmp(), 'missing'), production: true }, silentLogger)).toEqual([]);
   });
 
-  it('入口形狀檢查：bots 與模組的 id 必須一致', () => {
+  it('[PKG-03] 入口形狀檢查：bots 與模組的 id 必須一致', () => {
     const ok = { modules: [{ module: { id: 'toy', rulesVersion: '1', rulesets: [{ id: 'toy/basic@1', family: 'toy/basic' }], commandSchema: { safeParse() {} }, ...fns() }, bots: { gameId: 'toy', policies: {} } }] };
     expect(() => checkServerEntry(ok, 'toy')).not.toThrow();
     expect(() => checkServerEntry({ modules: [{ ...ok.modules[0], bots: { gameId: 'other', policies: {} } }] }, 'toy')).toThrow(/bots.gameId/);
@@ -317,8 +317,8 @@ describe('成就宣告（SDK-08）', () => {
       .replace("gameId: 'toy'", `gameId: '${name}'`)
       .replace('export default', `Object.assign(module, { ${extra} achievements: ${achievements} });\nexport default`);
 
-  it('[SDK-08b] 平台支援的格式版本是 4，格式 3 的套件被跳過', async () => {
-    expect(SDK_VERSION).toBe(4);
+  it('[SDK-08b] 成就宣告使格式版本遞增為 4，之後的版本仍然拒絕格式 3 的套件', async () => {
+    expect(SDK_VERSION).toBeGreaterThanOrEqual(4);
     const dir = tmp();
     writePackage({ dir, name: 'toy' });
     writePackage({ dir, name: 'three', manifest: { id: 'three', format: 3 } });
@@ -357,5 +357,56 @@ describe('成就宣告（SDK-08）', () => {
     expect(skipped.dupid).toMatch(/duplicate/);
     expect(skipped.distinct).toMatch(/counter/);
     expect(skipped.notarray).toMatch(/array/);
+  });
+});
+
+describe('續玩層級的宣告（SDK-09）', () => {
+  const serverWith = (name: string, resume: string) =>
+    TOY_SERVER.replace("id: 'toy', rulesVersion", `id: '${name}', rulesVersion`)
+      .replace("gameId: 'toy'", `gameId: '${name}'`)
+      .replace('export default', `Object.assign(module, { resume: ${resume} });\nexport default`);
+
+  it('[SDK-09b] 平台支援的格式版本是 5，格式 4 的套件被跳過', async () => {
+    expect(SDK_VERSION).toBe(5);
+    const dir = tmp();
+    writePackage({ dir, name: 'toy' });
+    writePackage({ dir, name: 'four', manifest: { id: 'four', format: 4 } });
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id)).toEqual(['toy']);
+    expect(lines.find((l) => l.msg === 'game package skipped' && /four/.test(String(l.data?.dir)))?.data?.error).toMatch(/unsupported package format 4 /);
+  });
+
+  it('[SDK-09] 宣告暫存續玩或不支援的遊戲正常上架，宣告原樣保留；沒有宣告的視為不支援', async () => {
+    const dir = tmp();
+    writePackage({ dir, name: 'toy' });
+    writePackage({ dir, name: 'saver', manifest: { id: 'saver' }, server: serverWith('saver', `'suspend'`) });
+    writePackage({ dir, name: 'plain', manifest: { id: 'plain' }, server: serverWith('plain', `'none'`) });
+    const games = await loadGames({ gamesDir: dir, production: true }, silentLogger);
+    const registry = buildRegistry(games);
+    expect(games.map((g) => g.id).sort()).toEqual(['plain', 'saver', 'toy']);
+    expect(registry.current('saver')?.module.resume).toBe('suspend');
+    expect(registry.current('plain')?.module.resume).toBe('none');
+    expect(registry.current('toy')?.module.resume).toBeUndefined();
+    expect(resumeLevelOf(registry.current('toy')!.module)).toBe('none');
+  });
+
+  it('[SDK-09a] 宣告補位續玩或未知層級的套件被跳過並記錄錯誤，其他遊戲照常上架', async () => {
+    const dir = tmp();
+    writePackage({ dir, name: 'toy' });
+    const cases: Record<string, string> = {
+      substitute: serverWith('substitute', `'substitute'`),
+      unknown: serverWith('unknown', `'rewind'`),
+      nonstring: serverWith('nonstring', `true`),
+    };
+    for (const [name, server] of Object.entries(cases)) writePackage({ dir, name, manifest: { id: name }, server });
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id)).toEqual(['toy']);
+    const skipped = Object.fromEntries(lines.filter((l) => l.msg === 'game package skipped').map((l) => [String(l.data?.dir).split(/[\\/]/).pop(), String(l.data?.error)]));
+    expect(Object.keys(skipped).sort()).toEqual(['nonstring', 'substitute', 'unknown']);
+    expect(skipped.substitute).toMatch(/substitute.*reserved/);
+    expect(skipped.unknown).toMatch(/resume/);
+    expect(skipped.nonstring).toMatch(/resume/);
   });
 });

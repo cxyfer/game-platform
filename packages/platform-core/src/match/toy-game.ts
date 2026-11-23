@@ -101,3 +101,14 @@ export const toyBots: BotProvider<ToyView, ToyCmd> = {
   // 電腦預設選第一個合法指令（回應窗口＝略過）；需要指定時由測試改寫 deps.bots.decide
   policies: { easy: { level: 'easy', decide: ({ legal }) => legal[0]! }, normal: { level: 'normal', decide: ({ legal }) => legal[0]! } },
 };
+
+/** 宣告暫存續玩的玩具遊戲（SDK-09）：規則與 `toyTiming` 相同，只有 id 與續玩層級不同 */
+export const TOY_SUSPEND_ID = 'toy-suspend';
+export const TOY_SUSPEND_RULESET = 'toy-suspend@1';
+export const toySuspend: GameModule<ToyState, ToyCmd, ToyView, never> = {
+  ...toyTiming,
+  id: TOY_SUSPEND_ID,
+  resume: 'suspend',
+  rulesets: [{ ...toyTiming.rulesets[0]!, id: TOY_SUSPEND_RULESET, family: TOY_SUSPEND_ID }],
+};
+export const toySuspendBots: BotProvider<ToyView, ToyCmd> = { ...toyBots, gameId: TOY_SUSPEND_ID };

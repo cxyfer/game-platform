@@ -143,6 +143,9 @@ export interface HiddenFact {
   visibleTo: SeatId[];
 }
 
+/** 續玩層級；`substitute` 保留給之後的補位續玩，目前不能宣告 */
+export type ResumeLevel = 'none' | 'suspend' | 'substitute';
+
 export interface GameModule<S, C, V, E> {
   id: string;
   rulesVersion: string;
@@ -153,6 +156,11 @@ export interface GameModule<S, C, V, E> {
   statKeys?: readonly StatKeyDef[];
   /** 遊戲成就（SDK-08）；計數器引用的統計鍵必須是 `statKeys` 宣告過的 */
   achievements?: readonly AchievementDef[];
+  /**
+   * 對局支援的續玩層級（SDK-09）：`none`（預設）只有打完與作廢；`suspend` 的休閒局可以暫存、以後由同一批真人續玩。
+   * `substitute`（補位續玩）是保留的名稱，宣告它的遊戲在載入時被拒絕（SDK-09a）。
+   */
+  resume?: ResumeLevel;
   commandSchema: ZodType<C>;
 
   /**

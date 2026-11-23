@@ -150,7 +150,7 @@ describe('MatchActor：真人與回應窗口', () => {
     expect(canonical(sv.view)).toBe(canonical(sample.view(m.stateForTest() as never, SPECTATOR)));
   });
 
-  it('過期的 expectedVersion 被拒絕並要求重新同步；同一個 commandId 重送不會重複執行（P-MATCH-01、P-MATCH-02）', async () => {
+  it('過期的 expectedVersion 被拒絕並要求重新同步；同一個 commandId 重送不會重複執行（以 sample 走一遍整合路徑；MATCH-01、MATCH-02 的主要測試在 session.test.ts）', async () => {
     const { w, m, me } = await setup();
     for (let i = 0; i < 2000; i++) {
       const v = me.last('view')!;
@@ -196,8 +196,8 @@ describe('MatchActor：真人與回應窗口', () => {
   });
 });
 
-describe('MatchActor：斷線、代打與恢復（P-MATCH-20～24、P-MATCH-05）', () => {
-  it('斷線超過寬限期由電腦代打；重連後收回座位', async () => {
+describe('MatchActor：斷線、代打與恢復（MATCH-05、MATCH-06、MATCH-20～22）', () => {
+  it('[MATCH-20][MATCH-22] 斷線超過寬限期由電腦代打；重連後收回座位', async () => {
     const w = await world();
     const seats: MatchSeat[] = [{ seat: 0, userId: 'u0', bot: null, name: 'Ann' }, ...bots(3, 1)];
     const m = await startMatch(w, seats);
@@ -218,17 +218,7 @@ describe('MatchActor：斷線、代打與恢復（P-MATCH-20～24、P-MATCH-05�
     expect(me.last('presence')?.seats[0]).toMatchObject({ connected: true, autopilot: false });
   });
 
-  it('所有真人離線超過 10 分鐘：對局中止、不計分', async () => {
-    const w = await world({ abandonMs: 60_000 });
-    const seats: MatchSeat[] = [{ seat: 0, userId: 'u0', bot: null, name: 'Ann' }, ...bots(2, 1)];
-    const m = await startMatch(w, seats, { ...SETTINGS, timing: 'relaxed' });
-    await m.setConnected('u0', false);
-    // 在中止前對局可能已經被代打打完；只要還在進行就應該在時限後中止
-    await w.clock.advance(61_000);
-    expect(['aborted', 'finished']).toContain(m.status);
-  });
-
-  it('伺服器重啟：用最新快照加上之後的指令恢復，state 完全相同', async () => {
+  it('[MATCH-05] 伺服器重啟：用最新快照加上之後的指令恢復，state 完全相同', async () => {
     const w = await world({ snapshotEvery: 7, allBotStep: 100 });
     const m = await startMatch(w, bots(5));
     // 快照（每 7 版一張）之後還要有指令，才測得到「快照＋之後的指令」；一到就停：
@@ -238,23 +228,30 @@ describe('MatchActor：斷線、代打與恢復（P-MATCH-20～24、P-MATCH-05�
     expect(m.status).toBe('playing');
     expect(m.version).toBeGreaterThanOrEqual(10);
     const row = await w.db.selectFrom('matches').selectAll().where('id', '=', m.id).executeTakeFirstOrThrow();
+    // 每 7 個指令一張快照：恢復用的是最新的那一張，不是開局的第 0 版
+    const snaps = (await w.db.selectFrom('match_snapshots').select('version').where('match_id', '=', m.id).execute()).map((x) => x.version);
+    expect(snaps).toEqual(expect.arrayContaining([0, 7]));
     const loaded = await MatchActor.load(w.deps, {}, row);
     expect(loaded.version).toBe(m.version);
     expect(stateHash(loaded.stateForTest())).toBe(stateHash(m.stateForTest()));
   });
 
-  it('找不到開局版本的引擎時，對局標記為暫停（P-MATCH-06）', async () => {
+  it('[MATCH-06] 找不到開局版本的引擎時，對局標記為暫停並通知玩家，不改用新版續跑', async () => {
     const w = await world();
     const m = await startMatch(w, bots(3));
     await w.db.updateTable('matches').set({ rules_version: '999' }).where('id', '=', m.id).execute();
     const row = await w.db.selectFrom('matches').selectAll().where('id', '=', m.id).executeTakeFirstOrThrow();
     const loaded = await MatchActor.load(w.deps, {}, row);
     expect(loaded.status).toBe('paused');
+    const rec = new Recorder('u0');
+    await loaded.subscribe(rec);
+    expect(rec.last('error')).toMatchObject({ code: 'match-paused' });
+    expect(rec.msgs.some((x) => x.type === 'view')).toBe(false);
     const after = await w.db.selectFrom('matches').select('status').where('id', '=', m.id).executeTakeFirstOrThrow();
     expect(after.status).toBe('paused');
   });
 
-  it('[SDK-04] 座位 view 由 module.view 產生：電腦代打只拿得到該座位的 view', async () => {
+  it('[SDK-04][MATCH-21] 座位 view 由 module.view 產生：電腦代打只拿得到該座位的 view', async () => {
     const w = await world();
     const seen: unknown[] = [];
     const orig = w.deps.bots.decide.bind(w.deps.bots);

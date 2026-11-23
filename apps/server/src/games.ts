@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GameRegistry, type Logger } from '@platform/core';
-import { REPORT_TEXT_MAX, SDK_VERSION, achievementProblems, gameManifest, isReportText, type GameServerEntry } from '@platform/game-sdk';
+import { REPORT_TEXT_MAX, SDK_VERSION, achievementProblems, gameManifest, isReportText, resumeProblems, type GameServerEntry } from '@platform/game-sdk';
 import { PLATFORM_PATHS } from '@platform/protocol/routes';
 import { DEV_GAMES } from './dev-games';
 
@@ -123,6 +123,9 @@ function checkIdentifiers(module: GameServerEntry['modules'][number]['module']):
   // 成就的計算不能丟錯（會使結算交易回滾），不合法的宣告在這裡擋下（SDK-08a）
   const problems = achievementProblems(module.achievements, module.statKeys);
   if (problems.length) throw new Error(`invalid achievements: ${problems.join('; ')}`);
+  // 續玩層級：補位續玩是保留的名稱，不能宣告（SDK-09a）
+  const resume = resumeProblems(module.resume);
+  if (resume.length) throw new Error(`invalid resume: ${resume.join('; ')}`);
 }
 
 /** 入口的形狀檢查：型別在執行期不存在，載入陌生套件時至少確認合約的骨架 */

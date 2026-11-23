@@ -76,6 +76,8 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 
 ### 5.1 對局 actor
 
+> 已遷移至 openspec/specs/match/spec.md（變更 add-suspend-resume）：P-MATCH-01～06 → MATCH-01～06，本節不再維護。
+
 每場對局在伺服器內是一個 actor，持有目前的 state。所有輸入（玩家指令、逾時、代打決策）都排進同一個佇列，依序處理：
 
 1. 用 zod 驗證 envelope
@@ -110,6 +112,8 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 | P-MATCH-16 | 休閒房可以選「極速」模式：沒有任何人有合法回應時直接跳過窗口。這會洩漏「沒人能回應」，所以積分局不能用 |
 
 ### 5.3 斷線與代打
+
+> 已遷移至 openspec/specs/match/spec.md（變更 add-suspend-resume）：P-MATCH-20～24 → MATCH-20～24（MATCH-24 以實作為準：休閒局與積分局都作廢；支援暫存的休閒局改為暫存，見 MATCH-33），本節不再維護。
 
 | ID | 需求 |
 |---|---|
