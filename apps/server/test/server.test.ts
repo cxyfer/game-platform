@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { seatViewer } from '@platform/game-sdk';
-import { ladderFor, settle, silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
+import { ladderFor, settle, signedHeaders, silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
 import type { ServerMsg } from '@platform/protocol';
 import { sample } from '@sample/rules';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -645,6 +645,66 @@ describe('外接對局的入場憑證路由（EXT-05、EXT-05a）', () => {
     const denied = await stranger.req('POST', `/api/matches/${m.matchId}/entry`);
     expect(denied.status).toBe(403);
     expect(denied.json).toMatchObject({ error: 'not-in-match' });
+    for (const s of m.sockets) s.close();
+  });
+});
+
+describe('外接報告送入的路由（EXT-06、EXT-07）', () => {
+  const reportFor = (matchId: string, userIds: string[]) => ({
+    format: 1,
+    matchId,
+    gameId: 'arena',
+    rulesVersion: '1',
+    rulesetId: 'arena/ffa@1',
+    options: {},
+    startedAt: Date.now(),
+    endedAt: Date.now() + 1000,
+    endReason: 'completed',
+    ranked: false,
+    ladder: null,
+    category: 'versus',
+    seats: userIds.map((userId, seat) => ({ seat, participant: { kind: 'user', userId }, result: seat === 0 ? 'win' : 'loss', team: `p${seat}`, stats: { kills: seat } })),
+  });
+  /** 不帶 Origin 的伺服器對伺服器請求；`headers` 由呼叫端用簽章工具產生 */
+  const post = async (base: string, body: string, headers: Record<string, string>) => {
+    const res = await fetch(`${base}/api/external/reports`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  };
+
+  it('[EXT-06] 錯誤的簽章、過期的時間戳、未註冊的伺服器 id、被改動的內容與缺少的標頭：全部被拒絕，沒有任何資料寫入', async () => {
+    const { base, port, server } = await bootArena();
+    const m = await startArenaMatch(base, port);
+    const body = JSON.stringify(reportFor(m.matchId, m.users.map((u) => u.id)));
+    const now = Date.now();
+    const rejected = [
+      ['錯誤的簽章', await post(base, body, signedHeaders('arena', 'z'.repeat(40), now, body)), 'bad-signature'],
+      ['過期的時間戳', await post(base, body, signedHeaders('arena', ARENA_KEY, now - 6 * 60_000, body)), 'stale-timestamp'],
+      ['未註冊的伺服器', await post(base, body, signedHeaders('ghost', ARENA_KEY, now, body)), 'unknown-server'],
+      ['內容被改動', await post(base, body.replace('"kills":1', '"kills":99'), signedHeaders('arena', ARENA_KEY, now, body)), 'bad-signature'],
+      ['沒有簽章標頭', await post(base, body, {}), 'unknown-server'],
+    ] as const;
+    for (const [name, res, code] of rejected) {
+      expect(res.status, name).toBe(401);
+      expect(res.json, name).toEqual({ error: code });
+    }
+    expect(await server.ctx.db.selectFrom('match_reports').selectAll().execute()).toEqual([]);
+    expect((await server.ctx.db.selectFrom('external_matches').select('status').where('id', '=', m.matchId).executeTakeFirstOrThrow()).status).toBe('playing');
+    for (const s of m.sockets) s.close();
+  });
+
+  it('[EXT-07] 帶有效簽章的報告被結算並回傳序號；相同內容重送回傳相同序號並標示重複；簽章有效但不是 JSON 是 400', async () => {
+    const { base, port, server } = await bootArena();
+    const m = await startArenaMatch(base, port);
+    const body = JSON.stringify(reportFor(m.matchId, m.users.map((u) => u.id)));
+    const first = await post(base, body, signedHeaders('arena', ARENA_KEY, Date.now(), body));
+    expect(first).toEqual({ status: 200, json: { ok: true, seq: expect.any(Number), duplicate: false } });
+    const again = await post(base, body, signedHeaders('arena', ARENA_KEY, Date.now(), body));
+    expect(again).toEqual({ status: 200, json: { ok: true, seq: first.json.seq, duplicate: true } });
+    expect(await server.ctx.db.selectFrom('match_reports').selectAll().execute()).toHaveLength(1);
+    // 對局結束：房間離開進行中，座位玩家拿不到入場憑證
+    expect((await m.clients[0]!.req('POST', `/api/matches/${m.matchId}/entry`)).status).toBe(403);
+    const junk = 'not json';
+    expect(await post(base, junk, signedHeaders('arena', ARENA_KEY, Date.now(), junk))).toEqual({ status: 400, json: { error: 'bad-request' } });
     for (const s of m.sockets) s.close();
   });
 });

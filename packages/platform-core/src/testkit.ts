@@ -103,9 +103,24 @@ export class FakeGameServer {
   };
 }
 
-/** 把測試用的外接遊戲 arena 註冊到世界的註冊表 */
-export function registerArena(w: World): void {
-  const games = loadExternalGames([ARENA_DESCRIPTOR], { env: { EXT_SECRET_ARENA: ARENA_SECRET }, reservedIds: new Set(['sample']), allowLocalhostHttp: false, log: silentLogger });
+/** 第二款外接遊戲：測試「別的已註冊伺服器不能替這場對局送報告」（REPORT-11） */
+export const DUEL_SECRET = 'd'.repeat(40);
+export const DUEL_DESCRIPTOR = {
+  ...ARENA_DESCRIPTOR,
+  id: 'duel',
+  startUrl: 'https://duel.example/platform/start',
+  playUrl: 'https://duel.example/play',
+  secretEnv: 'EXT_SECRET_DUEL',
+  rulesets: [{ id: 'duel/ffa@1', family: 'duel/ffa', nameKey: 'duel.ffa', seats: { min: 2, max: 4 } }],
+  statKeys: [{ key: 'kills', kind: 'number', labelKey: 'duel.kills' }],
+  achievements: [],
+  messages: { 'zh-TW': { 'duel.ffa': '對決', 'duel.kills': '擊倒' }, en: { 'duel.ffa': 'Duel', 'duel.kills': 'Kills' } },
+};
+
+/** 把測試用的外接遊戲 arena（與選擇性的 duel）註冊到世界的註冊表 */
+export function registerArena(w: World, opts: { duel?: boolean } = {}): void {
+  const descriptors = opts.duel ? [ARENA_DESCRIPTOR, DUEL_DESCRIPTOR] : [ARENA_DESCRIPTOR];
+  const games = loadExternalGames(descriptors, { env: { EXT_SECRET_ARENA: ARENA_SECRET, EXT_SECRET_DUEL: DUEL_SECRET }, reservedIds: new Set(['sample']), allowLocalhostHttp: false, log: silentLogger });
   for (const g of games) w.registry.registerExternal(g);
 }
 

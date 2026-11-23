@@ -27,6 +27,7 @@ import {
   recomputeRatings,
   loadExternalGames,
   ensureAchievements,
+  authenticate,
   ExternalError,
   ExternalMatches,
   catalogOf,
@@ -52,6 +53,7 @@ import {
 } from '@platform/core';
 import { createRoomBody, credentialsBody, id as idSchema, patchMeBody, reportBody, type PublicConfig, type ServerMsg } from '@platform/protocol';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { sql } from 'kysely';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -102,6 +104,9 @@ class HttpError extends Error {
 }
 
 /** 錯誤碼對應的 HTTP 狀態；沒列出的一律 400 */
+/** 外接報告的內容上限（1 MiB）：結算報告只有識別字與統計，遠小於這個值 */
+const EXTERNAL_REPORT_MAX_BYTES = 1024 * 1024;
+
 const STATUS: Record<string, number> = {
   unauthorized: 401,
   'bad-credentials': 401,
@@ -203,6 +208,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   // 重啟恢復（D-PLAT-10）：先恢復對局，再把它們的房間重建回來
   await external.recover();
+  await external.reapExpired();
   const recovered = await matches.recover();
   await lobby.recover(async (uid) => {
     const u = await db.selectFrom('users').selectAll().where('id', '=', uid).executeTakeFirst();
@@ -335,6 +341,38 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     } catch (e) {
       log.error('healthz failed', { error: String(e) });
       return c.json({ ok: false }, 503);
+    }
+  });
+
+  /**
+   * 外接遊戲伺服器送入結算報告（EXT-06、EXT-07）。這是唯一豁免瀏覽器 Origin 檢查的 POST：
+   * 呼叫者是伺服器不是瀏覽器，改由簽章驗證（簽章涵蓋時間戳與原始內容）。必須註冊在 `/api/*` 的 middleware 之前。
+   * 回應只有 `{ error }`，與契約檔的 ExternalError 一致（不帶 messageKey）。
+   */
+  app.post('/api/external/reports', bodyLimit({ maxSize: EXTERNAL_REPORT_MAX_BYTES, onError: (c) => c.json({ error: 'bad-request' }, 413) }), async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const reject = (code: string, status: number) => c.json({ error: code }, status as 400);
+    const raw = new Uint8Array(await c.req.arrayBuffer());
+    const auth = authenticate({
+      headers: (n) => c.req.header(n),
+      body: raw,
+      now: clock.now(),
+      secretOf: (id) => registry.current(id)?.external?.secret,
+    });
+    if (!auth.ok) return reject(auth.code, 401);
+    let report: unknown;
+    try {
+      report = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
+    } catch {
+      return reject('bad-request', 400);
+    }
+    try {
+      const r = await external.acceptReport(auth.serverId, report);
+      return c.json({ ok: true, seq: r.seq, duplicate: r.duplicate });
+    } catch (e) {
+      if (e instanceof ExternalError) return reject(e.code, e.status);
+      log.error('external report failed', { serverId: auth.serverId, error: String((e as Error)?.stack ?? e) });
+      return reject('internal', 500);
     }
   });
 
@@ -780,6 +818,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     try {
       const now = clock.now();
       const n = await purgeOldMatches(db, now);
+      await external.reapExpired();
       await db.deleteFrom('sessions').where('expires_at', '<', now).execute();
       await db.deleteFrom('email_tokens').where('expires_at', '<', now - 24 * 3600_000).execute();
       if (n) log.info('purged casual matches', { count: n });

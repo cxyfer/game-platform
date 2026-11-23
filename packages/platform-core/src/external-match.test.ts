@@ -103,33 +103,36 @@ describe('外接對局的開局（EXT-04、EXT-04a）', () => {
     expect(w.gameServer.calls).toEqual([]);
   });
 
-  it.each([
+  const failures: Array<[string, number | 'error' | 'hang']> = [
     ['遊戲伺服器回應 500', 500],
-    ['遊戲伺服器連線失敗', 'error' as const],
-    ['遊戲伺服器逾時沒有回應', 'hang' as const],
-  ])('[EXT-04a] %s：對局不開始，標記失敗，房間回到等待，玩家沒有被佔住', async (_name, mode) => {
-    const w = await arenaWorld();
-    const { room, users } = await readyRoom(w);
-    w.gameServer.mode = mode;
-    const started = w.lobby.start(room.id, users[0]!.id).then(
-      () => 'started',
-      (e: LobbyError) => e.code,
-    );
-    if (mode === 'hang') await w.clock.advance(5_000);
-    expect(await started).toBe('external-start-failed');
+    ['遊戲伺服器連線失敗', 'error'],
+    ['遊戲伺服器逾時沒有回應', 'hang'],
+  ];
+  for (const [name, mode] of failures) {
+    it(`[EXT-04a] ${name}：對局不開始，標記失敗，房間回到等待，玩家沒有被佔住`, async () => {
+      const w = await arenaWorld();
+      const { room, users } = await readyRoom(w);
+      w.gameServer.mode = mode;
+      const started = w.lobby.start(room.id, users[0]!.id).then(
+        () => 'started',
+        (e: LobbyError) => e.code,
+      );
+      if (mode === 'hang') await w.clock.advance(5_000);
+      expect(await started).toBe('external-start-failed');
 
-    const rows = await w.db.selectFrom('external_matches').selectAll().execute();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.status).toBe('failed');
-    expect(w.lobby.get(room.id)).toMatchObject({ state: 'waiting', matchId: null });
-    expect(w.external.activeOf(users[0]!.id)).toBeNull();
-    expect(await w.db.selectFrom('match_reports').select('match_id').execute()).toEqual([]);
+      const rows = await w.db.selectFrom('external_matches').selectAll().execute();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.status).toBe('failed');
+      expect(w.lobby.get(room.id)).toMatchObject({ state: 'waiting', matchId: null });
+      expect(w.external.activeOf(users[0]!.id)).toBeNull();
+      expect(await w.db.selectFrom('match_reports').select('match_id').execute()).toEqual([]);
 
-    // 之後遊戲伺服器恢復，同一個房間可以再開始
-    w.gameServer.mode = 204;
-    const again = await w.lobby.start(room.id, users[0]!.id);
-    expect((await matchRow(w, again)).status).toBe('playing');
-  });
+      // 之後遊戲伺服器恢復，同一個房間可以再開始
+      w.gameServer.mode = 204;
+      const again = await w.lobby.start(room.id, users[0]!.id);
+      expect((await matchRow(w, again)).status).toBe('playing');
+    });
+  }
 });
 
 describe('對局互斥（EXT-11）', () => {

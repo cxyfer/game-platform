@@ -1,10 +1,13 @@
 import { canonical } from '@platform/game-sdk';
-import { EXTERNAL_PROTOCOL_VERSION, type ExternalStartRequest } from '@platform/protocol';
+import { EXTERNAL_PROTOCOL_VERSION, matchReport, type ExternalStartRequest, type MatchReport } from '@platform/protocol';
+import { catalogOf } from './achievements';
 import { signedHeaders, issueEntry } from './external-auth';
-import type { Db } from './db/schema';
+import type { Db, Tx } from './db/schema';
 import type { ExternalGame } from './external';
-import { matchCategory } from './report';
+import { buildReport, matchCategory } from './report';
 import type { GameRegistry } from './registry';
+import { lockSettlement } from './sequence';
+import { SettleError, settleReport, type SettleContext } from './settlement';
 import type { Clock, Logger } from './util';
 import { uuid } from './util';
 
@@ -143,4 +146,116 @@ export class ExternalMatches {
     const expiresAt = this.d.clock.now() + ENTRY_TTL_MS;
     return { token: issueEntry(game.secret, { v: 1, matchId, userId, seat: seat.seat, exp: expiresAt }), playUrl: game.descriptor.playUrl, expiresAt };
   }
+
+  private settleContext(now: number): SettleContext {
+    return { now, statKeys: (gameId, rulesVersion) => this.d.registry.get(gameId, rulesVersion)?.module.statKeys, catalog: catalogOf(this.d.registry) };
+  }
+
+  /**
+   * 外接遊戲伺服器送入結算報告（EXT-07、EXT-08、REPORT-11～11c）。呼叫端已驗過簽章，`serverId` 是簽章證明的來源。
+   *
+   * 整個檢查與結算在同一個交易、先鎖住結算序號：與逾時作廢（reapExpired）、其他結算互斥，狀態檢查與寫入不會交錯（EXT-09）。
+   * 任何一步失敗都回滾，沒有任何資料寫入。對局已結束時只接受「相同內容的重送」（回傳原本的序號並標示重複）。
+   */
+  async acceptReport(serverId: string, input: unknown): Promise<{ seq: number; duplicate: boolean }> {
+    const matchId = typeof input === 'object' && input !== null ? (input as { matchId?: unknown }).matchId : undefined;
+    if (typeof matchId !== 'string' || !matchId) throw new ExternalError('bad-request', 400);
+    let ended: { roomId: string; seats: ExternalSeat[] } | null = null;
+    let result: { seq: number; duplicate: boolean };
+    try {
+      result = await this.d.db.transaction().execute(async (tx) => {
+        await lockSettlement(tx);
+        const row = await tx.selectFrom('external_matches').selectAll().where('id', '=', matchId).executeTakeFirst();
+        if (!row) throw new ExternalError('match-not-found', 404);
+        if (row.server_id !== serverId) throw new ExternalError('wrong-server', 403);
+        const now = this.d.clock.now();
+        // 已結束：只可能是相同內容的重送（回傳原結果）或內容不同（report-conflict），兩者都由結算入口判斷
+        if (row.status === 'finished') {
+          const r = await settleReport(tx, input, this.settleContext(now));
+          return { seq: r.seq, duplicate: r.duplicate };
+        }
+        if (row.status !== 'playing') throw new ExternalError('match-closed', 409);
+        const parsed = matchReport.safeParse(input);
+        if (parsed.success) {
+          if (!consistent(parsed.data, row)) throw new ExternalError('report-mismatch', 400);
+          if (parsed.data.ranked) throw new ExternalError('ranked-not-allowed', 400);
+        }
+        const r = await settleReport(tx, input, this.settleContext(now));
+        await tx.updateTable('external_matches').set({ status: 'finished', ended_at: now }).where('id', '=', matchId).where('status', '=', 'playing').execute();
+        ended = { roomId: row.room_id, seats: JSON.parse(row.seats) as ExternalSeat[] };
+        return { seq: r.seq, duplicate: r.duplicate };
+      });
+    } catch (e) {
+      if (e instanceof SettleError) throw new ExternalError(e.code, e.code === 'report-conflict' ? 409 : 400);
+      throw e;
+    }
+    // 交易提交之後才更新記憶體索引並通知房間
+    const done = ended as { roomId: string; seats: ExternalSeat[] } | null;
+    if (done) {
+      this.unindex(matchId, done.seats);
+      this.onEnded(done.roomId, matchId, 'finished');
+    }
+    return result;
+  }
+
+  /** 到期仍沒有報告的外接對局全部作廢（EXT-09）；回傳作廢的數量。由伺服器的定時器與啟動時呼叫 */
+  async reapExpired(): Promise<number> {
+    const due = await this.d.db.selectFrom('external_matches').select('id').where('status', '=', 'playing').where('expires_at', '<=', this.d.clock.now()).execute();
+    let n = 0;
+    for (const { id } of due) {
+      try {
+        if (await this.abort(id)) n++;
+      } catch (e) {
+        this.d.log.error('external match abort failed', { matchId: id, error: String((e as Error)?.stack ?? e) });
+      }
+    }
+    return n;
+  }
+
+  /** 作廢一場對局：在鎖住結算序號的交易內重新檢查狀態，報告先到就略過（EXT-09 的競態） */
+  private async abort(matchId: string): Promise<boolean> {
+    let ended: { roomId: string; seats: ExternalSeat[] } | null = null;
+    await this.d.db.transaction().execute(async (tx: Tx) => {
+      await lockSettlement(tx);
+      const row = await tx.selectFrom('external_matches').selectAll().where('id', '=', matchId).executeTakeFirst();
+      if (!row || row.status !== 'playing') return;
+      const now = this.d.clock.now();
+      const seats = JSON.parse(row.seats) as ExternalSeat[];
+      const report = buildReport({
+        matchId,
+        gameId: row.game_id,
+        rulesVersion: row.rules_version,
+        rulesetId: row.ruleset_id,
+        gameOptions: JSON.parse(row.options),
+        startedAt: Number(row.started_at),
+        endedAt: now,
+        ladder: null,
+        seats: seats.map((s) => ({ seat: s.seat, userId: s.userId, bot: null })),
+        outcome: null,
+        statKeys: undefined,
+        log: this.d.log,
+      });
+      await settleReport(tx, report, this.settleContext(now));
+      await tx.updateTable('external_matches').set({ status: 'aborted', ended_at: now }).where('id', '=', matchId).execute();
+      ended = { roomId: row.room_id, seats };
+    });
+    const done = ended as { roomId: string; seats: ExternalSeat[] } | null;
+    if (!done) return false;
+    this.unindex(matchId, done.seats);
+    this.onEnded(done.roomId, matchId, 'aborted');
+    this.d.log.info('external match aborted after expiry', { matchId });
+    return true;
+  }
+}
+
+/** 報告與開局紀錄完全一致（REPORT-11a）：遊戲、規則版本、規則組、選項、座位名單（每個座位是哪位使用者）與分類 */
+function consistent(report: MatchReport, row: { game_id: string; rules_version: string; ruleset_id: string; options: string; category: string; seats: string }): boolean {
+  if (report.gameId !== row.game_id || report.rulesVersion !== row.rules_version || report.rulesetId !== row.ruleset_id || report.category !== row.category) return false;
+  try {
+    if (canonical(report.options ?? {}) !== row.options) return false;
+  } catch {
+    return false;
+  }
+  const seats = JSON.parse(row.seats) as ExternalSeat[];
+  return report.seats.length === seats.length && report.seats.every((s, i) => s.participant.kind === 'user' && s.participant.userId === seats[i]!.userId);
 }

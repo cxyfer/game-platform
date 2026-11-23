@@ -16,8 +16,8 @@ Workflow：使用者在 `/goal` 明確授權「直接開始實作」，略過 CL
 
 ## C. 報告送入與逾時
 
-- [ ] C1 先寫失敗的測試：[EXT-07][EXT-08][REPORT-11][REPORT-11a][REPORT-11b][REPORT-11c] 報告送入的所有拒絕情形與成功路徑、原子性；再實作 `POST /api/external/reports`
-- [ ] C2 先寫失敗的測試：[EXT-09] 逾時作廢、與真報告的競態；再實作逾時處理並接到伺服器定時器
+- [x] C1 先寫失敗的測試：[EXT-07][EXT-08][REPORT-11][REPORT-11a][REPORT-11b][REPORT-11c] 報告送入的所有拒絕情形與成功路徑、原子性；再實作 `POST /api/external/reports`
+- [x] C2 先寫失敗的測試：[EXT-09] 逾時作廢、與真報告的競態；再實作逾時處理並接到伺服器定時器
 
 ## D. 前端與收尾
 
