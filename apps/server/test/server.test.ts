@@ -649,6 +649,22 @@ describe('外接對局的入場憑證路由（EXT-05、EXT-05a）', () => {
   });
 });
 
+describe('外接遊戲頁面的嵌入（EXT-13）', () => {
+  it('[EXT-13] 頁面的 CSP 只放行外接遊戲玩家頁面的來源作為 frame-src；沒有外接遊戲時只有同源', async () => {
+    const dist = mkdtempSync(join(tmpdir(), 'fp-web-'));
+    dirs.push(dist);
+    writeFileSync(join(dist, 'index.html'), '<!doctype html><title></title><p>v1</p>');
+    const dir = mkdtempSync(join(tmpdir(), 'platform-ext-'));
+    dirs.push(dir);
+    const file = join(dir, 'external.json');
+    writeFileSync(file, JSON.stringify([{ ...arenaDescriptor, playUrl: 'http://127.0.0.1:9/play/index.html?x=1' }]));
+    const withArena = await boot('sqlite::memory:', { WEB_DIST: dist, EXTERNAL_GAMES_FILE: file, EXT_SECRET_ARENA: ARENA_KEY });
+    expect((await fetch(`${withArena.base}/`)).headers.get('content-security-policy')).toContain("frame-src 'self' http://127.0.0.1:9;");
+    const plain = await boot('sqlite::memory:', { WEB_DIST: dist });
+    expect((await fetch(`${plain.base}/`)).headers.get('content-security-policy')).toContain("frame-src 'self';");
+  });
+});
+
 describe('外接報告送入的路由（EXT-06、EXT-07）', () => {
   const reportFor = (matchId: string, userIds: string[]) => ({
     format: 1,
@@ -703,6 +719,10 @@ describe('外接報告送入的路由（EXT-06、EXT-07）', () => {
     expect(await server.ctx.db.selectFrom('match_reports').selectAll().execute()).toHaveLength(1);
     // 對局結束：房間離開進行中，座位玩家拿不到入場憑證
     expect((await m.clients[0]!.req('POST', `/api/matches/${m.matchId}/entry`)).status).toBe(403);
+    // 外接對局沒有平台重播（EXT-10），個人頁標示為不可重播
+    expect((await m.clients[0]!.req('GET', `/api/matches/${m.matchId}/replay`)).status).toBe(404);
+    const profile = (await m.clients[0]!.req('GET', `/api/users/${m.users[0]!.id}`)).json as { recent: Array<{ matchId: string; replayable: boolean }> };
+    expect(profile.recent).toEqual([expect.objectContaining({ matchId: m.matchId, replayable: false })]);
     const junk = 'not json';
     expect(await post(base, junk, signedHeaders('arena', ARENA_KEY, Date.now(), junk))).toEqual({ status: 400, json: { error: 'bad-request' } });
     for (const s of m.sockets) s.close();

@@ -241,6 +241,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const throttle = new LoginThrottle(clock);
 
   const wsOrigin = env.PUBLIC_ORIGIN.replace(/^http/, 'ws');
+  // 外接遊戲的玩家頁面以 iframe 嵌入（EXT-13）：只放行描述資料宣告的來源
+  const frameOrigins = [...new Set(registry.list().flatMap((g) => { const ext = registry.current(g.id)?.external; return ext ? [new URL(ext.descriptor.playUrl).origin] : []; }))];
   const CSP = [
     "default-src 'self'",
     "script-src 'self'",
@@ -248,6 +250,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     `connect-src 'self' ${wsOrigin}`,
+    `frame-src ${['\'self\'', ...frameOrigins].join(' ')}`,
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",

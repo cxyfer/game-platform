@@ -148,7 +148,7 @@ export function Profile({ userId }: { userId: string }) {
                       ) : null}
                     </td>
                     <td>
-                      {(r.status === 'finished' || r.status === 'aborted') && (
+                      {r.replayable && (r.status === 'finished' || r.status === 'aborted') && (
                         <Link to={`/replay/${r.matchId}`} className="link">
                           {t('profile.replay')}
                         </Link>

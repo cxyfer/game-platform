@@ -2,7 +2,8 @@ import type { MatchReport, RoomSettings } from '@platform/protocol';
 import { sql } from 'kysely';
 import { describe, expect, it, vi } from 'vitest';
 import { ExternalError } from './external-matches';
-import { guest, Recorder, registerArena, world, type World } from './testkit';
+import { profileOf, replayOf } from './records';
+import { guest, makeReport, Recorder, registerArena, settleNow, world, type World } from './testkit';
 
 const arena = (): RoomSettings => ({ gameId: 'arena', rulesetId: 'arena/ffa@1', seats: 2, visibility: 'public', ranked: false, timing: 'standard', windowMode: 'standard', botFill: null, spectators: true, gameOptions: {} });
 
@@ -273,5 +274,22 @@ describe('逾時作廢（EXT-09）', () => {
     await w.external.recover();
     expect(await w.external.reapExpired()).toBe(1);
     expect(await statusOf(w, m.matchId)).toBe('aborted');
+  });
+});
+
+describe('外接對局沒有平台重播（EXT-10）', () => {
+  it('[EXT-10] 個人頁最近對局把外接對局標示為不可重播，託管對局仍可重播；重播查詢找不到外接對局', async () => {
+    const w = await world();
+    registerArena(w);
+    const m = await startMatch(w);
+    await w.external.acceptReport('arena', reportOf(m, w));
+    // 同一位玩家另有一場結算過的託管遊戲報告
+    await settleNow(w, makeReport({ matchId: 'hosted-1', users: [m.users[0]!.id, m.users[1]!.id], endedAt: w.clock.now() - 1000 }));
+
+    const profile = await profileOf(w.db, w.registry, m.users[0]!.id);
+    const byMatch = new Map(profile!.recent.map((r) => [r.matchId, r.replayable]));
+    expect(byMatch.get(m.matchId)).toBe(false);
+    expect(byMatch.get('hosted-1')).toBe(true);
+    expect(await replayOf(w.db, w.deps.cipher, m.matchId)).toBeNull();
   });
 });

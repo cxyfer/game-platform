@@ -41,6 +41,8 @@ export function RoomSettingsForm({
   const game = config.games.find((g) => g.id === value.gameId) ?? config.games[0]!;
   const ruleset = game.rulesets.find((r) => r.id === value.rulesetId) ?? game.rulesets[0]!;
   const client = GAME_CLIENTS[game.id];
+  // 外接遊戲的計時與規則由遊戲伺服器決定，也不能補電腦（EXT-03、EXT-03a）
+  const external = !!game.external;
   const seatOptions: number[] = [];
   for (let n = ruleset.seats.min; n <= ruleset.seats.max; n++) seatOptions.push(n);
 
@@ -103,49 +105,53 @@ export function RoomSettingsForm({
       </div>
       {!canRanked && <p className="muted small">{t('platform.err.ranked-requires-member')}</p>}
       {canRanked && !value.ranked && value.timing === 'untimed' && <p className="muted small">{t('platform.err.ranked-untimed')}</p>}
-      <div className="settings-form__row">
-        <span className="uk-field__label">{t('settings.timing')}</span>
-        <Segmented
-          label={t('settings.timing')}
-          value={value.timing}
-          onChange={(v) => !disabled && onChange({ timing: v })}
-          // 積分局必須計時（MATCH-18），不列出不計時
-          options={(value.ranked ? (['fast', 'standard', 'relaxed'] as const) : (['fast', 'standard', 'relaxed', 'untimed'] as const)).map((x) => ({ value: x, label: t(`settings.timing.${x}`), disabled }))}
-        />
-      </div>
-      {value.ranked ? (
-        <p className="muted small">{t('room.settingsLocked')}</p>
-      ) : (
+      {!external && (
         <>
           <div className="settings-form__row">
-            <span className="uk-field__label">{t('settings.windowMode')}</span>
+            <span className="uk-field__label">{t('settings.timing')}</span>
             <Segmented
-              label={t('settings.windowMode')}
-              value={value.windowMode}
-              onChange={(v) => !disabled && onChange({ windowMode: v })}
-              options={(['standard', 'turbo'] as const).map((x) => ({ value: x, label: t(`settings.windowMode.${x}`), disabled }))}
+              label={t('settings.timing')}
+              value={value.timing}
+              onChange={(v) => !disabled && onChange({ timing: v })}
+              // 積分局必須計時（MATCH-18），不列出不計時
+              options={(value.ranked ? (['fast', 'standard', 'relaxed'] as const) : (['fast', 'standard', 'relaxed', 'untimed'] as const)).map((x) => ({ value: x, label: t(`settings.timing.${x}`), disabled }))}
             />
           </div>
-          {value.windowMode === 'turbo' && <p className="muted small">{t('settings.windowMode.hint')}</p>}
-          <Field label={t('settings.botFill')}>
-            {(id) => (
-              <Select id={id} value={value.botFill ?? ''} disabled={disabled} onChange={(e) => onChange({ botFill: (e.target.value || null) as RoomSettings['botFill'] })}>
-                <option value="">{t('bot.none')}</option>
-                <option value="easy">{t('bot.easy')}</option>
-                <option value="normal">{t('bot.normal')}</option>
-                <option value="hard">{t('bot.hard')}</option>
-              </Select>
-            )}
-          </Field>
-          {client?.optionFields?.map((f) => (
-            <Toggle
-              key={f.key}
-              disabled={disabled}
-              checked={(value.gameOptions[f.key] as boolean | undefined) ?? f.default}
-              onChange={(v) => onChange({ gameOptions: { ...value.gameOptions, [f.key]: v } })}
-              label={t(f.labelKey)}
-            />
-          ))}
+          {value.ranked ? (
+            <p className="muted small">{t('room.settingsLocked')}</p>
+          ) : (
+            <>
+              <div className="settings-form__row">
+                <span className="uk-field__label">{t('settings.windowMode')}</span>
+                <Segmented
+                  label={t('settings.windowMode')}
+                  value={value.windowMode}
+                  onChange={(v) => !disabled && onChange({ windowMode: v })}
+                  options={(['standard', 'turbo'] as const).map((x) => ({ value: x, label: t(`settings.windowMode.${x}`), disabled }))}
+                />
+              </div>
+              {value.windowMode === 'turbo' && <p className="muted small">{t('settings.windowMode.hint')}</p>}
+              <Field label={t('settings.botFill')}>
+                {(id) => (
+                  <Select id={id} value={value.botFill ?? ''} disabled={disabled} onChange={(e) => onChange({ botFill: (e.target.value || null) as RoomSettings['botFill'] })}>
+                    <option value="">{t('bot.none')}</option>
+                    <option value="easy">{t('bot.easy')}</option>
+                    <option value="normal">{t('bot.normal')}</option>
+                    <option value="hard">{t('bot.hard')}</option>
+                  </Select>
+                )}
+              </Field>
+              {client?.optionFields?.map((f) => (
+                <Toggle
+                  key={f.key}
+                  disabled={disabled}
+                  checked={(value.gameOptions[f.key] as boolean | undefined) ?? f.default}
+                  onChange={(v) => onChange({ gameOptions: { ...value.gameOptions, [f.key]: v } })}
+                  label={t(f.labelKey)}
+                />
+              ))}
+            </>
+          )}
         </>
       )}
       <Toggle disabled={disabled} checked={value.spectators} onChange={(v) => onChange({ spectators: v })} label={t('settings.spectators')} />

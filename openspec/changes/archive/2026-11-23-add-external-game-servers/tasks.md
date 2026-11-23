@@ -21,6 +21,6 @@ Workflow：使用者在 `/goal` 明確授權「直接開始實作」，略過 CL
 
 ## D. 前端與收尾
 
-- [ ] D1 先寫失敗的測試：[EXT-10] 個人頁 `replayable`、重播 404；[EXT-13] bridge 的純函式；再實作前端的嵌入與個人頁
-- [ ] D2 更新 ADR-0002、ROADMAP（變更 6 已實作並刪除草稿）、README、CLAUDE.md 的實測紀錄
-- [ ] D3 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，全部通過；archive 後確認 `ext` 有 17 條需求、`report` 多了 REPORT-11、11a、11b、11c
+- [x] D1 先寫失敗的測試：[EXT-10] 個人頁 `replayable`、重播 404；[EXT-13] bridge 的純函式；再實作前端的嵌入與個人頁
+- [x] D2 更新 ADR-0002、ROADMAP（變更 6 已實作並刪除草稿）、README、CLAUDE.md 的實測紀錄
+- [x] D3 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，全部通過；archive 後確認 `ext` 有 17 條需求、`report` 多了 REPORT-11、11a、11b、11c

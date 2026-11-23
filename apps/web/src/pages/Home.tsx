@@ -97,49 +97,54 @@ export function GameHome({ gameId }: { gameId: string }) {
         <h1 className="hero__title">{client ? t(client.nameKey) : gameId}</h1>
         {client?.taglineKey && <p className="hero__tagline">{t(client.taglineKey)}</p>}
         <Greeting />
-        <p className="hero__links">
-          <Link to={`/${gameId}/rules`} className="link">
-            {t('home.rulesLink')}
-          </Link>
-        </p>
+        {!game.external && (
+          <p className="hero__links">
+            <Link to={`/${gameId}/rules`} className="link">
+              {t('home.rulesLink')}
+            </Link>
+          </p>
+        )}
       </section>
 
       <div className="home__grid">
-        <Panel title={t('home.quick')}>
-          <p className="muted">{t('home.quickHint')}</p>
-          <Field label={t('home.ruleset')}>
-            {(id) => (
-              <Select id={id} value={qRuleset} disabled={queue.queued} onChange={(e) => setQRuleset(e.target.value)}>
-                {game.rulesets.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {t(r.nameKey)}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
-          <div className="row">
-            <Segmented
-              label={t('home.mode')}
-              value={qRanked ? 'ranked' : 'casual'}
-              onChange={(v) => setQRanked(v === 'ranked')}
-              options={[
-                { value: 'casual', label: t('common.casual'), disabled: queue.queued },
-                { value: 'ranked', label: t('common.ranked'), disabled: queue.queued || !canRanked },
-              ]}
-            />
-          </div>
-          {queue.queued ? (
+        {/* 外接遊戲沒有快速配對、電腦對手與練習（EXT-03a） */}
+        {!game.external && (
+          <Panel title={t('home.quick')}>
+            <p className="muted">{t('home.quickHint')}</p>
+            <Field label={t('home.ruleset')}>
+              {(id) => (
+                <Select id={id} value={qRuleset} disabled={queue.queued} onChange={(e) => setQRuleset(e.target.value)}>
+                  {game.rulesets.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {t(r.nameKey)}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
             <div className="row">
-              <span className="pulse">{t('home.queued', { s: Math.max(0, Math.floor((now - (queue.since ?? now)) / 1000)) })}</span>
-              <Button onClick={() => realtime.send({ type: 'queue.leave' })}>{t('home.queueLeave')}</Button>
+              <Segmented
+                label={t('home.mode')}
+                value={qRanked ? 'ranked' : 'casual'}
+                onChange={(v) => setQRanked(v === 'ranked')}
+                options={[
+                  { value: 'casual', label: t('common.casual'), disabled: queue.queued },
+                  { value: 'ranked', label: t('common.ranked'), disabled: queue.queued || !canRanked },
+                ]}
+              />
             </div>
-          ) : (
-            <Button variant="primary" size="lg" onClick={() => realtime.send({ type: 'queue.join', gameId: game.id, rulesetId: qRuleset, ranked: qRanked })}>
-              {t('home.queue')}
-            </Button>
-          )}
-        </Panel>
+            {queue.queued ? (
+              <div className="row">
+                <span className="pulse">{t('home.queued', { s: Math.max(0, Math.floor((now - (queue.since ?? now)) / 1000)) })}</span>
+                <Button onClick={() => realtime.send({ type: 'queue.leave' })}>{t('home.queueLeave')}</Button>
+              </div>
+            ) : (
+              <Button variant="primary" size="lg" onClick={() => realtime.send({ type: 'queue.join', gameId: game.id, rulesetId: qRuleset, ranked: qRanked })}>
+                {t('home.queue')}
+              </Button>
+            )}
+          </Panel>
+        )}
 
         <Panel title={t('home.create')}>
           <p className="muted">{t('home.createHint')}</p>
@@ -168,37 +173,39 @@ export function GameHome({ gameId }: { gameId: string }) {
           </form>
         </Panel>
 
-        <Panel title={t('home.practice')}>
-          <p className="muted">{t('home.practiceHint')}</p>
-          <Field label={t('home.ruleset')}>
-            {(id) => (
-              <Select id={id} value={pRuleset} onChange={(e) => setPRuleset(e.target.value)}>
-                {game.rulesets.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {t(r.nameKey)}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
-          <Field label={t('home.botLevel')}>
-            {(id) => (
-              <Select id={id} value={pLevel} onChange={(e) => setPLevel(e.target.value as 'normal')}>
-                <option value="easy">{t('bot.easy')}</option>
-                <option value="normal">{t('bot.normal')}</option>
-                <option value="hard">{t('bot.hard')}</option>
-              </Select>
-            )}
-          </Field>
-          <div className="row">
-            <Button variant="primary" busy={busy} onClick={practice}>
-              {t('home.practiceGo')}
-            </Button>
-            <Button busy={busy} onClick={watch} title={t('home.watchHint')}>
-              {t('home.watchGo')}
-            </Button>
-          </div>
-        </Panel>
+        {!game.external && (
+          <Panel title={t('home.practice')}>
+            <p className="muted">{t('home.practiceHint')}</p>
+            <Field label={t('home.ruleset')}>
+              {(id) => (
+                <Select id={id} value={pRuleset} onChange={(e) => setPRuleset(e.target.value)}>
+                  {game.rulesets.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {t(r.nameKey)}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+            <Field label={t('home.botLevel')}>
+              {(id) => (
+                <Select id={id} value={pLevel} onChange={(e) => setPLevel(e.target.value as 'normal')}>
+                  <option value="easy">{t('bot.easy')}</option>
+                  <option value="normal">{t('bot.normal')}</option>
+                  <option value="hard">{t('bot.hard')}</option>
+                </Select>
+              )}
+            </Field>
+            <div className="row">
+              <Button variant="primary" busy={busy} onClick={practice}>
+                {t('home.practiceGo')}
+              </Button>
+              <Button busy={busy} onClick={watch} title={t('home.watchHint')}>
+                {t('home.watchGo')}
+              </Button>
+            </div>
+          </Panel>
+        )}
       </div>
 
       <Panel

@@ -1,11 +1,32 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 
 // 端到端測試跑在建置後的伺服器上（先 pnpm build）；每次用全新的 SQLite
 const PORT = Number(process.env.E2E_PORT ?? 3210);
+const EXT_PORT = Number(process.env.E2E_EXT_PORT ?? 3211);
+const EXT_SECRET = 'e2e-secret-'.padEnd(40, 'x');
 const DATA = mkdtempSync(join(tmpdir(), 'platform-e2e-'));
+// 假外接遊戲 arena 的描述資料（ADR-0002 方式二）：平台啟動時讀這個檔
+const EXTERNAL_FILE = join(DATA, 'external-games.json');
+writeFileSync(
+  EXTERNAL_FILE,
+  JSON.stringify([
+    {
+      protocol: 1,
+      id: 'arena',
+      rulesVersion: '1',
+      startUrl: `http://localhost:${EXT_PORT}/platform/start`,
+      playUrl: `http://localhost:${EXT_PORT}/play`,
+      secretEnv: 'EXT_SECRET_ARENA',
+      rulesets: [{ id: 'arena/ffa@1', family: 'arena/ffa', nameKey: 'arena.ffa', seats: { min: 2, max: 2 } }],
+      statKeys: [{ key: 'kills', kind: 'number', labelKey: 'arena.kills' }],
+      achievements: [],
+      messages: { 'zh-TW': { 'arena.ffa': '混戰', 'arena.kills': '擊倒' }, en: { 'arena.ffa': 'Free for all', 'arena.kills': 'Kills' } },
+    },
+  ]),
+);
 // 本機已有其他版本的 Chromium 時，可用 PW_CHROMIUM_PATH 指定執行檔，省下 playwright install
 const executablePath = process.env.PW_CHROMIUM_PATH || undefined;
 
@@ -26,22 +47,33 @@ export default defineConfig({
     { name: 'desktop', use: { ...devices['Desktop Chrome'], launchOptions: { executablePath } } },
     { name: 'mobile', use: { ...devices['Pixel 7'], launchOptions: { executablePath } } },
   ],
-  webServer: {
-    command: 'node apps/server/dist/main.js',
-    url: `http://localhost:${PORT}/healthz`,
-    reuseExistingServer: false,
-    timeout: 30_000,
-    env: {
-      NODE_ENV: 'development',
-      PORT: String(PORT),
-      PUBLIC_ORIGIN: `http://localhost:${PORT}`,
-      DATABASE_URL: `sqlite:${join(DATA, 'e2e.db')}`,
-      DATA_DIR: DATA,
-      WEB_DIST: 'apps/web/dist',
-      // 走正式的遊戲套件載入路徑（ADR-0005）
-      GAMES_DIR: 'dist/games',
-      MAIL_TO_LOG: 'true',
-      BOT_WORKERS: '1',
+  webServer: [
+    {
+      command: 'node e2e/support/fake-external-game.mjs',
+      url: `http://localhost:${EXT_PORT}/matches`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      env: { E2E_EXT_PORT: String(EXT_PORT), E2E_PLATFORM_URL: `http://localhost:${PORT}`, EXT_SECRET_ARENA: EXT_SECRET },
     },
-  },
+    {
+      command: 'node apps/server/dist/main.js',
+      url: `http://localhost:${PORT}/healthz`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      env: {
+        NODE_ENV: 'development',
+        PORT: String(PORT),
+        PUBLIC_ORIGIN: `http://localhost:${PORT}`,
+        DATABASE_URL: `sqlite:${join(DATA, 'e2e.db')}`,
+        DATA_DIR: DATA,
+        WEB_DIST: 'apps/web/dist',
+        // 走正式的遊戲套件載入路徑（ADR-0005）
+        GAMES_DIR: 'dist/games',
+        MAIL_TO_LOG: 'true',
+        BOT_WORKERS: '1',
+        EXTERNAL_GAMES_FILE: EXTERNAL_FILE,
+        EXT_SECRET_ARENA: EXT_SECRET,
+      },
+    },
+  ],
 });

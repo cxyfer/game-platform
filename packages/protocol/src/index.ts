@@ -321,6 +321,8 @@ export interface ProfileResponse {
     result: string | null;
     ranked: boolean;
     status: 'finished' | 'aborted';
+    /** 平台有重播資料；外接對局由遊戲伺服器執行，平台沒有重播（EXT-10） */
+    replayable: boolean;
   }>;
 }
 

@@ -93,6 +93,9 @@ export async function profileOf(db: Db, registry: GameRegistry, userId: string):
     const body = JSON.parse(r.body) as { rulesetId: string };
     rulesets.set(r.match_id, body.rulesetId);
   }
+  // 外接對局沒有平台重播（EXT-10）：它們的報告來自外接遊戲伺服器，對局只記在 external_matches
+  const recent = rows.slice(0, 20);
+  const external = recent.length ? new Set((await db.selectFrom('external_matches').select('id').where('id', 'in', recent.map((r) => r.match_id)).execute()).map((r) => r.id)) : new Set<string>();
   return {
     user: publicUser(user),
     totals,
@@ -106,7 +109,7 @@ export async function profileOf(db: Db, registry: GameRegistry, userId: string):
       provisional: r.games < PLACEMENT_GAMES,
     })),
     achievements,
-    recent: rows.slice(0, 20).map((r) => ({
+    recent: recent.map((r) => ({
       matchId: r.match_id,
       gameId: r.game_id,
       rulesetId: rulesets.get(r.match_id)!,
@@ -114,6 +117,7 @@ export async function profileOf(db: Db, registry: GameRegistry, userId: string):
       result: r.void ? null : r.result,
       ranked: !!r.ranked,
       status: r.void ? ('aborted' as const) : ('finished' as const),
+      replayable: !external.has(r.match_id),
     })),
   };
 }

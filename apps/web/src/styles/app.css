@@ -779,6 +779,14 @@ td.num {
 .match__table {
   padding: 0 var(--sp-3);
 }
+/* 外接遊戲：嵌入的玩家頁面吃滿對局區 */
+.external-frame {
+  width: 100%;
+  height: calc(100vh - 8rem);
+  min-height: 24rem;
+  border: 0;
+  background: var(--ink-900);
+}
 /* 手機：工具列壓成一行（自動略過的說明字縮小） */
 @media (max-width: 760px) {
   .match__bar {

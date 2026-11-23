@@ -123,7 +123,7 @@ scripts/
   traceability/      需求追溯檢查（pnpm trace）
   contracts/         由 zod 產生契約檔（pnpm contracts、pnpm contracts:check）
   docker-smoke.sh    Docker image 的冒煙測試（CI 的 docker job 用）
-contracts/           機器可讀的契約（JSON Schema），由 zod 產生，不手改：目前是結算報告 match-report.schema.json
+contracts/           機器可讀的契約，由 zod 產生，不手改：結算報告 match-report.schema.json，外接遊戲的描述資料 external-game-descriptor.schema.json 與協定 external-game.openapi.json
 openspec/            spec（需求的唯一來源）與進行中的變更
 docs/                ADR、ROADMAP、從 Fogport 帶來的舊文件（只當素材）
 ```
@@ -135,7 +135,8 @@ docs/                ADR、ROADMAP、從 Fogport 帶來的舊文件（只當素�
 採 spec-driven development，用 OpenSpec 管理需求：行為變更先改 spec，審過再實作，測試標題帶需求編號。完整規則見 [CLAUDE.md](CLAUDE.md)。
 
 - `pnpm trace`：spec 裡每個需求編號至少有一個測試引用，測試標題裡方括號內的編號（例如 `[MATCH-10]`）必須存在於有效 spec。比較基準預設 `origin/main`，可用 `--base <ref>` 指定。
-- `pnpm contracts`：由 zod schema 重新產生 `contracts/`；`pnpm contracts:check` 檢查已提交的檔案與重新產生的結果相同。結算報告（`MatchReport`，格式版本 `format` 與遊戲套件的 `SDK_VERSION` 各自獨立）是戰績、積分與成就的唯一來源，外接遊戲伺服器之後依這份契約送報告。
+- `pnpm contracts`：由 zod schema 重新產生 `contracts/`；`pnpm contracts:check` 檢查已提交的檔案與重新產生的結果相同。結算報告（`MatchReport`，格式版本 `format` 與遊戲套件的 `SDK_VERSION` 各自獨立）是戰績、積分與成就的唯一來源，外接遊戲伺服器依這份契約送報告。
 - 成就：平台成就（總局數、勝場、真人對戰勝場、玩過的遊戲數、活躍天數）與遊戲在 `GameModule.achievements` 宣告的成就，都只在對局結算時從報告算出（`openspec/specs/ach`）。平台啟動時若成就定義與上次不同（或從未記錄），會先從歷史報告重算再接受結算；重算與既有解鎖取聯集，不撤銷已解鎖的成就。
+- 外接遊戲伺服器（ADR-0002 方式二，`openspec/specs/ext`）：不是 TypeScript 或不想交給平台執行規則的遊戲，自己跑遊戲伺服器。`EXTERNAL_GAMES_FILE` 指到描述資料檔（JSON 陣列，格式見 `contracts/external-game-descriptor.schema.json`），每款遊戲的共用密鑰放在它的 `secretEnv` 指定的環境變數（至少 32 字元）；不合格的遊戲整款跳過並記錄錯誤。平台湊齊玩家後以簽章請求通知 `startUrl` 開局，玩家頁面（`playUrl`）嵌入平台的對局頁，入場憑證經 postMessage 交給它；對局結束後遊戲伺服器對 `POST /api/external/reports` 送簽章報告（協定見 `contracts/external-game.openapi.json`）。外接遊戲不能開積分局，也沒有電腦、快速配對、觀戰與重播；超過 `EXTERNAL_MATCH_TTL_HOURS`（預設 24）沒有報告的對局由平台作廢。`EXTERNAL_START_TIMEOUT_MS`（預設 5000）是開局通知的逾時。
 - 積分重算：管理員 `POST /api/admin/ratings/recompute`（body `{ "apply": true }` 才寫入，預設只比對）依結算序號從歷史報告與換季紀錄重播；資料庫有沒有對應報告的舊積分紀錄時拒絕套用（409 `legacy-history`）。
 - CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：`check`（型別檢查、測試、建置、`openspec validate --all --strict`、契約檔檢查、追溯檢查）、`e2e`、`docker`（兩個 target 的冒煙測試）三個 job，可以單獨重跑。

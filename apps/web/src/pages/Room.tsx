@@ -9,6 +9,7 @@ import { useT } from '../i18n';
 import { realtime } from '../lib/realtime';
 import { Link, navigate, useLocation } from '../lib/router';
 import { toast, useStore } from '../state/store';
+import { ExternalMatchView } from './ExternalMatch';
 import { MatchView } from './Match';
 
 export function RoomPage({ roomId }: { roomId: string }) {
@@ -20,6 +21,7 @@ export function RoomPage({ roomId }: { roomId: string }) {
   const match = useStore((s) => s.match);
   const end = useStore((s) => s.end);
   const me = useStore((s) => s.me)!;
+  const config = useStore((s) => s.config);
   const watch = search.get('watch') === '1';
   const autostart = search.get('autostart') === '1';
   const started = useRef(false);
@@ -53,6 +55,10 @@ export function RoomPage({ roomId }: { roomId: string }) {
   }, [closed, t]);
 
   if (!room) return <Spinner label={t('common.loading')} />;
+
+  // 外接遊戲：對局在遊戲伺服器上，平台只嵌入它的玩家頁面（EXT-13）
+  const externalGame = config?.games.find((g) => g.id === room.settings.gameId)?.external;
+  if (externalGame && room.state === 'playing' && room.matchId) return <ExternalMatchView room={room} playUrl={externalGame.playUrl} />;
 
   const matchHere = match && match.roomId === roomId ? match : null;
   const showMatch = !!matchHere && (room.state === 'playing' || (matchHere.matchId === room.lastMatchId && dismissedMatch !== matchHere.matchId));
@@ -130,9 +136,11 @@ function WaitingRoom({ room }: { room: RoomState }) {
       {room.state === 'finished' && room.lastMatchId && (
         <div className="notice">
           <span>{t('room.lastMatch')}</span>
-          <Link to={`/replay/${room.lastMatchId}`} className="uk-btn uk-btn--sm">
-            {t('room.viewReplay')}
-          </Link>
+          {!game?.external && (
+            <Link to={`/replay/${room.lastMatchId}`} className="uk-btn uk-btn--sm">
+              {t('room.viewReplay')}
+            </Link>
+          )}
           {isHost ? (
             <Button size="sm" variant="primary" onClick={() => send({ type: 'room.rematch', roomId: room.id })}>
               {t('room.rematch')}
@@ -215,6 +223,7 @@ function SeatRow({
   send: (m: Parameters<typeof realtime.send>[0]) => void;
 }) {
   const t = useT();
+  const external = useStore((st) => !!st.config?.games.find((g) => g.id === room.settings.gameId)?.external);
   const [botMenu, setBotMenu] = useState(false);
   const waiting = room.state === 'waiting';
   return (
@@ -241,7 +250,7 @@ function SeatRow({
             {t('room.sit')}
           </Button>
         )}
-        {waiting && isHost && !s.user && !room.settings.ranked && (
+        {waiting && isHost && !s.user && !room.settings.ranked && !external && (
           <>
             {s.bot ? (
               <Button size="sm" variant="ghost" onClick={() => send({ type: 'room.bot', roomId: room.id, seat: s.seat, level: null })}>
