@@ -64,7 +64,7 @@ ADR-0002 第 5 點、ROADMAP 變更 7 草稿。平台執行的對局（託管模
 ### 7. 協定
 
 - 客戶端 → 伺服器：`match.suspend`，`action` 為 `propose`／`agree`／`decline`／`cancel`。
-- 伺服器 → 客戶端：`match.suspend.state`（提案者、已同意者、需要同意者、提案到期時間；提案取消時 `proposal: null`）、`match.suspended`（對局已暫存、到期時間）。
+- 伺服器 → 客戶端：`match.suspend.state`（提案者、已同意者、需要同意者、提案到期時間；提案取消時 `proposal: null`，並帶取消原因）、`match.suspended`（對局已暫存；到期時間由個人頁的暫存清單提供）。
 - HTTP：`POST /api/matches/:id/resume`、`GET /api/me/suspended`。
 - 資料庫（migration 0007）：`matches.suspended_at`、`match_suspensions`。
 
@@ -85,4 +85,4 @@ ADR-0002 第 5 點、ROADMAP 變更 7 草稿。平台執行的對局（託管模
 4. **手動暫存需要全員在線並同意**：沒有「多數決」，也沒有「離線者視同同意」。
 5. **時間銀行保存**而不是重設：避免用暫存補時間。
 
-不在這個變更範圍內：補位續玩、遠端規則服務的暫存（變更 8）、外接遊戲（沒有平台 actor）、暫存局的觀戰、暫存對局的前端重播標記以外的呈現。
+不在這個變更範圍內：補位續玩、遠端規則服務的暫存（變更 8）、外接遊戲（沒有平台 actor）、暫存局的觀戰。前端只做必要的部分：暫存提議與表決、續玩房、個人頁的暫存清單，以及重播頁上暫存與續玩的時間標記。

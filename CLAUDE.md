@@ -34,7 +34,7 @@
 - 實測（變更 `harden-hosted-report`，2026-11-23）：對既有的 `report`、`sdk` 用 ADDED 各新增 2 條帶編號的需求，archive 合併正常（`report` 由 17 條變 19 條、`sdk` 由 16 條變 18 條）；一樣沒有 MODIFIED。
 - 實測（變更 5 `add-achievements`，2026-11-23）：ADDED 建立新 spec（`ach` 24 條）正常；對既有的 `sdk` 用 ADDED 新增 3 條帶編號的需求，archive 合併正常（`sdk` 由 18 條變 21 條）；這個變更也沒有 MODIFIED（SDK-07b 寫的「遞增為 3」是歷史上那次變更的結果，不改）。
 - 實測（變更 6 `add-external-game-servers`，2026-11-23）：ADDED 建立新 spec（`ext` 17 條）正常；對既有的 `report` 用 ADDED 新增 4 條帶編號的需求（REPORT-11、11a、11b、11c），archive 合併正常（`report` 由 19 條變 23 條）；這個變更也沒有 MODIFIED。
-- 實測（變更 7 `add-suspend-resume`，2026-11-23）：ADDED 建立新 spec（`pkg` 5 條，delta 的 `## Purpose` 被採用）正常；對既有的 `match` 用 ADDED 新增 MATCH-01～06、20～24（從舊文件遷移）與 30～38，對 `sdk` 新增 3 條（SDK-09、09a、09b）、對 `rec` 新增 1 條（REC-07），archive 合併正常；這個變更也沒有 MODIFIED。
+- 實測（變更 7 `add-suspend-resume`，2026-11-23）：ADDED 建立新 spec（`pkg` 5 條，delta 的 `## Purpose` 被採用）正常；對既有的 `match` 用 ADDED 新增 24 條帶編號的需求（舊文件遷移的 MATCH-01～06、20～24，加上新的 30～38），對 `sdk` 新增 3 條（SDK-09、09a、09b）、對 `rec` 新增 1 條（REC-07），archive 合併正常（`match` 由 20 條變 44 條、`sdk` 由 21 條變 24 條、`rec` 由 5 條變 6 條）；這個變更也沒有 MODIFIED。
 - 尚未驗證：標題帶編號時 MODIFIED 的比對（到目前為止的變更都沒有 MODIFIED），留到第一個有 MODIFIED 的變更實測，結果補在這裡。
 
 ### 追溯

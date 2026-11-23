@@ -494,6 +494,8 @@ export class Lobby {
     if (!mine) throw new LobbyError('resume-not-seated');
     if (left.includes(mine.seat)) throw new LobbyError('resume-left');
 
+    // 讀資料庫期間續玩可能已經開始（續玩的 actor 在房間清掉登記之前就已經登記）：這時對局已不是暫存
+    if (this.d.matches.get(matchId)) throw new LobbyError('not-suspended');
     // 檢查與登記之間沒有 await：同時按續玩的人會進同一間
     const found = this.resumeRooms.get(matchId);
     const existing = found ? this.rooms.get(found) : undefined;

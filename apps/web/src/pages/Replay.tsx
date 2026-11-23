@@ -123,6 +123,22 @@ export function Replay({ matchId }: { matchId: string }) {
           </Link>
         </div>
       </div>
+      {data.suspensions.length > 0 && (
+        <div className="notice" data-testid="replay-suspensions">
+          <span>{t('replay.suspensions', { n: data.suspensions.length })}</span>
+          <ul className="mini-stats">
+            {data.suspensions.map((x) => (
+              <li key={x.suspendedAt}>
+                {t('replay.suspension', {
+                  from: new Date(x.suspendedAt).toLocaleString(locale),
+                  reason: t(`replay.suspension.${x.reason}`),
+                  to: x.resumedAt === null ? t('replay.suspension.never') : new Date(x.resumedAt).toLocaleString(locale),
+                })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <Panel className="replay__controls">
         <div className="row">
           <Button size="sm" onClick={() => setStep(0)} disabled={step === 0}>
