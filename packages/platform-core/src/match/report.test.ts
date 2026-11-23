@@ -232,21 +232,31 @@ describe('對局作廢', () => {
 
 describe('積分局結算', () => {
   it('[RATE-07] 中途離開、由電腦代打到結束的玩家，照實際結果計分', async () => {
-    const w = await world(FAST);
-    const ids = await humans(w, 3);
-    const m = await start(w, ids.map((id, i) => human(i, id)), RANKED);
-    await m.leave(ids[1]!);
-    await playOut(w, m);
+    // sample 的種子每局隨機：最高分並列時沒有贏家（領先者和局、其餘落敗），所有隊伍名次相同、積分不動（RATE-02b）；
+    // 三人全部同分則整局和局、沒有積分紀錄（RATE-02a）。這裡要驗的是「離開的座位照實際結果計分」，
+    // 所以重開到出現有贏家的結果為止；那時離開的座位只會是勝或負，方向斷言才是確定的。
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const w = await world(FAST);
+      const ids = await humans(w, 3);
+      const m = await start(w, ids.map((id, i) => human(i, id)), RANKED);
+      await m.leave(ids[1]!);
+      await playOut(w, m);
 
-    const report = await reportOf(w, m.id);
-    const events = await w.db.selectFrom('rating_events').selectAll().where('match_id', '=', m.id).execute();
-    // 離開的玩家也有積分紀錄，方向與該座位的實際結果一致
-    const mine = events.find((e) => e.user_id === ids[1])!;
-    expect(mine).toBeDefined();
-    const result = report.seats[1]!.result;
-    if (result === 'win') expect(mine.mu_after).toBeGreaterThan(mine.mu_before);
-    if (result === 'loss') expect(mine.mu_after).toBeLessThan(mine.mu_before);
-    expect(events).toHaveLength(report.seats.every((s) => s.result === 'draw') ? 0 : 3);
+      const report = await reportOf(w, m.id);
+      if (!report.seats.some((s) => s.result === 'win')) continue;
+
+      const events = await w.db.selectFrom('rating_events').selectAll().where('match_id', '=', m.id).execute();
+      // 離開的玩家也有積分紀錄，方向與該座位的實際結果一致
+      expect(events).toHaveLength(3);
+      const mine = events.find((e) => e.user_id === ids[1])!;
+      expect(mine).toBeDefined();
+      const result = report.seats[1]!.result;
+      expect(['win', 'loss']).toContain(result);
+      if (result === 'win') expect(mine.mu_after).toBeGreaterThan(mine.mu_before);
+      else expect(mine.mu_after).toBeLessThan(mine.mu_before);
+      return;
+    }
+    throw new Error('重開 50 局都沒有出現有贏家的結果');
   });
 });
 

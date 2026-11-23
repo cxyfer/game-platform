@@ -47,6 +47,12 @@ describe('積分計算（純函式）', () => {
     for (const e of events) expect(e).toMatchObject({ muBefore: e.muAfter, sigmaBefore: e.sigmaAfter, gamesAfter: 1 });
   });
 
+  it('[RATE-02b] 領先者並列和局、其餘落敗（沒有人獲勝）：所有隊伍名次相同，仍計入局數，落敗者的積分也沒有變化', () => {
+    const events = rate([user(0, 'draw', 'p0'), user(1, 'loss', 'p1'), user(2, 'draw', 'p2')]);
+    expect(events).toHaveLength(3);
+    for (const e of events) expect(e).toMatchObject({ muBefore: DEFAULT_MU, muAfter: DEFAULT_MU, sigmaBefore: DEFAULT_SIGMA, sigmaAfter: DEFAULT_SIGMA, gamesAfter: 1, winsAfter: 0 });
+  });
+
   it('[RATE-02] 局數與勝場在原有基礎上累加；電腦座位不產生積分紀錄', () => {
     const seats: ReportSeat[] = [user(0, 'win', 'a'), { seat: 1, participant: { kind: 'bot', level: 'easy' }, result: 'loss', team: 'b', stats: {} }, user(2, 'loss', 'c')];
     const events = rate(seats, { u0: { mu: 27, sigma: 5, games: 4, wins: 2 } });
