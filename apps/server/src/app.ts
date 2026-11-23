@@ -33,6 +33,7 @@ import {
   catalogOf,
   RecomputeError,
   profileOf,
+  suspendedOf,
   publicUser,
   purgeOldMatches,
   RateLimiter,
@@ -118,6 +119,9 @@ const STATUS: Record<string, number> = {
   'already-has-password': 409,
   'not-found': 404,
   'no-room': 404,
+  'not-suspended': 404,
+  'resume-not-seated': 403,
+  'resume-left': 403,
   'rate-limited': 429,
   'email-disabled': 503,
 };
@@ -642,6 +646,21 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.post('/api/matches/:id/entry', async (c) => {
     const u = need(c);
     return c.json(await external.entryFor(u.id, c.req.param('id')));
+  });
+
+  /** 暫存對局的座位玩家發起續玩：取得或建立這場對局唯一的續玩房（MATCH-36） */
+  app.post('/api/matches/:id/resume', async (c) => {
+    const u = need(c);
+    limit(roomLimit, u.id);
+    const r = await lobby.openResume(publicUser(u), c.req.param('id'));
+    return c.json({ roomId: r.id, code: r.code });
+  });
+
+  /** 自己暫存中的對局（REC-07） */
+  app.get('/api/me/suspended', async (c) => {
+    const u = need(c);
+    const list = await suspendedOf(db, u.id, env.SUSPEND_TTL_DAYS * 24 * 3600_000);
+    return c.json(list.map((x) => ({ ...x, roomId: lobby.resumeRoomOf(x.matchId) })));
   });
 
   app.post('/api/reports', async (c) => {

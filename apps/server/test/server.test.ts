@@ -291,6 +291,57 @@ describe('WebSocket 與對局', () => {
   });
 });
 
+describe('暫存與續玩的路由（MATCH-30、MATCH-36、REC-07）', () => {
+  it('[MATCH-36][REC-07] 練習局暫存 → 清單列出 → 發起續玩進續玩房 → 開始回到同一場對局；未登入與非座位玩家被拒絕；暫存中拿不到重播與 seed', async () => {
+    const { base, port, server } = await boot('sqlite::memory:', { SUSPEND_TTL_DAYS: '10' });
+    const c = new Client(base);
+    const me = (await c.req('POST', '/api/session', {})).json.user;
+    const room = (await c.req('POST', '/api/rooms', { settings })).json;
+    const s = await Socket.open(port, c.cookie);
+    await s.wait('welcome');
+    s.send({ type: 'room.join', roomId: room.roomId });
+    await s.wait('room.state', (m) => m.room.seats[0]!.user?.id === me.id);
+    s.send({ type: 'room.start', roomId: room.roomId });
+    const first = await s.wait('view');
+
+    // 唯一的真人發起暫存：全員同意，對局暫存、原房間關閉
+    s.send({ type: 'match.suspend', matchId: first.matchId, action: 'propose' });
+    await s.wait('match.suspended', (m) => m.matchId === first.matchId);
+    await s.wait('room.closed', (m) => m.roomId === room.roomId && m.reason === 'suspended');
+    expect(server.ctx.matches.get(first.matchId)).toBeNull();
+    expect((await c.req('GET', `/api/matches/${first.matchId}/replay`)).status).toBe(404);
+
+    // REC-07：清單、到期時間依設定的保存天數
+    expect((await new Client(base).req('GET', '/api/me/suspended')).status).toBe(401);
+    const list = (await c.req('GET', '/api/me/suspended')).json as Array<{ matchId: string; suspendedAt: number; expiresAt: number; roomId: string | null; seats: unknown[] }>;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ matchId: first.matchId, roomId: null });
+    expect(list[0]!.expiresAt - list[0]!.suspendedAt).toBe(10 * 24 * 3600_000);
+    expect(list[0]!.seats).toHaveLength(3);
+    const stranger = new Client(base);
+    await stranger.req('POST', '/api/session', {});
+    expect((await stranger.req('GET', '/api/me/suspended')).json).toEqual([]);
+
+    // MATCH-36：未登入 401，非座位玩家 403，座位玩家取得續玩房
+    expect((await new Client(base).req('POST', `/api/matches/${first.matchId}/resume`)).status).toBe(401);
+    expect((await stranger.req('POST', `/api/matches/${first.matchId}/resume`)).status).toBe(403);
+    expect((await c.req('POST', `/api/matches/${randomUUID()}/resume`)).status).toBe(404);
+    const resumed = await c.req('POST', `/api/matches/${first.matchId}/resume`);
+    expect(resumed.status).toBe(200);
+    expect((await c.req('POST', `/api/matches/${first.matchId}/resume`)).json.roomId).toBe(resumed.json.roomId);
+    expect((await c.req('GET', '/api/me/suspended')).json[0].roomId).toBe(resumed.json.roomId);
+
+    s.send({ type: 'room.join', roomId: resumed.json.roomId });
+    const state = await s.wait('room.state', (m) => m.room.id === resumed.json.roomId && m.room.seats[0]!.user?.id === me.id);
+    expect(state.room.resume).toMatchObject({ matchId: first.matchId });
+    s.send({ type: 'room.start', roomId: resumed.json.roomId });
+    const again = await s.wait('view', (m) => m.roomId === resumed.json.roomId);
+    expect(again).toMatchObject({ matchId: first.matchId, version: first.version });
+    expect((await c.req('GET', '/api/me/suspended')).json).toEqual([]);
+    s.close();
+  });
+});
+
 describe('玩家資料（ID-11 系列、REC-06、SDK-06）', () => {
   const SAMPLE_FIELD = { key: 'gender', options: ['male', 'female'], labelKey: 'sample.field.gender', hintKey: 'sample.field.gender.hint' };
 

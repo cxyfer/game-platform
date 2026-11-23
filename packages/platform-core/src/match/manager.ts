@@ -83,8 +83,9 @@ export class MatchManager {
    * 而續玩時玩家已經在房間裡連線）。規則版本要在載入之前檢查：`MatchActor.load` 找不到引擎時會自己把資料庫狀態
    * 寫成 paused，之後重啟會被當成進行中載入。狀態轉移在鎖住結算序號的交易內條件式進行，與到期作廢互斥（MATCH-35a）：
    * 只有一邊成功，另一邊看到狀態已變就放棄，載入好的 actor 沒有啟動也沒有登記，直接丟掉。
+   * `roomId` 是續玩房：對局之後歸這間房管理（結束通知與重啟恢復都依它），沒有給就沿用原本的房間。
    */
-  async resume(matchId: string): Promise<MatchActor> {
+  async resume(matchId: string, roomId?: string): Promise<MatchActor> {
     const row = await this.deps.db.selectFrom('matches').selectAll().where('id', '=', matchId).executeTakeFirst();
     if (!row || row.status !== 'suspended') throw new ResumeError('not-suspended');
     if (!this.deps.registry.get(row.game_id, row.rules_version)) throw new ResumeError('rules-unavailable');
@@ -95,11 +96,11 @@ export class MatchManager {
       .where('resumed_at', 'is', null)
       .orderBy('suspended_at', 'desc')
       .executeTakeFirstOrThrow();
-    const actor = await MatchActor.load(this.deps, this.hooks(), row, { banks: JSON.parse(sus.banks) as number[], left: JSON.parse(sus.left_seats) as number[] });
+    const actor = await MatchActor.load(this.deps, this.hooks(), roomId ? { ...row, room_id: roomId } : row, { banks: JSON.parse(sus.banks) as number[], left: JSON.parse(sus.left_seats) as number[] });
     const now = this.deps.clock.now();
     await this.deps.db.transaction().execute(async (tx) => {
       await lockSettlement(tx);
-      const res = await tx.updateTable('matches').set({ status: 'playing', suspended_at: null }).where('id', '=', matchId).where('status', '=', 'suspended').executeTakeFirst();
+      const res = await tx.updateTable('matches').set({ status: 'playing', suspended_at: null, ...(roomId ? { room_id: roomId } : {}) }).where('id', '=', matchId).where('status', '=', 'suspended').executeTakeFirst();
       if (Number(res.numUpdatedRows) !== 1) throw new ResumeError('not-suspended');
       await tx.updateTable('match_suspensions').set({ resumed_at: now }).where('id', '=', sus.id).execute();
     });

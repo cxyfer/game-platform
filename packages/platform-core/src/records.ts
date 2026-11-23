@@ -1,4 +1,4 @@
-import type { ProfileResponse, ReplayResponse } from '@platform/protocol';
+import type { ProfileResponse, ReplayResponse, SuspendedMatch } from '@platform/protocol';
 import type { Db } from './db/schema';
 import { catalogOf } from './achievements';
 import { parseState } from './achievements-store';
@@ -123,6 +123,41 @@ export async function profileOf(db: Db, registry: GameRegistry, userId: string):
       replayable: !external.has(r.match_id),
     })),
   };
+}
+
+/**
+ * 自己暫存中的對局（REC-07）：座位上沒有離開房間的真人才看得到；`ttlMs` 是保存期限，到期時間由暫存時間算出。
+ * 沒有的人看不到別人的清單，已離開的座位不列入。`roomId` 由呼叫者依目前的續玩房補上
+ */
+export async function suspendedOf(db: Db, userId: string, ttlMs: number): Promise<SuspendedMatch[]> {
+  const rows = await db
+    .selectFrom('matches')
+    .innerJoin('match_seats', 'match_seats.match_id', 'matches.id')
+    .select(['matches.id', 'matches.game_id', 'matches.ruleset_id', 'matches.suspended_at', 'match_seats.seat as mine'])
+    .where('matches.status', '=', 'suspended')
+    .where('match_seats.user_id', '=', userId)
+    .orderBy('matches.suspended_at', 'desc')
+    .execute();
+  const out: SuspendedMatch[] = [];
+  for (const r of rows) {
+    const sus = await db.selectFrom('match_suspensions').selectAll().where('match_id', '=', r.id).where('resumed_at', 'is', null).orderBy('suspended_at', 'desc').executeTakeFirst();
+    if (!sus) continue;
+    const left = JSON.parse(sus.left_seats) as number[];
+    if (left.includes(r.mine)) continue;
+    const seats = await db.selectFrom('match_seats').selectAll().where('match_id', '=', r.id).orderBy('seat').execute();
+    const suspendedAt = Number(r.suspended_at);
+    out.push({
+      matchId: r.id,
+      gameId: r.game_id,
+      rulesetId: r.ruleset_id,
+      suspendedAt,
+      expiresAt: suspendedAt + ttlMs,
+      reason: sus.reason,
+      seats: seats.map((x) => ({ seat: x.seat, name: x.name, userId: x.user_id, bot: x.bot_level as 'easy' | 'normal' | 'hard' | null, left: left.includes(x.seat) })),
+      roomId: null,
+    });
+  }
+  return out;
 }
 
 /** 清掉過期的休閒局紀錄 */

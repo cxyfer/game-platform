@@ -5,8 +5,8 @@ import type { PlayerAttributes } from './attributes';
 import type { Db } from './db/schema';
 import { ExternalError, type ExternalMatches } from './external-matches';
 import type { Identity } from './identity';
-import type { Subscriber } from './match/actor';
-import type { MatchManager } from './match/manager';
+import type { MatchSettings, Subscriber } from './match/actor';
+import { ResumeError, type MatchManager } from './match/manager';
 import { activeSeason } from './rating';
 import type { GameRegistry } from './registry';
 import { inviteCode, RateLimiter, uuid, type Clock, type Logger } from './util';
@@ -42,6 +42,8 @@ class Room {
   matchId: string | null = null;
   lastMatchId: string | null = null;
   idleSince: number | null = null;
+  /** 續玩房（MATCH-36）：要續玩的暫存對局與保留給原使用者的座位；開始續玩之後清掉 */
+  resume: { matchId: string; reserved: Array<{ seat: number; userId: string; name: string }> } | null = null;
   constructor(
     public hostId: string,
     public settings: RoomSettings,
@@ -81,6 +83,8 @@ export class Lobby {
   private rooms = new Map<string, Room>();
   /** 正在開局的房間與它的真人：開局途中（建立對局、通知遊戲伺服器）要等 I/O，期間房間與玩家都視為已被佔用（EXT-11） */
   private starting = new Map<string, string[]>();
+  /** 暫存對局 id → 它的續玩房（同一場對局同時只有一間，MATCH-36） */
+  private resumeRooms = new Map<string, string>();
   private byCode = new Map<string, string>();
   private chatLimit: RateLimiter;
   readonly queue: QuickMatch;
@@ -90,12 +94,18 @@ export class Lobby {
     this.queue = new QuickMatch(this, d);
     d.matches.onEnded = (m, status) => void this.matchEnded(m.roomId, m.id, status);
     d.external.onEnded = (roomId, matchId, status) => void this.matchEnded(roomId, matchId, status);
+    d.matches.onSuspended = (m) => void this.matchSuspended(m.roomId, m.id);
   }
 
   // ─── 查詢 ───
 
   get(roomId: string): Room | null {
     return this.rooms.get(roomId) ?? null;
+  }
+
+  /** 暫存對局目前的續玩房（沒有就 null） */
+  resumeRoomOf(matchId: string): string | null {
+    return this.resumeRooms.get(matchId) ?? null;
   }
 
   idByCode(code: string): string | null {
@@ -144,6 +154,7 @@ export class Lobby {
       lastMatchId: r.lastMatchId,
       blockedKey: r.state === 'waiting' ? this.blockedReasonSync(r) : null,
       quick: r.quick,
+      resume: r.resume,
     };
   }
 
@@ -211,8 +222,9 @@ export class Lobby {
     r.idleSince = null;
     // 入房時自動入座第一個空位（還沒開始、而且不是觀戰）
     if (as === 'player' && r.state === 'waiting' && r.seatOf(user.id) < 0) {
-      const free = r.seats.findIndex((s) => !s.userId && !s.bot);
-      if (free >= 0 && !this.inMatch(user.id)) this.seatUser(r, user.id, free);
+      // 續玩房只能坐保留給自己的座位（MATCH-36）
+      const free = r.resume ? (r.resume.reserved.find((x) => x.userId === user.id)?.seat ?? -1) : r.seats.findIndex((s) => !s.userId && !s.bot);
+      if (free >= 0 && !r.seats[free]!.userId && !r.seats[free]!.bot && !this.inMatch(user.id)) this.seatUser(r, user.id, free);
     }
     this.broadcast(r);
     return this.stateOf(r);
@@ -270,6 +282,7 @@ export class Lobby {
     if (!r.members.has(userId)) throw new LobbyError('not-in-room');
     if (seat < 0 || seat >= r.seats.length) throw new LobbyError('bad-seat');
     const s = r.seats[seat]!;
+    if (r.resume && !r.resume.reserved.some((x) => x.userId === userId && x.seat === seat)) throw new LobbyError('seat-reserved');
     if (s.userId && s.userId !== userId) throw new LobbyError('seat-taken');
     if (s.bot) throw new LobbyError('seat-taken');
     if (this.inMatch(userId)) throw new LobbyError('already-in-match');
@@ -296,6 +309,7 @@ export class Lobby {
   async updateSettings(roomId: string, userId: string, patch: Partial<RoomSettings>): Promise<void> {
     const r = this.mustWaiting(roomId);
     this.mustHost(r, userId);
+    if (r.resume) throw new LobbyError('resume-locked');
     if (patch.ranked && !r.settings.ranked && !(await this.d.identity.isVerifiedMember(userId))) throw new LobbyError('ranked-requires-member');
     const next = this.validate({ ...r.settings, ...patch });
     if (next.seats < r.seats.filter((s) => s.userId || s.bot).length) {
@@ -314,6 +328,7 @@ export class Lobby {
   async kick(roomId: string, hostId: string, userId: string): Promise<void> {
     const r = this.mustWaiting(roomId);
     this.mustHost(r, hostId);
+    if (r.resume) throw new LobbyError('resume-locked');
     if (userId === hostId) throw new LobbyError('cannot-kick-self');
     r.kicked.set(userId, this.d.clock.now() + KICK_BAN_MS);
     const seat = r.seatOf(userId);
@@ -335,6 +350,7 @@ export class Lobby {
   async setBot(roomId: string, hostId: string, seat: number, level: BotLevel | null): Promise<void> {
     const r = this.mustWaiting(roomId);
     this.mustHost(r, hostId);
+    if (r.resume) throw new LobbyError('resume-locked');
     if (r.settings.ranked && level) throw new LobbyError('ranked-no-bots');
     if (level && this.d.registry.current(r.settings.gameId)?.external) throw new LobbyError('external-no-bots');
     const s = r.seats[seat];
@@ -351,6 +367,12 @@ export class Lobby {
 
   /** 同步檢查開始條件（不含需要查資料庫的積分資格），回傳 i18n key */
   private blockedReasonSync(r: Room): string | null {
+    // 續玩房（MATCH-36a）：所有保留座位的真人都要入座並準備；規則版本在載入對局時才檢查
+    if (r.resume) {
+      if (r.resume.reserved.some((x) => r.seatOf(x.userId) !== x.seat)) return 'room.blocked.resume-absent';
+      if (r.seats.some((s) => s.userId && !s.ready && s.userId !== r.hostId)) return 'room.blocked.not-ready';
+      return null;
+    }
     const ruleset = this.d.registry.ruleset(r.settings.gameId, r.settings.rulesetId);
     if (!ruleset) return 'room.blocked.ruleset';
     const humans = r.seats.filter((s) => s.userId);
@@ -374,6 +396,7 @@ export class Lobby {
     if (opts.force) for (const s of r.seats) if (s.userId) s.ready = true;
     const blocked = this.blockedReasonSync(r);
     if (blocked) throw new LobbyError(blocked.replace('room.blocked.', 'start-'));
+    if (r.resume) return this.startResume(r);
     const g = this.d.registry.current(r.settings.gameId)!;
     const ruleset = g.module.rulesets.find((x) => x.id === r.settings.rulesetId)!;
     const humans = r.seats.filter((s) => s.userId);
@@ -423,6 +446,95 @@ export class Lobby {
     // 房間裡的人自動訂閱對局
     for (const mem of r.members.values()) for (const sub of mem.subs) await m.subscribe(sub);
     return m.id;
+  }
+
+  /**
+   * 開始續玩（MATCH-36a、MATCH-37）：所有需要在場的真人都不在其他進行中的對局，載入暫存的對局之後房間進入對局。
+   * 規則版本不可用時 `matches.resume` 在動資料庫之前就拒絕，對局維持暫存。
+   */
+  private async startResume(r: Room): Promise<string> {
+    const info = r.resume!;
+    const humans = info.reserved.map((x) => x.userId);
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
+    for (const u of humans) if (this.inMatch(u, r.id)) throw new LobbyError('already-in-match');
+    this.starting.set(r.id, humans);
+    try {
+      let m;
+      try {
+        m = await this.d.matches.resume(info.matchId, r.id);
+      } catch (e) {
+        if (e instanceof ResumeError) throw new LobbyError(e.code);
+        throw e;
+      }
+      this.resumeRooms.delete(info.matchId);
+      r.resume = null;
+      r.state = 'playing';
+      r.matchId = m.id;
+      // 載入的對局預設所有人都連線；續玩房裡目前沒有連線的人要告訴它
+      for (const u of humans) if (!this.d.isOnline(u)) await this.d.matches.setConnected(u, false);
+      await this.changed(r);
+      for (const mem of r.members.values()) for (const sub of mem.subs) await m.subscribe(sub);
+      return m.id;
+    } finally {
+      this.starting.delete(r.id);
+    }
+  }
+
+  /**
+   * 發起續玩（MATCH-36）：座位上沒有離開房間的真人，為暫存的對局取得或建立唯一的續玩房。
+   * 房間的設定與原對局相同；真人座位保留給原使用者，已離開房間的座位與電腦座位續玩後由電腦代打。
+   */
+  async openResume(user: UserPublic, matchId: string): Promise<Room> {
+    const row = await this.d.db.selectFrom('matches').selectAll().where('id', '=', matchId).executeTakeFirst();
+    if (!row || row.status !== 'suspended') throw new LobbyError('not-suspended');
+    const sus = await this.d.db.selectFrom('match_suspensions').selectAll().where('match_id', '=', matchId).where('resumed_at', 'is', null).orderBy('suspended_at', 'desc').executeTakeFirstOrThrow();
+    const left = JSON.parse(sus.left_seats) as number[];
+    const seatRows = await this.d.db.selectFrom('match_seats').selectAll().where('match_id', '=', matchId).orderBy('seat').execute();
+    const mine = seatRows.find((s) => s.user_id === user.id);
+    if (!mine) throw new LobbyError('resume-not-seated');
+    if (left.includes(mine.seat)) throw new LobbyError('resume-left');
+
+    // 檢查與登記之間沒有 await：同時按續玩的人會進同一間
+    const found = this.resumeRooms.get(matchId);
+    const existing = found ? this.rooms.get(found) : undefined;
+    if (existing && existing.state !== 'closed') {
+      existing.members.set(user.id, existing.members.get(user.id) ?? { user, subs: new Set() });
+      return existing;
+    }
+    const opts = JSON.parse(row.options) as { settings: MatchSettings; gameOptions: Record<string, unknown> };
+    const settings: RoomSettings = {
+      gameId: row.game_id,
+      rulesetId: row.ruleset_id,
+      seats: seatRows.length,
+      visibility: 'private',
+      ranked: false,
+      timing: opts.settings.timing,
+      windowMode: opts.settings.windowMode,
+      botFill: null,
+      spectators: opts.settings.spectators,
+      gameOptions: opts.gameOptions,
+    };
+    const r = new Room(user.id, settings, false);
+    while (this.byCode.has(r.code)) r.code = inviteCode();
+    r.resume = { matchId, reserved: seatRows.filter((s) => s.user_id && !left.includes(s.seat)).map((s) => ({ seat: s.seat, userId: s.user_id!, name: s.name })) };
+    // 電腦座位維持；已離開房間的座位續玩後由電腦代打，在房間裡也顯示成電腦
+    r.seats = seatRows.map((s) => ({ userId: null, bot: s.bot_level ? (s.bot_level as BotLevel) : left.includes(s.seat) ? 'normal' : null, ready: false, seatedAt: 0 }));
+    this.rooms.set(r.id, r);
+    this.byCode.set(r.code, r.id);
+    this.resumeRooms.set(matchId, r.id);
+    r.members.set(user.id, { user, subs: new Set() });
+    r.idleSince = this.d.clock.now();
+    await this.persist(r);
+    this.scheduleIdle(r);
+    return r;
+  }
+
+  /** 對局暫存：原房間關閉（MATCH-30） */
+  private async matchSuspended(roomId: string, matchId: string) {
+    const r = this.rooms.get(roomId);
+    if (!r || r.matchId !== matchId) return;
+    r.matchId = null;
+    await this.close(r, 'suspended');
   }
 
   /** 外接遊戲的開局（EXT-04）：對局由遊戲伺服器執行，平台只記錄並通知；通知失敗時房間維持等待（EXT-04a） */
@@ -480,6 +592,7 @@ export class Lobby {
     r.state = 'closed';
     this.rooms.delete(r.id);
     this.byCode.delete(r.code);
+    if (r.resume && this.resumeRooms.get(r.resume.matchId) === r.id) this.resumeRooms.delete(r.resume.matchId);
     this.broadcast(r, { type: 'room.closed', roomId: r.id, reason });
     await this.persist(r);
   }

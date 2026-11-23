@@ -13,7 +13,7 @@ Workflow：使用者在 `/goal` 明確授權「直接開始實作」，略過 CL
 - [x] B1 migration 0007（含 down 與 migrations 測試）與 schema
 - [x] B2 先寫失敗的測試：[MATCH-30][MATCH-31][MATCH-32][MATCH-32a][MATCH-33][MATCH-34][MATCH-34a] 提案與表決、各種取消、自動暫存、暫存的效果與 seed 不外洩；再實作 actor 的暫存與 `MatchManager`
 - [x] B3 先寫失敗的測試：[MATCH-35][MATCH-35a][MATCH-37][MATCH-38] 到期作廢、續玩與到期的競態、續玩還原狀態與時間銀行、紀錄標記；再實作續玩與到期作廢（接到伺服器定時器）
-- [ ] B4 先寫失敗的測試：[MATCH-36][MATCH-36a][REC-07] 續玩房的鎖定、取得或建立、開始條件、暫存清單；再實作房間與 HTTP、訊息協定
+- [x] B4 先寫失敗的測試：[MATCH-36][MATCH-36a][REC-07] 續玩房的鎖定、取得或建立、開始條件、暫存清單；再實作房間與 HTTP、訊息協定
 
 ## C. 前端與收尾
 

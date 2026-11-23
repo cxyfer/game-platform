@@ -58,6 +58,8 @@ export interface RoomState {
   /** 開始條件不滿足的原因（i18n key）；可以開始時為 null */
   blockedKey: string | null;
   quick: boolean;
+  /** 續玩房（MATCH-36）：暫存對局的 id 與保留的真人座位；一般房間是 null */
+  resume: { matchId: string; reserved: Array<{ seat: number; userId: string; name: string }> } | null;
 }
 
 export interface RoomSummary {
@@ -339,6 +341,21 @@ export interface ProfileResponse {
     /** 平台有重播資料；外接對局由遊戲伺服器執行，平台沒有重播（EXT-10） */
     replayable: boolean;
   }>;
+}
+
+/** 自己暫存中的對局（REC-07） */
+export interface SuspendedMatch {
+  matchId: string;
+  gameId: string;
+  rulesetId: string;
+  suspendedAt: number;
+  /** 超過這個時間沒有續玩就作廢（MATCH-35） */
+  expiresAt: number;
+  reason: 'agreed' | 'abandoned';
+  /** 同桌：真人與電腦；已離開房間的座位以電腦代打標示 */
+  seats: Array<{ seat: number; name: string; userId: string | null; bot: 'easy' | 'normal' | 'hard' | null; left: boolean }>;
+  /** 目前是否已有人開了續玩房（記憶體狀態，由伺服器補上） */
+  roomId: string | null;
 }
 
 export interface ReplayResponse {
