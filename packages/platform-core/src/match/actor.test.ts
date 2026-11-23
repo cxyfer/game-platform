@@ -228,9 +228,11 @@ describe('MatchActor：斷線、代打與恢復（MATCH-05、MATCH-06、MATCH-20
     expect(m.status).toBe('playing');
     expect(m.version).toBeGreaterThanOrEqual(10);
     const row = await w.db.selectFrom('matches').selectAll().where('id', '=', m.id).executeTakeFirstOrThrow();
-    // 每 7 個指令一張快照：恢復用的是最新的那一張，不是開局的第 0 版
+    // 版本每跨過 7 的倍數就存一張快照（一批指令跨過時存在批次結束的版本，不一定剛好是 7）：
+    // 恢復用的是最新的那一張，不是開局的第 0 版
     const snaps = (await w.db.selectFrom('match_snapshots').select('version').where('match_id', '=', m.id).execute()).map((x) => x.version);
-    expect(snaps).toEqual(expect.arrayContaining([0, 7]));
+    expect(snaps).toContain(0);
+    expect(Math.max(...snaps)).toBeGreaterThanOrEqual(7);
     const loaded = await MatchActor.load(w.deps, {}, row);
     expect(loaded.version).toBe(m.version);
     expect(stateHash(loaded.stateForTest())).toBe(stateHash(m.stateForTest()));
