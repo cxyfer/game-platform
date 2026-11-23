@@ -435,7 +435,35 @@ const m0006: Migration = {
   },
 };
 
-export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005, '0006_external_matches': m0006 };
+/**
+ * 0007：暫存續玩（MATCH-32～38）。`matches.suspended_at` 是目前暫存的起算時間（保存期限從這裡算，MATCH-35），
+ * 不是暫存的人沒有值；`match_suspensions` 是每一次暫存與續玩的紀錄（MATCH-38），同時保存續玩要還原的東西：
+ * 暫存時已離開房間的座位（續玩後維持電腦代打）與各座位剩餘的時間銀行（MATCH-37）。
+ */
+const m0007: Migration = {
+  async up(db: Kysely<any>) {
+    await db.schema.alterTable('matches').addColumn('suspended_at', 'bigint').execute();
+    await db.schema
+      .createTable('match_suspensions')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('match_id', 'text', (c) => c.notNull())
+      .addColumn('suspended_at', 'bigint', (c) => c.notNull())
+      .addColumn('reason', 'text', (c) => c.notNull())
+      .addColumn('resumed_at', 'bigint')
+      .addColumn('left_seats', 'text', (c) => c.notNull())
+      .addColumn('banks', 'text', (c) => c.notNull())
+      .execute();
+    await db.schema.createIndex('match_suspensions_match').on('match_suspensions').columns(['match_id', 'suspended_at']).execute();
+    await db.schema.createIndex('matches_suspended').on('matches').columns(['status', 'suspended_at']).execute();
+  },
+  async down(db: Kysely<any>) {
+    await db.schema.dropIndex('matches_suspended').execute();
+    await db.schema.dropTable('match_suspensions').execute();
+    await db.schema.alterTable('matches').dropColumn('suspended_at').execute();
+  },
+};
+
+export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005, '0006_external_matches': m0006, '0007_suspend_resume': m0007 };
 
 class InlineProvider implements MigrationProvider {
   async getMigrations() {

@@ -16,6 +16,7 @@ export async function replayOf(db: Db, cipher: SeedCipher, matchId: string): Pro
   if (!m || (m.status !== 'finished' && m.status !== 'aborted')) return null;
   const seats = await db.selectFrom('match_seats').selectAll().where('match_id', '=', matchId).orderBy('seat').execute();
   const cmds = await db.selectFrom('match_commands').selectAll().where('match_id', '=', matchId).orderBy('version').execute();
+  const suspensions = await db.selectFrom('match_suspensions').selectAll().where('match_id', '=', matchId).orderBy('suspended_at').execute();
   const opts = JSON.parse(m.options) as { gameOptions: unknown };
   return {
     matchId: m.id,
@@ -30,6 +31,8 @@ export async function replayOf(db: Db, cipher: SeedCipher, matchId: string): Pro
     seatInit: seats.map((s) => ({ attributes: JSON.parse(s.attributes) as Record<string, string> })),
     commands: cmds.map((c) => ({ version: c.version, seat: c.seat, source: c.source, payload: JSON.parse(c.payload), at: Number(c.created_at) })),
     outcome: m.outcome ? JSON.parse(m.outcome) : null,
+    // 暫存與續玩的時間與原因（MATCH-38）：重播本身是一場連續的對局
+    suspensions: suspensions.map((x) => ({ suspendedAt: Number(x.suspended_at), resumedAt: x.resumed_at === null ? null : Number(x.resumed_at), reason: x.reason })),
     status: m.status,
   };
 }
@@ -135,6 +138,7 @@ export async function purgeOldMatches(db: Db, now: number): Promise<number> {
     await db.transaction().execute(async (tx) => {
       await tx.deleteFrom('match_commands').where('match_id', '=', id).execute();
       await tx.deleteFrom('match_snapshots').where('match_id', '=', id).execute();
+      await tx.deleteFrom('match_suspensions').where('match_id', '=', id).execute();
       await tx.deleteFrom('match_seats').where('match_id', '=', id).execute();
       await tx.deleteFrom('matches').where('id', '=', id).execute();
     });

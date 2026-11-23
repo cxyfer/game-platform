@@ -46,6 +46,8 @@ const schema = z.object({
   EXTERNAL_MATCH_TTL_HOURS: z.coerce.number().positive().default(24),
   /** 開局通知的逾時（EXT-04a） */
   EXTERNAL_START_TIMEOUT_MS: z.coerce.number().int().min(100).default(5000),
+  /** 暫存的對局保存幾天，過期由平台作廢（MATCH-35），預設 30 天 */
+  SUSPEND_TTL_DAYS: z.coerce.number().positive().default(30),
   DATA_DIR: z.string().default('./data'),
 });
 

@@ -179,6 +179,11 @@ export class Hub {
       }
       case 'match.autopass':
         return matches.get(msg.matchId)?.setAutopass(conn.userId, msg.on);
+      case 'match.suspend': {
+        const m = matches.get(msg.matchId);
+        if (!m) throw new LobbyError('no-match');
+        return m.suspendAction(conn, msg.action);
+      }
       case 'chat':
         return lobby.chat(msg.roomId, conn.user, msg.text, msg.phrase);
     }

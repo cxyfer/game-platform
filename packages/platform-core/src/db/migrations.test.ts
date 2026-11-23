@@ -193,11 +193,34 @@ describe('migration 0005_achievements（ACH-07、ACH-11a、ACH-12）', () => {
 describe('migration 0006_external_matches（EXT-04）', () => {
   it('新增外接對局表，狀態與到期時間可查；down 移除', async () => {
     const db = fresh();
-    await migrate(db);
+    // 0007 之後還有更新的 migration；這裡只退回 0006
+    const subset = Object.fromEntries(['0001_init', '0002_gender', '0003_player_attributes', '0004_match_reports', '0005_achievements', '0006_external_matches'].map((n) => [n, MIGRATIONS[n]!]));
+    await new Migrator({ db, provider: { getMigrations: async () => subset } }).migrateToLatest();
     expect(await columns(db, 'external_matches')).toEqual(expect.arrayContaining(['id', 'room_id', 'game_id', 'server_id', 'rules_version', 'ruleset_id', 'options', 'category', 'seats', 'started_at', 'expires_at', 'status', 'ended_at']));
-    const { error } = await new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } }).migrateDown();
+    const { error } = await new Migrator({ db, provider: { getMigrations: async () => subset } }).migrateDown();
     expect(error).toBeUndefined();
     expect(await columns(db, 'external_matches')).toEqual([]);
     expect(await columns(db, 'achievement_unlocks')).toContain('tier');
+  });
+});
+
+describe('migration 0007_suspend_resume（MATCH-32～38）', () => {
+  it('matches 多一個暫存起算時間（既有對局為空），新增暫存紀錄表；down 移除並保留其他資料', async () => {
+    const db = fresh();
+    const upTo = (names: string[]) => ({ getMigrations: async () => Object.fromEntries(names.map((n) => [n, MIGRATIONS[n]!])) });
+    const before = ['0001_init', '0002_gender', '0003_player_attributes', '0004_match_reports', '0005_achievements', '0006_external_matches'];
+    await new Migrator({ db, provider: upTo(before) }).migrateToLatest();
+    await db.insertInto('matches').values({ id: 'm1', room_id: 'r', game_id: 'g', rules_version: '1', ruleset_id: 'g@1', options: '{}', seed: 's', status: 'playing', ranked: 0, version: 0, started_at: 1 }).execute();
+
+    await migrate(db);
+    expect(await columns(db, 'matches')).toContain('suspended_at');
+    expect(await db.selectFrom('matches').select(['id', 'suspended_at']).executeTakeFirstOrThrow()).toEqual({ id: 'm1', suspended_at: null });
+    expect(await columns(db, 'match_suspensions')).toEqual(['id', 'match_id', 'suspended_at', 'reason', 'resumed_at', 'left_seats', 'banks']);
+
+    const { error } = await new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } }).migrateDown();
+    expect(error).toBeUndefined();
+    expect(await columns(db, 'match_suspensions')).toEqual([]);
+    expect(await columns(db, 'matches')).not.toContain('suspended_at');
+    expect(await db.selectFrom('matches').select('id').execute()).toEqual([{ id: 'm1' }]);
   });
 });

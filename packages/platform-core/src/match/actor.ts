@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   canonical,
+  resumeLevelOf,
   seatViewer,
   SPECTATOR,
   type BotLevel,
@@ -19,7 +20,7 @@ import { catalogOf, type Unlock } from '../achievements';
 import { buildReport } from '../report';
 import { settleReport } from '../settlement';
 import type { AnyModule, GameRegistry, RegisteredGame } from '../registry';
-import { flush, type Clock, type Logger, type SeedCipher, type TimerHandle } from '../util';
+import { flush, uuid, type Clock, type Logger, type SeedCipher, type TimerHandle } from '../util';
 import { DEFAULT_PACING, TIME_BANK_MS, TIMING, isTimed, minWindowMs, type PacingSpec, type TimingPreset } from './timing';
 
 export interface MatchSeat {
@@ -50,6 +51,8 @@ export interface Subscriber {
 export type CommandSource = 'player' | 'bot' | 'timeout' | 'autopilot' | 'auto';
 
 export interface MatchDeps {
+  /** 暫存的對局保存多久（毫秒，MATCH-35）；沒有設定就是 30 天 */
+  suspendTtlMs?: number;
   db: Db;
   registry: GameRegistry;
   bots: BotRunner;
@@ -64,6 +67,24 @@ export interface MatchDeps {
 export interface MatchHooks {
   /** commit 之後呼叫：通知房間更新狀態 */
   onEnded?(match: MatchActor, status: 'finished' | 'aborted'): void;
+  /** 暫存完成（資料庫已提交）之後呼叫：管理者放掉這場對局，房間結束（MATCH-34） */
+  onSuspended?(match: MatchActor): void;
+}
+
+/** 暫存提案（MATCH-32）：所有沒離開房間的真人都同意才暫存；60 秒內沒有全數同意就取消 */
+export const SUSPEND_PROPOSAL_MS = 60_000;
+interface Proposal {
+  proposedBy: string;
+  agreed: Set<string>;
+  required: string[];
+  expiresAt: number;
+  timer: TimerHandle;
+}
+
+/** 續玩時要還原的狀態（MATCH-37）：各座位剩餘的時間銀行，與暫存時已離開房間的座位 */
+export interface RestoreState {
+  banks: number[];
+  left: number[];
 }
 
 export interface MatchInit {
@@ -131,7 +152,7 @@ export class MatchActor {
   readonly settings: MatchSettings;
   readonly seats: MatchSeat[];
   readonly gameOptions: unknown;
-  status: 'playing' | 'finished' | 'aborted' | 'paused' = 'playing';
+  status: 'playing' | 'finished' | 'aborted' | 'paused' | 'suspended' = 'playing';
   version = 0;
   startedAt: number;
   /** 積分局開局時決定的天梯（REPORT-02a）；休閒局為 null。結算只看這個，不查詢結算當下的賽季 */
@@ -155,6 +176,7 @@ export class MatchActor {
   private dedupe = new Map<string, Result>();
   private recent: Array<{ version: number; events: unknown[] }> = [];
   private abandon: TimerHandle | null = null;
+  private proposal: Proposal | null = null;
   private closed = false;
 
   private constructor(deps: MatchDeps, hooks: MatchHooks, init: Omit<MatchInit, 'seed'> & { rulesVersion: string; startedAt: number }, seed: Uint8Array) {
@@ -219,7 +241,7 @@ export class MatchActor {
   }
 
   /** 伺服器重啟後恢復：最新快照＋之後的指令（P-MATCH-05）；沒有對應版本的引擎就暫停（P-MATCH-06） */
-  static async load(deps: MatchDeps, hooks: MatchHooks, row: MatchRow): Promise<MatchActor> {
+  static async load(deps: MatchDeps, hooks: MatchHooks, row: MatchRow, restore?: RestoreState): Promise<MatchActor> {
     const opts = JSON.parse(row.options) as { settings: MatchSettings; gameOptions: unknown };
     const seatRows = await deps.db.selectFrom('match_seats').selectAll().where('match_id', '=', row.id).orderBy('seat').execute();
     const seats: MatchSeat[] = seatRows.map((r) => ({ seat: r.seat, userId: r.user_id, bot: r.bot_level as BotLevel | null, name: r.name, attributes: JSON.parse(r.attributes) as SeatAttributes }));
@@ -276,6 +298,16 @@ export class MatchActor {
     a.s = s;
     a.version = snap.version + cmds.length;
     if (a.version !== row.version) throw new Error(`recovery: version ${a.version} != ${row.version}`);
+    if (restore) {
+      // 續玩（MATCH-37）：時間銀行延續暫存時的剩餘；暫存時已離開的座位仍由電腦代打，其餘座位保持連線
+      restore.banks.forEach((b, seat) => {
+        if (seat < a.banks.length) a.banks[seat] = b;
+      });
+      for (const seat of restore.left) {
+        const p = a.presence[seat];
+        if (p) Object.assign(p, { left: true, autopilot: true });
+      }
+    }
     return a;
   }
 
@@ -351,6 +383,7 @@ export class MatchActor {
       p.connected = connected;
       p.grace?.cancel();
       p.grace = null;
+      if (!connected) this.cancelProposalIf(userId, 'absent');
       if (connected) {
         // 重連後從下一個決策開始恢復控制（P-MATCH-22）：已排程的代打決策照常送出
         if (!p.left) p.autopilot = false;
@@ -371,6 +404,7 @@ export class MatchActor {
       p.left = true;
       p.autopilot = true;
       p.grace?.cancel();
+      this.cancelProposalIf(userId, 'absent');
       this.broadcastPresence();
       this.checkAbandon();
       this.scheduleIfPending(seat);
@@ -798,11 +832,114 @@ export class MatchActor {
     const humans = this.humanSeats;
     const allGone = humans.length > 0 && humans.every((x) => !this.presence[x.seat]!.connected || this.presence[x.seat]!.left);
     if (allGone && !this.abandon && this.status === 'playing') {
-      this.abandon = this.deps.clock.setTimeout(() => void this.run(async () => this.abort('abandoned')), this.pacing.abandonMs);
+      this.abandon = this.deps.clock.setTimeout(() => void this.run(async () => this.abandonExpired()), this.pacing.abandonMs);
     } else if (!allGone && this.abandon) {
       this.abandon.cancel();
       this.abandon = null;
     }
+  }
+
+  // ─── 暫存（MATCH-30～34a） ───
+
+  /** 暫存提案與表決（MATCH-32、MATCH-32a）；被拒絕時只回一則錯誤給送出的連線，對局不受影響 */
+  suspendAction(sub: Subscriber, action: 'propose' | 'agree' | 'decline' | 'cancel'): Promise<void> {
+    return this.run(async () => {
+      const fail = (code: string) => sub.send({ type: 'error', code, messageKey: `platform.err.${code}` });
+      if (this.status !== 'playing') return;
+      const userId = sub.userId;
+      const seat = userId ? this.seatOf(userId) : null;
+      if (!userId || seat === null || this.presence[seat]!.left) return fail('not-seated');
+      if (action === 'propose') {
+        // 前提：遊戲宣告暫存續玩（MATCH-30）、不是積分局（MATCH-31）
+        if (resumeLevelOf(this.m) !== 'suspend') return fail('suspend-unsupported');
+        if (this.settings.ranked) return fail('suspend-ranked');
+        if (this.proposal) return fail('suspend-pending');
+        const required = this.requiredHumans();
+        // 同意不能由離線的人給：寬限期中也算離線（MATCH-32）
+        if (required.some((x) => !this.presence[this.seatOf(x)!]!.connected)) return fail('suspend-offline');
+        const timer = this.deps.clock.setTimeout(() => void this.run(async () => this.cancelProposal('expired')), SUSPEND_PROPOSAL_MS);
+        this.proposal = { proposedBy: userId, agreed: new Set([userId]), required, expiresAt: this.deps.clock.now() + SUSPEND_PROPOSAL_MS, timer };
+        this.broadcastProposal();
+        return this.maybeSuspend();
+      }
+      const p = this.proposal;
+      if (!p) return;
+      if (action === 'cancel') {
+        if (p.proposedBy === userId) this.cancelProposal('withdrawn');
+        return;
+      }
+      if (!p.required.includes(userId)) return fail('not-seated');
+      if (action === 'decline') return this.cancelProposal('declined');
+      p.agreed.add(userId);
+      this.broadcastProposal();
+      return this.maybeSuspend();
+    });
+  }
+
+  /** 需要同意的真人：沒有離開房間的真人 */
+  private requiredHumans(): string[] {
+    return this.humanSeats.filter((x) => !this.presence[x.seat]!.left).map((x) => x.userId!);
+  }
+
+  private async maybeSuspend(): Promise<void> {
+    const p = this.proposal;
+    if (p && p.required.every((x) => p.agreed.has(x))) await this.suspend('agreed');
+  }
+
+  private broadcastProposal(reason?: 'declined' | 'withdrawn' | 'expired' | 'absent'): void {
+    const p = this.proposal;
+    const proposal = p ? { proposedBy: p.proposedBy, agreed: [...p.agreed], required: p.required, expiresAt: p.expiresAt } : null;
+    for (const x of this.subs.values()) x.sub.send({ type: 'match.suspend.state', matchId: this.id, proposal, ...(reason ? { reason } : {}) });
+  }
+
+  private cancelProposal(reason: 'declined' | 'withdrawn' | 'expired' | 'absent'): void {
+    if (!this.proposal) return;
+    this.proposal.timer.cancel();
+    this.proposal = null;
+    this.broadcastProposal(reason);
+  }
+
+  /** 必要的真人斷線或離開時取消提案（MATCH-32a） */
+  private cancelProposalIf(userId: string, reason: 'absent'): void {
+    if (this.proposal?.required.includes(userId)) this.cancelProposal(reason);
+  }
+
+  /**
+   * 所有真人離線或離開超過時限（MATCH-24、MATCH-33）：支援暫存的休閒局、而且至少有一位真人沒離開房間時暫存；
+   * 其餘作廢。沒有人會回來續玩的對局暫存 30 天沒有意義。
+   */
+  private async abandonExpired(): Promise<void> {
+    if (this.status !== 'playing') return;
+    const someoneMayReturn = this.requiredHumans().length > 0;
+    if (resumeLevelOf(this.m) === 'suspend' && !this.settings.ranked && someoneMayReturn) await this.suspend('abandoned');
+    else await this.abort('abandoned');
+  }
+
+  /**
+   * 暫存（MATCH-34）：在同一個交易內保存目前版本的快照、把狀態改為 suspended 並記下暫存紀錄；
+   * 之後停止計時與電腦，不產生報告，由管理者放掉這場對局。保存失敗時對局維持進行中。
+   */
+  private async suspend(reason: 'agreed' | 'abandoned'): Promise<void> {
+    if (this.status !== 'playing') return;
+    const now = this.deps.clock.now();
+    const left = this.presence.flatMap((p, seat) => (p.left ? [seat] : []));
+    await this.deps.db.transaction().execute(async (tx) => {
+      await tx
+        .insertInto('match_snapshots')
+        .values({ match_id: this.id, version: this.version, state: JSON.stringify(this.s) })
+        .onConflict((oc) => oc.columns(['match_id', 'version']).doNothing())
+        .execute();
+      await tx.updateTable('matches').set({ status: 'suspended', suspended_at: now }).where('id', '=', this.id).where('status', '=', 'playing').execute();
+      await tx
+        .insertInto('match_suspensions')
+        .values({ id: uuid(), match_id: this.id, suspended_at: now, reason, resumed_at: null, left_seats: JSON.stringify(left), banks: JSON.stringify(this.banks) })
+        .execute();
+    });
+    this.status = 'suspended';
+    this.stopTimers();
+    this.deps.log.info('match suspended', { matchId: this.id, reason });
+    for (const x of this.subs.values()) x.sub.send({ type: 'match.suspended', matchId: this.id });
+    this.hooks.onSuspended?.(this);
   }
 
   /**
@@ -873,6 +1010,8 @@ export class MatchActor {
     }
     for (const p of this.presence) p.grace?.cancel();
     this.abandon?.cancel();
+    this.proposal?.timer.cancel();
+    this.proposal = null;
     this.botJobs.clear();
   }
 

@@ -87,7 +87,7 @@ export interface MatchesTable {
   options: string;
   /** AES-256-GCM 加密後的 seed（base64） */
   seed: string;
-  status: 'playing' | 'finished' | 'aborted' | 'paused';
+  status: 'playing' | 'finished' | 'aborted' | 'paused' | 'suspended';
   ranked: number;
   /** 積分局開局時決定的天梯（REPORT-02a）；休閒局為 null */
   ladder_id: string | null;
@@ -95,6 +95,8 @@ export interface MatchesTable {
   outcome: string | null;
   started_at: number;
   ended_at: number | null;
+  /** 目前暫存的起算時間（MATCH-35）；不是暫存中的對局為 null */
+  suspended_at: number | null;
 }
 
 export interface MatchSeatsTable {
@@ -241,6 +243,20 @@ export interface AchievementMetaTable {
   value: string;
 }
 
+/** 每一次暫存與續玩（MATCH-38）；`left_seats` 與 `banks` 是續玩時要還原的狀態（MATCH-37） */
+export interface MatchSuspensionsTable {
+  id: string;
+  match_id: string;
+  suspended_at: number;
+  reason: 'agreed' | 'abandoned';
+  /** 續玩的時間；還沒續玩（或到期作廢）為 null */
+  resumed_at: number | null;
+  /** JSON：暫存時已離開房間的座位 `number[]` */
+  left_seats: string;
+  /** JSON：暫存時各座位剩餘的時間銀行（毫秒）`number[]` */
+  banks: string;
+}
+
 /** 外接遊戲伺服器的對局（EXT-04）；狀態：starting → playing → finished／aborted，開局通知失敗是 failed */
 export interface ExternalMatchesTable {
   id: string;
@@ -304,6 +320,7 @@ export interface DB {
   match_seats: MatchSeatsTable;
   match_commands: MatchCommandsTable;
   match_snapshots: MatchSnapshotsTable;
+  match_suspensions: MatchSuspensionsTable;
   seasons: SeasonsTable;
   ladders: LaddersTable;
   ratings: RatingsTable;

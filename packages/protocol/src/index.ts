@@ -136,6 +136,8 @@ export const clientMsg = z.discriminatedUnion('type', [
     payload: z.unknown(),
   }),
   z.strictObject({ type: z.literal('match.autopass'), matchId: id, on: z.boolean() }),
+  /** 暫存提案與表決（MATCH-32、MATCH-32a）：發起、同意、拒絕、發起者撤回 */
+  z.strictObject({ type: z.literal('match.suspend'), matchId: id, action: z.enum(['propose', 'agree', 'decline', 'cancel']) }),
   z.strictObject({
     type: z.literal('chat'),
     roomId: id,
@@ -175,7 +177,7 @@ export type ServerMsg =
       autopass: boolean;
       presence: PresenceSeat[];
       seats: MatchSeatPublic[];
-      status: 'playing' | 'finished' | 'aborted' | 'paused';
+      status: 'playing' | 'finished' | 'aborted' | 'paused' | 'suspended';
     }
   | { type: 'events'; matchId: string; fromVersion: number; toVersion: number; events: unknown[] }
   | { type: 'ack'; commandId: string; version: number }
@@ -197,7 +199,20 @@ export type ServerMsg =
       roomId: string;
       message: { id: string; userId: string; name: string; text: string | null; phrase: string | null; at: number };
     }
+  /** 暫存提案的狀態；`proposal` 為 null 表示沒有提案，`reason` 是提案被取消的原因 */
+  | { type: 'match.suspend.state'; matchId: string; proposal: SuspendProposal | null; reason?: 'declined' | 'withdrawn' | 'expired' | 'absent' }
+  /** 對局已暫存（MATCH-34）：之後在個人頁續玩 */
+  | { type: 'match.suspended'; matchId: string }
   | { type: 'error'; code: string; messageKey: string };
+
+export interface SuspendProposal {
+  proposedBy: string;
+  /** 已同意的使用者 id（含發起者） */
+  agreed: string[];
+  /** 需要同意的使用者 id：所有沒有離開房間的真人 */
+  required: string[];
+  expiresAt: number;
+}
 
 /** 快捷短語（P-CHAT-02）；文字在前端 i18n */
 export { QUICK_PHRASES } from './phrases';
@@ -327,6 +342,8 @@ export interface ProfileResponse {
 }
 
 export interface ReplayResponse {
+  /** 暫存與續玩的時間與原因（MATCH-38）；沒有暫存過是空陣列 */
+  suspensions: Array<{ suspendedAt: number; resumedAt: number | null; reason: 'agreed' | 'abandoned' }>;
   matchId: string;
   gameId: string;
   rulesVersion: string;

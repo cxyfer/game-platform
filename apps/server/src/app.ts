@@ -186,7 +186,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const workers = env.BOT_WORKERS ?? 2;
   const bots = opts.bots ?? (workers > 0 ? new WorkerBotPool(workers, log, gameSource) : new InlineBotRunner(registry));
   const cipher = new SeedCipher(config.seedKey);
-  const matches = new MatchManager({ db, registry, bots, clock, log, cipher, pacing: opts.pacing });
+  const matches = new MatchManager({ db, registry, bots, clock, log, cipher, pacing: opts.pacing, suspendTtlMs: env.SUSPEND_TTL_DAYS * 24 * 3600_000 });
   const mailer = opts.mailer === undefined ? createMailer(config, log) : opts.mailer;
   const reservedNames = games.flatMap((g) => g.reservedNames);
   const identity = new Identity(db, clock, opts.hasher ?? argon2Hasher, mailer, env.PUBLIC_ORIGIN, reservedNames);
@@ -209,6 +209,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   // 重啟恢復（D-PLAT-10）：先恢復對局，再把它們的房間重建回來
   await external.recover();
   await external.reapExpired();
+  await matches.reapSuspended();
   const recovered = await matches.recover();
   await lobby.recover(async (uid) => {
     const u = await db.selectFrom('users').selectAll().where('id', '=', uid).executeTakeFirst();
@@ -822,6 +823,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       const now = clock.now();
       const n = await purgeOldMatches(db, now);
       await external.reapExpired();
+      await matches.reapSuspended();
       await db.deleteFrom('sessions').where('expires_at', '<', now).execute();
       await db.deleteFrom('email_tokens').where('expires_at', '<', now - 24 * 3600_000).execute();
       if (n) log.info('purged casual matches', { count: n });
