@@ -79,6 +79,8 @@ export interface LobbyDeps {
 /** 房間與配對（SPEC §4） */
 export class Lobby {
   private rooms = new Map<string, Room>();
+  /** 正在開局的房間與它的真人：開局途中（建立對局、通知遊戲伺服器）要等 I/O，期間房間與玩家都視為已被佔用（EXT-11） */
+  private starting = new Map<string, string[]>();
   private byCode = new Map<string, string>();
   private chatLimit: RateLimiter;
   readonly queue: QuickMatch;
@@ -150,8 +152,9 @@ export class Lobby {
     for (const mem of r.members.values()) for (const s of mem.subs) s.send(m);
   }
 
-  /** 玩家是否在進行中的對局裡有座位：託管對局或外接對局（P-ROOM-10、EXT-11） */
-  private inMatch(userId: string): boolean {
+  /** 玩家是否在進行中的對局裡有座位，或在別的房間正在開局：託管對局或外接對局（P-ROOM-10、EXT-11）；`exceptRoom` 是自己這間房 */
+  private inMatch(userId: string, exceptRoom?: string): boolean {
+    for (const [roomId, users] of this.starting) if (roomId !== exceptRoom && users.includes(userId)) return true;
     return !!this.d.matches.activeMatchOf(userId) || !!this.d.external.activeOf(userId);
   }
 
@@ -374,7 +377,19 @@ export class Lobby {
     const g = this.d.registry.current(r.settings.gameId)!;
     const ruleset = g.module.rulesets.find((x) => x.id === r.settings.rulesetId)!;
     const humans = r.seats.filter((s) => s.userId);
-    for (const s of humans) if (this.inMatch(s.userId!)) throw new LobbyError('already-in-match');
+    // 同一間房開局途中不能再開始；玩家在別間房進行中或開局中也不行。檢查與預約之間沒有 await，所以不會交錯（EXT-11）
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
+    for (const s of humans) if (this.inMatch(s.userId!, r.id)) throw new LobbyError('already-in-match');
+    this.starting.set(r.id, humans.map((s) => s.userId!));
+    try {
+      return await this.startReserved(r, g, ruleset, humans);
+    } finally {
+      this.starting.delete(r.id);
+    }
+  }
+
+  /** `start` 通過檢查並預約之後的部分：積分資格、建立對局或通知遊戲伺服器 */
+  private async startReserved(r: Room, g: NonNullable<ReturnType<GameRegistry['current']>>, ruleset: { rankedEligible: boolean; family: string; seats: { min: number } }, humans: Room['seats']): Promise<string> {
     if (r.settings.ranked) {
       if (!ruleset.rankedEligible) throw new LobbyError('ranked-ruleset');
       const season = await activeSeason(this.d.db, r.settings.gameId);

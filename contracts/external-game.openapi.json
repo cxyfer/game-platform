@@ -109,6 +109,16 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "bad-request (the body is larger than 1 MiB)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalError"
+                }
+              }
+            }
           }
         }
       }

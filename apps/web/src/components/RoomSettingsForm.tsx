@@ -154,7 +154,7 @@ export function RoomSettingsForm({
           )}
         </>
       )}
-      <Toggle disabled={disabled} checked={value.spectators} onChange={(v) => onChange({ spectators: v })} label={t('settings.spectators')} />
+      {!external && <Toggle disabled={disabled} checked={value.spectators} onChange={(v) => onChange({ spectators: v })} label={t('settings.spectators')} />}
     </div>
   );
 }

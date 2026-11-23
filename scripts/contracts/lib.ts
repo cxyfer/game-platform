@@ -39,6 +39,7 @@ export function renderContracts(): Record<string, string> {
             '403': errorResponse('wrong-server'),
             '404': errorResponse('match-not-found'),
             '409': errorResponse('match-closed, report-conflict'),
+            '413': errorResponse('bad-request (the body is larger than 1 MiB)'),
           },
         },
       },

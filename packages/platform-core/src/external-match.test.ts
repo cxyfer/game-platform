@@ -1,5 +1,5 @@
 import { externalStartRequest, type RoomSettings } from '@platform/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { authenticate, verifyEntry } from './external-auth';
 import { ExternalError } from './external-matches';
 import { LobbyError } from './lobby';
@@ -193,5 +193,59 @@ describe('入場憑證（EXT-05、EXT-05a）', () => {
     expect(await denied(users[0]!.id, 'no-such-match')).toBe('not-in-match');
     await w.db.updateTable('external_matches').set({ status: 'finished' }).where('id', '=', matchId).execute();
     expect(await denied(users[0]!.id, matchId)).toBe('not-in-match');
+  });
+});
+
+describe('開局通知期間的互斥（EXT-11）', () => {
+  /** 開局通知卡住（遊戲伺服器沒有回應）：開局還沒完成，但房間與玩家已經被佔用。回傳時通知已經送出 */
+  async function hangingStart(w: World, room: { id: string }, hostId: string) {
+    w.gameServer.mode = 'hang';
+    const first = w.lobby.start(room.id, hostId).then(
+      () => 'started',
+      (e: LobbyError) => e.code,
+    );
+    await vi.waitFor(() => expect(w.gameServer.calls).toHaveLength(1));
+    // 包一層：直接回傳 promise 會被 async 函式攤平，變成等開局結束
+    return { first };
+  }
+
+  it('[EXT-11] 通知還沒回應時，同一間房再按開始被拒絕，遊戲伺服器只收到一次通知；通知失敗後房間可以再開始', async () => {
+    const w = await arenaWorld();
+    const { room, users } = await readyRoom(w);
+    const { first } = await hangingStart(w, room, users[0]!.id);
+    expect(await code(w.lobby.start(room.id, users[0]!.id))).toBe('start-in-progress');
+    expect(w.gameServer.calls).toHaveLength(1);
+    await w.clock.advance(5_000);
+    expect(await first).toBe('external-start-failed');
+    expect(w.external.activeOf(users[0]!.id)).toBeNull();
+    w.gameServer.mode = 204;
+    const again = await w.lobby.start(room.id, users[0]!.id);
+    expect((await matchRow(w, again)).status).toBe('playing');
+    expect((await w.db.selectFrom('external_matches').select('status').execute()).map((r) => r.status).sort()).toEqual(['failed', 'playing']);
+  });
+
+  it('[EXT-11] 通知還沒回應時，座位上的玩家在其他房間開始被拒絕；通知失敗後他可以開始', async () => {
+    const w = await arenaWorld();
+    const { room, users } = await readyRoom(w);
+    // users[1] 同時入座另一間託管遊戲的房間（兩間都還沒開始，所以可以入座）
+    const [x, y] = [await guest(w), await guest(w)];
+    const hosted = await w.lobby.create(x, { ...arena(), gameId: 'sample', rulesetId: 'sample/solo@1', seats: 3 });
+    for (const u of [x, users[1]!, y]) w.lobby.join(hosted.id, u, new Recorder(u.id));
+    for (const u of [users[1]!, y]) await w.lobby.ready(hosted.id, u.id, true);
+
+    const { first } = await hangingStart(w, room, users[0]!.id);
+    expect(await code(w.lobby.start(hosted.id, x.id))).toBe('already-in-match');
+    await w.clock.advance(5_000);
+    expect(await first).toBe('external-start-failed');
+    expect((await w.lobby.start(hosted.id, x.id)).length).toBeGreaterThan(0);
+  });
+
+  it('[EXT-11] 外接對局進行中離開房間不會出錯，玩家仍被視為在對局裡（重新連線後可以回來）', async () => {
+    const w = await arenaWorld();
+    const { room, users } = await readyRoom(w);
+    const matchId = await w.lobby.start(room.id, users[0]!.id);
+    await w.lobby.leave(room.id, users[1]!.id);
+    expect(w.external.activeOf(users[1]!.id)).toEqual({ matchId, roomId: room.id });
+    expect(w.lobby.get(room.id)).toMatchObject({ state: 'playing', matchId });
   });
 });

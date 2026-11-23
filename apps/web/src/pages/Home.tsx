@@ -247,7 +247,7 @@ export function GameHome({ gameId }: { gameId: string }) {
                   <Button size="sm" variant="primary" onClick={() => navigate(`/room/${r.id}`)}>
                     {t('home.roomJoin')}
                   </Button>
-                ) : r.spectators ? (
+                ) : r.spectators && !game.external ? (
                   <Button size="sm" onClick={() => navigate(`/room/${r.id}?watch=1`)}>
                     {t('home.roomWatch')}
                   </Button>
