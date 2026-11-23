@@ -35,10 +35,11 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-async function boot(dbUrl = 'sqlite::memory:', extra: Record<string, string> = {}) {
-  const config = loadConfig({ NODE_ENV: 'test', DATABASE_URL: dbUrl, PUBLIC_ORIGIN: ORIGIN, BOT_WORKERS: '0', ...extra });
+async function boot(dbUrl = 'sqlite::memory:', extra: Record<string, string> = {}, serverOpts: Partial<Parameters<typeof createPlatformServer>[0]> = {}) {
+  const rawEnv = { NODE_ENV: 'test', DATABASE_URL: dbUrl, PUBLIC_ORIGIN: ORIGIN, BOT_WORKERS: '0', ...extra };
+  const config = loadConfig(rawEnv);
   const mailer = new Outbox();
-  const server = await createPlatformServer({ config, log: silentLogger, hasher: fakeHasher, mailer, pacing: fastPacing });
+  const server = await createPlatformServer({ config, log: silentLogger, hasher: fakeHasher, mailer, pacing: fastPacing, env: rawEnv, ...serverOpts });
   servers.push(server);
   const port = await server.listen(0, '127.0.0.1');
   return { server, port, base: `http://127.0.0.1:${port}`, mailer };
@@ -547,5 +548,37 @@ describe('成就的啟動補算（ACH-12）', () => {
     servers.splice(servers.indexOf(second.server), 1);
     const third = await boot(url);
     expect(JSON.parse((await third.server.ctx.db.selectFrom('achievement_progress').select('state').where('user_id', '=', a.id).where('achievement_id', '=', 'platform:wins').executeTakeFirstOrThrow()).state)).toEqual({ value: 99 });
+  });
+});
+
+describe('外接遊戲的註冊（EXT-01）', () => {
+  const descriptor = {
+    protocol: 1,
+    id: 'arena',
+    rulesVersion: '1',
+    startUrl: 'http://127.0.0.1:9/start',
+    playUrl: 'http://127.0.0.1:9/play',
+    secretEnv: 'EXT_SECRET_ARENA',
+    rulesets: [{ id: 'arena/ffa@1', family: 'arena/ffa', nameKey: 'arena.ffa', seats: { min: 2, max: 4 } }],
+    statKeys: [{ key: 'kills', kind: 'number', labelKey: 'arena.kills' }],
+    achievements: [],
+    messages: { 'zh-TW': { 'arena.ffa': '混戰', 'arena.kills': '擊倒' }, en: { 'arena.ffa': 'Free for all', 'arena.kills': 'Kills' } },
+  };
+
+  it('[EXT-01] 啟動時載入描述資料檔：遊戲清單列出外接遊戲與它的字串，不外洩密鑰與開局通知網址', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'platform-ext-'));
+    dirs.push(dir);
+    const file = join(dir, 'external.json');
+    writeFileSync(file, JSON.stringify([descriptor, { ...descriptor, id: 'broken', secretEnv: 'EXT_MISSING' }]));
+    const { base } = await boot('sqlite::memory:', { EXTERNAL_GAMES_FILE: file, EXT_SECRET_ARENA: 'x'.repeat(40) });
+    const cfg = (await new Client(base).req('GET', '/api/config')).json as { games: Array<{ id: string; external: { playUrl: string; messages: Record<string, Record<string, string>> } | null; rulesets: Array<{ rankedEligible: boolean }> }> };
+    expect(cfg.games.map((g) => g.id).sort()).toEqual(['arena', 'sample']);
+    const arena = cfg.games.find((g) => g.id === 'arena')!;
+    expect(arena.external).toEqual({ playUrl: 'http://127.0.0.1:9/play', messages: descriptor.messages });
+    expect(arena.rulesets.every((r) => !r.rankedEligible)).toBe(true);
+    expect(cfg.games.find((g) => g.id === 'sample')!.external).toBeNull();
+    const text = JSON.stringify(cfg);
+    expect(text).not.toContain('x'.repeat(40));
+    expect(text).not.toContain('/start');
   });
 });

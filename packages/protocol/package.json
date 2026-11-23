@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./report": "./src/report.ts",
+    "./external": "./src/external.ts",
     "./phrases": "./src/phrases.ts",
     "./routes": "./src/routes.ts"
   },

@@ -1,0 +1,560 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "External game server protocol",
+    "version": "1",
+    "description": "Generated from packages/protocol/src/external.ts; do not edit by hand. Players enter the game through an entry token (see ExternalEntryClaims: base64url(JSON) + \".\" + HMAC-SHA256 with the same shared secret). External matches are never ranked."
+  },
+  "paths": {
+    "/api/external/reports": {
+      "post": {
+        "operationId": "submitReport",
+        "summary": "Submit the settlement report of a finished match (game server -> platform).",
+        "parameters": [
+          {
+            "name": "x-platform-server",
+            "in": "header",
+            "required": true,
+            "description": "Registered id of the calling game server.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-platform-timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Request time in milliseconds; rejected when more than 5 minutes from the platform clock.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-platform-signature",
+            "in": "header",
+            "required": true,
+            "description": "sha256=<hex>: HMAC-SHA256 of `<timestamp>.<raw body bytes>` with the server shared secret.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MatchReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Settled (or an identical report was already settled).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalReportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad-request, unsupported-format, bad-report, undeclared-stat, report-mismatch, ranked-not-allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unknown-server, bad-signature, stale-timestamp",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "wrong-server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "match-not-found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "match-closed, report-conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "matchStart": {
+      "post": {
+        "operationId": "matchStart",
+        "summary": "A match starts (platform -> game server, to the registered startUrl). Respond 2xx to accept; anything else cancels the match.",
+        "parameters": [
+          {
+            "name": "x-platform-server",
+            "in": "header",
+            "required": true,
+            "description": "Registered id of the calling game server.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-platform-timestamp",
+            "in": "header",
+            "required": true,
+            "description": "Request time in milliseconds; rejected when more than 5 minutes from the platform clock.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-platform-signature",
+            "in": "header",
+            "required": true,
+            "description": "sha256=<hex>: HMAC-SHA256 of `<timestamp>.<raw body bytes>` with the server shared secret.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExternalStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "Accepted."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "MatchReport": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "number",
+            "const": 1
+          },
+          "matchId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "gameId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "rulesVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "rulesetId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "options": {},
+          "startedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "endedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "endReason": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "abandoned"
+            ]
+          },
+          "ranked": {
+            "type": "boolean"
+          },
+          "ladder": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "family": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "seasonId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "family",
+                  "seasonId"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "versus",
+              "other"
+            ]
+          },
+          "seats": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seat": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "participant": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "user"
+                        },
+                        "userId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "userId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "bot"
+                        },
+                        "level": {
+                          "type": "string",
+                          "enum": [
+                            "easy",
+                            "normal",
+                            "hard"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "level"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "result": {
+                  "type": "string",
+                  "enum": [
+                    "win",
+                    "loss",
+                    "draw",
+                    "none"
+                  ]
+                },
+                "team": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stats": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 64
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "seat",
+                "participant",
+                "result",
+                "team",
+                "stats"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "format",
+          "matchId",
+          "gameId",
+          "rulesVersion",
+          "rulesetId",
+          "options",
+          "startedAt",
+          "endedAt",
+          "endReason",
+          "ranked",
+          "ladder",
+          "category",
+          "seats"
+        ],
+        "additionalProperties": false
+      },
+      "ExternalStartRequest": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "protocol": {
+            "type": "number",
+            "const": 1
+          },
+          "matchId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "gameId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "rulesVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "rulesetId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "options": {},
+          "category": {
+            "type": "string",
+            "enum": [
+              "versus",
+              "other"
+            ]
+          },
+          "startedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "seats": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "seat": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "userId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "seat",
+                "userId",
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "protocol",
+          "matchId",
+          "gameId",
+          "rulesVersion",
+          "rulesetId",
+          "options",
+          "category",
+          "startedAt",
+          "expiresAt",
+          "seats"
+        ],
+        "additionalProperties": false
+      },
+      "ExternalEntryClaims": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "v": {
+            "type": "number",
+            "const": 1
+          },
+          "matchId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "userId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "seat": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "exp": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "v",
+          "matchId",
+          "userId",
+          "seat",
+          "exp"
+        ],
+        "additionalProperties": false
+      },
+      "ExternalReportResponse": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "duplicate": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "seq",
+          "duplicate"
+        ],
+        "additionalProperties": false
+      },
+      "ExternalError": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "unknown-server",
+              "bad-signature",
+              "stale-timestamp",
+              "bad-request",
+              "unsupported-format",
+              "bad-report",
+              "undeclared-stat",
+              "report-conflict",
+              "match-not-found",
+              "match-closed",
+              "wrong-server",
+              "report-mismatch",
+              "ranked-not-allowed"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

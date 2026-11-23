@@ -203,6 +203,7 @@ export type ServerMsg =
 export { QUICK_PHRASES } from './phrases';
 export { PLATFORM_PATHS } from './routes';
 export * from './report';
+export * from './external';
 
 // ─── HTTP ───────────────────────────────────────────────
 
@@ -253,6 +254,8 @@ export interface PublicConfig {
     playerFields: Array<{ key: string; options: string[]; labelKey: string; hintKey: string }>;
     /** 遊戲宣告的統計鍵（SDK-07）；沒有宣告就是空陣列 */
     statKeys: Array<{ key: string; kind: 'category' | 'number'; labelKey: string }>;
+    /** 外接遊戲（EXT-01）：玩家頁面網址與自帶的繁中、英文字串；託管遊戲是 null */
+    external: { playUrl: string; messages: { 'zh-TW': Record<string, string>; en: Record<string, string> } } | null;
   }>;
   season: { id: string; name: string } | null;
 }

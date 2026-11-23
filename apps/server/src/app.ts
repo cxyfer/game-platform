@@ -25,6 +25,7 @@ import {
   migrate,
   nextSeason,
   recomputeRatings,
+  loadExternalGames,
   ensureAchievements,
   catalogOf,
   RecomputeError,
@@ -71,6 +72,10 @@ export interface ServerOptions {
   mailer?: Mailer | null;
   oauth?: OAuthProviders;
   pacing?: Partial<PacingSpec>;
+  /** 保存外接遊戲密鑰的環境變數；預設是 process.env */
+  env?: Record<string, string | undefined>;
+  /** 測試用：取代全域 fetch（開局通知） */
+  fetch?: typeof fetch;
 }
 
 export interface PlatformServer {
@@ -136,6 +141,15 @@ const DEAD_AFTER_MS = 45_000;
 const PURGE_EVERY_MS = 6 * 3600_000;
 const MAX_BUFFERED = 4 * 1024 * 1024;
 
+function readJsonFile(path: string, log: Logger): unknown {
+  try {
+    return JSON.parse(readFileSync(resolve(path), 'utf8'));
+  } catch (e) {
+    log.error('cannot read the external games file', { path, error: (e as Error).message });
+    return null;
+  }
+}
+
 export async function createPlatformServer(opts: ServerOptions): Promise<PlatformServer> {
   const { config } = opts;
   const env = config.env;
@@ -148,6 +162,17 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const gameSource = { gamesDir: env.GAMES_DIR ? resolve(env.GAMES_DIR) : undefined, production: config.production };
   const games = await loadGames(gameSource, log);
   const registry = buildRegistry(games);
+  // 外接遊戲（EXT-01）：啟動時載入，密鑰只從環境變數取得；必須在成就重算之前註冊，目錄才完整（ACH-12）
+  if (env.EXTERNAL_GAMES_FILE) {
+    for (const g of loadExternalGames(readJsonFile(env.EXTERNAL_GAMES_FILE, log), {
+      env: opts.env ?? process.env,
+      reservedIds: new Set(registry.list().map((m) => m.id)),
+      allowLocalhostHttp: !config.production,
+      log,
+    })) {
+      registry.registerExternal(g);
+    }
+  }
   // 成就定義與上次不同（或從未記錄）就先重算，完成之後才接受結算（ACH-12）
   const achievements = await ensureAchievements(db, catalogOf(registry));
   if (achievements.recomputed) log.info('achievements recomputed', { progress: achievements.progressRows, addedUnlocks: achievements.addedUnlocks });
@@ -334,6 +359,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
         rulesets: g.rulesets.map((r) => ({ id: r.id, family: r.family, nameKey: r.nameKey, seats: r.seats, rankedEligible: r.rankedEligible })),
         playerFields: publicPlayerFields(g),
         statKeys: publicStatKeys(g),
+        // 外接遊戲沒有前端 bundle：玩家頁面網址與自帶的字串由這裡交給前端；開局通知網址與密鑰不外洩
+        external: registry.current(g.id)?.external ? { playUrl: registry.current(g.id)!.external!.descriptor.playUrl, messages: registry.current(g.id)!.external!.descriptor.messages } : null,
       })),
       season: null,
     };

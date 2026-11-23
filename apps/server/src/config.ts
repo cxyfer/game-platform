@@ -40,6 +40,12 @@ const schema = z.object({
   WEB_DIST: z.string().optional(),
   /** 遊戲套件目錄，每個子目錄一款遊戲（ADR-0005）；開發時不設就直接用 workspace 內的遊戲 */
   GAMES_DIR: z.string().optional(),
+  /** 外接遊戲的描述資料檔（JSON 陣列，EXT-01）；密鑰放在描述資料指定的環境變數，不進檔案 */
+  EXTERNAL_GAMES_FILE: z.string().optional(),
+  /** 外接對局開局後這麼久沒有報告就由平台作廢（EXT-09），預設 24 小時 */
+  EXTERNAL_MATCH_TTL_HOURS: z.coerce.number().positive().default(24),
+  /** 開局通知的逾時（EXT-04a） */
+  EXTERNAL_START_TIMEOUT_MS: z.coerce.number().int().min(100).default(5000),
   DATA_DIR: z.string().default('./data'),
 });
 

@@ -4,9 +4,9 @@ Workflow：使用者在 `/goal` 明確授權「直接開始實作」，略過 CL
 
 ## A. 契約、描述資料、簽章
 
-- [ ] A1 先寫失敗的測試：[EXT-12] 契約檔與重新產生的結果相同、協定版本；再在 `@platform/protocol` 以 zod 定義描述資料、開局通知、入場憑證、報告送入的回應與 `EXTERNAL_PROTOCOL_VERSION`，擴充 `scripts/contracts` 產生 JSON Schema 與 OpenAPI，`contracts:check` 涵蓋
-- [ ] A2 先寫失敗的測試：[EXT-06] 簽章的產生與驗證（原始 body、時間窗、`timingSafeEqual`、未註冊的伺服器）、入場憑證的簽發與驗證；再在平台核心實作
-- [ ] A3 先寫失敗的測試：[EXT-01][EXT-01a][EXT-02] 描述資料載入、各種不合法、i18n 字串涵蓋、註冊表的外接條目、遊戲清單、統計鍵驗證與成就目錄；再實作載入器與 `GameRegistry` 外接條目
+- [x] A1 先寫失敗的測試：[EXT-12] 契約檔與重新產生的結果相同、協定版本；再在 `@platform/protocol` 以 zod 定義描述資料、開局通知、入場憑證、報告送入的回應與 `EXTERNAL_PROTOCOL_VERSION`，擴充 `scripts/contracts` 產生 JSON Schema 與 OpenAPI，`contracts:check` 涵蓋
+- [x] A2 先寫失敗的測試：[EXT-06] 簽章的產生與驗證（原始 body、時間窗、`timingSafeEqual`、未註冊的伺服器）、入場憑證的簽發與驗證；再在平台核心實作
+- [x] A3 先寫失敗的測試：[EXT-01][EXT-01a][EXT-02] 描述資料載入、各種不合法、i18n 字串涵蓋、註冊表的外接條目、遊戲清單、統計鍵驗證與成就目錄；再實作載入器與 `GameRegistry` 外接條目
 
 ## B. 開局與入場
 
