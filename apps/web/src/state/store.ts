@@ -1,4 +1,4 @@
-import type { AchievementNotice, MeResponse, PublicConfig, RatingChange, RoomState, ServerMsg } from '@platform/protocol';
+import type { AchievementNotice, MeResponse, PublicConfig, RatingChange, RoomState, ServerMsg, SuspendProposal } from '@platform/protocol';
 import type { Locale, ToastItem } from '@platform/ui-kit';
 import { useSyncExternalStore } from 'react';
 import { realtime, type ConnState } from '../lib/realtime';
@@ -21,6 +21,14 @@ export interface MatchEnd {
   achievements: AchievementNotice[];
 }
 
+/** 暫存提議的最新狀態（MATCH-31）；`reason` 是提議被取消的原因，`seq` 讓同一個原因連續出現時畫面也會反應 */
+export interface SuspendState {
+  matchId: string;
+  proposal: SuspendProposal | null;
+  reason?: 'declined' | 'withdrawn' | 'expired' | 'absent';
+  seq: number;
+}
+
 export interface AppState {
   me: MeResponse['user'] | null;
   config: PublicConfig | null;
@@ -31,6 +39,7 @@ export interface AppState {
   queue: { queued: boolean; gameId?: string; rulesetId?: string; ranked?: boolean; since?: number };
   match: MatchState | null;
   end: MatchEnd | null;
+  suspend: SuspendState | null;
   chat: Record<string, ChatMessage[]>;
   toasts: ToastItem[];
   locale: Locale;
@@ -64,6 +73,7 @@ let state: AppState = {
   queue: { queued: false },
   match: null,
   end: null,
+  suspend: null,
   chat: {},
   toasts: [],
   ...loadPrefs(),
@@ -157,6 +167,12 @@ realtime.on((msg) => {
       break;
     case 'match.end':
       setState((s) => ({ end: msg, activeMatch: s.activeMatch?.matchId === msg.matchId ? null : s.activeMatch }));
+      break;
+    case 'match.suspend.state':
+      setState((s) => ({ suspend: { matchId: msg.matchId, proposal: msg.proposal, reason: msg.reason, seq: (s.suspend?.seq ?? 0) + 1 } }));
+      break;
+    case 'match.suspended':
+      setState((s) => ({ suspend: null, activeMatch: s.activeMatch?.matchId === msg.matchId ? null : s.activeMatch }));
       break;
     case 'chat':
       setState((s) => ({ chat: { ...s.chat, [msg.roomId]: [...(s.chat[msg.roomId] ?? []), msg.message].slice(-200) } }));

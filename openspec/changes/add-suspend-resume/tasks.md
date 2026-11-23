@@ -17,6 +17,6 @@ Workflow：使用者在 `/goal` 明確授權「直接開始實作」，略過 CL
 
 ## C. 前端與收尾
 
-- [ ] C1 前端：暫存提案與表決、暫存後的提示、個人頁的暫存清單與續玩；e2e（練習局暫存→個人頁續玩→回到牌桌）
+- [x] C1 前端：暫存提案與表決、暫存後的提示、個人頁的暫存清單與續玩；e2e（練習局暫存→個人頁續玩→回到牌桌）
 - [ ] C2 更新 ADR-0002、ROADMAP（變更 7 已實作並刪除草稿）、README、legacy README、CLAUDE.md 的實測紀錄（沒有 MODIFIED，「尚未驗證」那行保留）
 - [ ] C3 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，全部通過；archive 後確認 `match`、`sdk`、`rec`、`pkg` 的條數

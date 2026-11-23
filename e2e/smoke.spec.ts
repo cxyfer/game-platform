@@ -155,3 +155,38 @@ test('[ACH-09] 個人頁列出平台成就與遊戲宣告的成就，還沒有�
   await expect(page.locator('[data-achievement="platform:games-played"]')).toContainText('進度 0 / 1');
   expect(errors).toEqual([]);
 });
+
+test('[MATCH-30][MATCH-36][REC-07] 練習局暫存 → 個人頁續玩 → 續玩房開始 → 回到同一場對局的牌桌', async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto('/sample');
+  await page.getByRole('button', { name: '開始練習' }).click();
+  await expect(page.locator('.sm-table')).toBeVisible({ timeout: 20_000 });
+  const logBefore = await page.locator('.sm-log__list li').count();
+
+  // 唯一的真人發起暫存：全員同意，對局暫存、回到首頁
+  await page.getByRole('button', { name: '暫存對局' }).click();
+  await expect(page).toHaveURL(/\/$/, { timeout: 20_000 });
+  type Suspended = Array<{ matchId: string; roomId: string | null; seats: unknown[] }>;
+  const list = (await (await page.request.get('/api/me/suspended')).json()) as Suspended;
+  expect(list).toHaveLength(1);
+  const matchId = list[0]!.matchId;
+  // 暫存局不能看重播（seed 不外洩）
+  expect((await page.request.get(`/api/matches/${matchId}/replay`)).status()).toBe(404);
+
+  // 個人頁列出暫存局，按續玩進續玩房
+  const me = (await (await page.request.get('/api/me')).json()) as { user: { id: string } };
+  await page.goto(`/u/${me.user.id}`);
+  const item = page.getByTestId('suspended-list').locator('li').first();
+  await expect(item).toContainText('前沒有續玩就會作廢');
+  await item.getByRole('button', { name: '續玩' }).click();
+  await expect(page).toHaveURL(/\/room\/[^?]+$/);
+  await expect(page.getByText('續玩房：設定與座位沿用暫存的對局')).toBeVisible();
+  // 房間的設定鎖住；房主（也是唯一的真人）直接開始
+  await expect(page.getByLabel('開始時空位補電腦')).toBeDisabled();
+  await page.getByRole('button', { name: '開始對局' }).click();
+  await expect(page.locator('.sm-table')).toBeVisible({ timeout: 20_000 });
+  // 同一場對局：紀錄從暫存時的狀態接續，暫存清單清空
+  expect(await page.locator('.sm-log__list li').count()).toBeGreaterThanOrEqual(logBefore);
+  expect((await (await page.request.get('/api/me/suspended')).json()) as Suspended).toEqual([]);
+  expect(errors).toEqual([]);
+});

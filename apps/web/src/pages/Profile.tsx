@@ -1,4 +1,4 @@
-import type { MeResponse, ProfileResponse } from '@platform/protocol';
+import type { MeResponse, ProfileResponse, SuspendedMatch } from '@platform/protocol';
 import { Badge, Button, Field, Panel, TextInput } from '@platform/ui-kit';
 import { useEffect, useState } from 'react';
 import { PlayerFieldsForm } from '../components/PlayerFieldsForm';
@@ -99,6 +99,8 @@ export function Profile({ userId }: { userId: string }) {
 
         {own && me && <AccountPanel me={me} />}
       </div>
+
+      {own && <SuspendedPanel rulesetName={rulesetName} />}
 
       {/* 成就（ACH-09）：每個成就的各級門檻與解鎖時間；還沒解鎖的顯示目前進度（連續型是目前的連續數） */}
       <Panel title={t('profile.achievements')}>
@@ -264,6 +266,42 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
       >
         {t('profile.logoutOthers')}
       </Button>
+    </Panel>
+  );
+}
+
+/** 自己暫存中的對局（REC-07）：到期時間，以及發起續玩進續玩房（MATCH-36） */
+function SuspendedPanel({ rulesetName }: { rulesetName: (id: string) => string }) {
+  const t = useT();
+  const locale = useLocale();
+  const [list, setList] = useState<SuspendedMatch[] | null>(null);
+  useEffect(() => {
+    api<SuspendedMatch[]>('GET', '/api/me/suspended')
+      .then(setList)
+      .catch(() => setList([]));
+  }, []);
+  if (!list?.length) return null;
+  const resume = (matchId: string) =>
+    api<{ roomId: string }>('POST', `/api/matches/${encodeURIComponent(matchId)}/resume`)
+      .then((r) => navigate(`/room/${r.roomId}`))
+      .catch((e) => toast(t(e instanceof ApiError ? e.messageKey : 'platform.err.internal'), 'error'));
+  return (
+    <Panel title={t('profile.suspended')}>
+      <ul className="suspended-list" data-testid="suspended-list">
+        {list.map((m) => (
+          <li key={m.matchId} className="suspended-list__item">
+            <div>
+              <b>{rulesetName(m.rulesetId)}</b>
+              <div className="muted small">{t('profile.suspended.with', { names: m.seats.map((x) => x.name).join('、') })}</div>
+              <div className="muted small">{t('profile.suspended.expires', { date: new Date(m.expiresAt).toLocaleDateString(locale) })}</div>
+              {m.roomId && <Badge>{t('profile.suspended.inRoom')}</Badge>}
+            </div>
+            <Button size="sm" variant="primary" onClick={() => void resume(m.matchId)}>
+              {t('profile.suspended.resume')}
+            </Button>
+          </li>
+        ))}
+      </ul>
     </Panel>
   );
 }

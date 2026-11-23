@@ -7,7 +7,7 @@ import { GAME_CLIENTS, preloadGame, rulesFor } from '../games';
 import { useLocale, useT } from '../i18n';
 import { realtime } from '../lib/realtime';
 import { navigate } from '../lib/router';
-import { useStore, type MatchEnd, type MatchState } from '../state/store';
+import { toast, useStore, type MatchEnd, type MatchState } from '../state/store';
 
 /** 對局外殼（GAME_MODULE §6）：頂欄、計時、聊天抽屜、規則、結算由平台負責，牌桌交給遊戲 */
 export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState; match: MatchState; end: MatchEnd | null; onDismissEnd: () => void }) {
@@ -20,6 +20,7 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
   const [rules, setRules] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [seenChat, setSeenChat] = useState(0);
+  const suspend = useStore((s) => (s.suspend?.matchId === match.matchId ? s.suspend : null));
   const client = GAME_CLIENTS[match.gameId];
   useEffect(() => {
     void preloadGame(match.gameId);
@@ -27,6 +28,11 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
   // 用開局時的規則版本（P-MATCH-06）；前端沒有那個版本就不提供操作，由代打處理逾時
   const rulesModule = rulesFor(match.gameId, match.rulesVersion);
   const seat = match.viewer.kind === 'seat' ? match.viewer.seat : null;
+
+  // 暫存提議被取消時告訴大家原因（MATCH-31）
+  useEffect(() => {
+    if (suspend?.reason) toast(t(`match.suspend.reason.${suspend.reason}`));
+  }, [suspend?.seq, suspend?.reason, t]);
 
   // 合法指令在前端用同一個 GameModule 計算（D-PLAT-14）
   const legal = useMemo(() => {
@@ -55,6 +61,11 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
   const Table = client.Table;
   const summary = client.summary?.(match.view, tt);
   const seated = seat !== null && match.status === 'playing';
+  // 只有休閒局、而且遊戲宣告支援暫存才提供（MATCH-30）；前端沒有開局版本的規則時不提供，由伺服器拒絕
+  const canSuspend = seated && !room.settings.ranked && rulesModule?.resume === 'suspend';
+  const proposal = suspend?.proposal ?? null;
+  const nameOf = (userId: string) => match.seats.find((x) => x.userId === userId)?.name ?? '?';
+  const sendSuspend = (action: 'propose' | 'agree' | 'decline' | 'cancel') => realtime.send({ type: 'match.suspend', matchId: match.matchId, action });
 
   return (
     <div className="match">
@@ -89,11 +100,42 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
           <Button size="sm" onClick={() => setRules(true)}>
             {t('match.rules')}
           </Button>
+          {canSuspend && !proposal && (
+            <span title={t('match.suspend.hint')}>
+              <Button size="sm" onClick={() => sendSuspend('propose')}>
+                {t('match.suspend')}
+              </Button>
+            </span>
+          )}
           <Button size="sm" variant="ghost" onClick={() => (seated ? setLeaving(true) : (realtime.send({ type: 'room.leave', roomId: room.id }), navigate(`/${match.gameId}`)))}>
             {t('match.leave')}
           </Button>
         </div>
       </div>
+      {canSuspend && proposal && (
+        <div className="notice" role="status" data-testid="suspend-proposal">
+          <span>{t('match.suspend.proposal', { name: nameOf(proposal.proposedBy), agreed: proposal.agreed.length, total: proposal.required.length })}</span>
+          {proposal.proposedBy === me.id ? (
+            <>
+              <span className="muted">{t('match.suspend.waiting')}</span>
+              <Button size="sm" onClick={() => sendSuspend('cancel')}>
+                {t('match.suspend.cancel')}
+              </Button>
+            </>
+          ) : proposal.required.includes(me.id) && !proposal.agreed.includes(me.id) ? (
+            <>
+              <Button size="sm" variant="primary" onClick={() => sendSuspend('agree')}>
+                {t('match.suspend.agree')}
+              </Button>
+              <Button size="sm" onClick={() => sendSuspend('decline')}>
+                {t('match.suspend.decline')}
+              </Button>
+            </>
+          ) : (
+            <span className="muted">{t('match.suspend.waiting')}</span>
+          )}
+        </div>
+      )}
       {match.status === 'paused' && <div className="notice notice--danger">{t('match.paused')}</div>}
       {match.status === 'aborted' && <div className="notice notice--danger">{t('match.aborted')}</div>}
 

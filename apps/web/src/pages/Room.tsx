@@ -133,6 +133,8 @@ function WaitingRoom({ room }: { room: RoomState }) {
         </div>
       </div>
 
+      {room.resume && room.state === 'waiting' && <div className="notice">{t('room.resume')}</div>}
+
       {room.state === 'finished' && room.lastMatchId && (
         <div className="notice">
           <span>{t('room.lastMatch')}</span>
@@ -189,7 +191,7 @@ function WaitingRoom({ room }: { room: RoomState }) {
             value={room.settings}
             config={config}
             canRanked={canRanked}
-            disabled={!isHost || room.state !== 'waiting' || room.quick}
+            disabled={!isHost || room.state !== 'waiting' || room.quick || !!room.resume}
             onChange={(patch) => send({ type: 'room.settings', roomId: room.id, settings: patch })}
             compact
           />
@@ -226,6 +228,10 @@ function SeatRow({
   const external = useStore((st) => !!st.config?.games.find((g) => g.id === room.settings.gameId)?.external);
   const [botMenu, setBotMenu] = useState(false);
   const waiting = room.state === 'waiting';
+  // 續玩房（MATCH-36）：座位保留給原本的使用者；設定、電腦與踢人都鎖住
+  const reservedFor = room.resume?.reserved.find((x) => x.seat === s.seat) ?? null;
+  const locked = !!room.resume;
+  const canSit = !reservedFor || reservedFor.userId === meId;
   return (
     <li className={`seat-row${s.user?.id === meId ? ' is-me' : ''}`}>
       <span className="seat-row__no">{s.seat + 1}</span>
@@ -241,16 +247,18 @@ function SeatRow({
         ) : s.bot ? (
           <b>{t(`bot.${s.bot}`)}</b>
         ) : (
-          <span className="muted">{room.settings.botFill ? `${t('room.empty')}（${t(`bot.${room.settings.botFill}`)}）` : t('room.empty')}</span>
+          <span className="muted">
+            {reservedFor ? t('room.reservedFor', { name: reservedFor.name }) : room.settings.botFill ? `${t('room.empty')}（${t(`bot.${room.settings.botFill}`)}）` : t('room.empty')}
+          </span>
         )}
       </span>
       <span className="seat-row__actions">
-        {waiting && !s.user && !s.bot && (
+        {waiting && !s.user && !s.bot && canSit && (
           <Button size="sm" onClick={() => send({ type: 'room.sit', roomId: room.id, seat: s.seat })}>
             {t('room.sit')}
           </Button>
         )}
-        {waiting && isHost && !s.user && !room.settings.ranked && !external && (
+        {waiting && isHost && !locked && !s.user && !room.settings.ranked && !external && (
           <>
             {s.bot ? (
               <Button size="sm" variant="ghost" onClick={() => send({ type: 'room.bot', roomId: room.id, seat: s.seat, level: null })}>
@@ -268,9 +276,11 @@ function SeatRow({
             <Button size="sm" variant="ghost" onClick={() => send({ type: 'room.transfer', roomId: room.id, userId: s.user!.id })}>
               {t('room.transfer')}
             </Button>
-            <Button size="sm" variant="danger" onClick={() => send({ type: 'room.kick', roomId: room.id, userId: s.user!.id })}>
-              {t('room.kick')}
-            </Button>
+            {!locked && (
+              <Button size="sm" variant="danger" onClick={() => send({ type: 'room.kick', roomId: room.id, userId: s.user!.id })}>
+                {t('room.kick')}
+              </Button>
+            )}
           </>
         )}
       </span>

@@ -889,6 +889,21 @@ td.num {
   flex-wrap: wrap;
   gap: var(--sp-1) var(--sp-4);
 }
+.suspended-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.suspended-list__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
 /* 成就（ACH-09、ACH-10） */
 .ach-list {
   list-style: none;
