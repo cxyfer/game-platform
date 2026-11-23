@@ -23,6 +23,8 @@ export class MatchManager {
   }
 
   async create(init: { roomId: string; gameId: string; rulesetId: string; gameOptions: unknown; seats: MatchSeat[]; settings: MatchSettings }): Promise<MatchActor> {
+    // 外接遊戲的規則不在平台上執行（EXT-02），平台不能替它開託管對局
+    if (this.deps.registry.current(init.gameId)?.external) throw new Error(`external game cannot be hosted: ${init.gameId}`);
     const full: MatchInit = { id: uuid(), seed: randomSeed(), ...init };
     const m = await MatchActor.create(this.deps, this.hooks(), full);
     this.track(m);

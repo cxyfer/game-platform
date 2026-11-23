@@ -5,6 +5,8 @@ import { sample } from '@sample/rules';
 import Database from 'better-sqlite3';
 import { Kysely, SqliteDialect } from 'kysely';
 import { catalogOf } from './achievements';
+import { loadExternalGames } from './external';
+import { ExternalMatches } from './external-matches';
 import { InlineBotRunner } from './bots';
 import { migrate } from './db/migrations';
 import type { DB, Db } from './db/schema';
@@ -69,6 +71,44 @@ export class Recorder implements Subscriber {
   }
 }
 
+/** 外接遊戲的測試描述資料與密鑰 */
+export const ARENA_SECRET = 'a'.repeat(40);
+export const ARENA_DESCRIPTOR = {
+  protocol: 1,
+  id: 'arena',
+  rulesVersion: '1',
+  startUrl: 'https://arena.example/platform/start',
+  playUrl: 'https://arena.example/play',
+  secretEnv: 'EXT_SECRET_ARENA',
+  rulesets: [{ id: 'arena/ffa@1', family: 'arena/ffa', nameKey: 'arena.ffa', seats: { min: 2, max: 4 } }],
+  statKeys: [{ key: 'kills', kind: 'number', labelKey: 'arena.kills' }],
+  achievements: [{ id: 'slayer', nameKey: 'arena.ach.slayer', descriptionKey: 'arena.ach.slayer.desc', categories: ['versus', 'other'], counter: { kind: 'sum', stat: 'kills' }, tiers: [10, 100] }],
+  messages: {
+    'zh-TW': { 'arena.ffa': '混戰', 'arena.kills': '擊倒', 'arena.ach.slayer': '殺手', 'arena.ach.slayer.desc': '累計擊倒' },
+    en: { 'arena.ffa': 'Free for all', 'arena.kills': 'Kills', 'arena.ach.slayer': 'Slayer', 'arena.ach.slayer.desc': 'Total kills' },
+  },
+};
+
+/** 假的外接遊戲伺服器：記錄收到的開局通知，回應由 `mode` 決定（HTTP 狀態、連線失敗、不回應直到被中止） */
+export class FakeGameServer {
+  calls: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+  mode: number | 'error' | 'hang' = 204;
+  fetch: typeof fetch = async (input, init) => {
+    this.calls.push({ url: String(input), headers: { ...(init?.headers as Record<string, string>) }, body: String(init?.body ?? '') });
+    if (this.mode === 'error') throw new Error('ECONNREFUSED');
+    if (this.mode === 'hang') {
+      await new Promise<never>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    }
+    return new Response(null, { status: typeof this.mode === 'number' ? this.mode : 500 });
+  };
+}
+
+/** 把測試用的外接遊戲 arena 註冊到世界的註冊表 */
+export function registerArena(w: World): void {
+  const games = loadExternalGames([ARENA_DESCRIPTOR], { env: { EXT_SECRET_ARENA: ARENA_SECRET }, reservedIds: new Set(['sample']), allowLocalhostHttp: false, log: silentLogger });
+  for (const g of games) w.registry.registerExternal(g);
+}
+
 export interface World {
   db: Db;
   clock: FakeClock;
@@ -80,6 +120,8 @@ export interface World {
   lobby: Lobby;
   mailer: OutboxMailer;
   online: Set<string>;
+  external: ExternalMatches;
+  gameServer: FakeGameServer;
 }
 
 export async function world(pacing: Partial<PacingSpec> = {}): Promise<World> {
@@ -102,9 +144,11 @@ export async function world(pacing: Partial<PacingSpec> = {}): Promise<World> {
   const identity = new Identity(db, clock, fakeHasher, mailer, 'http://localhost:5173');
   const online = new Set<string>();
   const attributes = new PlayerAttributes(db, registry);
-  const lobby = new Lobby({ db, registry, matches, identity, attributes, clock, log: silentLogger, isOnline: (u) => online.has(u) });
+  const gameServer = new FakeGameServer();
+  const external = new ExternalMatches({ db, registry, clock, log: silentLogger, fetch: gameServer.fetch, startTimeoutMs: 5000, ttlMs: 24 * 3600_000 });
+  const lobby = new Lobby({ db, registry, matches, external, identity, attributes, clock, log: silentLogger, isOnline: (u) => online.has(u) });
   await ensureSeason(db, 'sample', ['sample/solo', 'sample/teams'], clock.now());
-  return { db, clock, registry, deps, matches, identity, attributes, lobby, mailer, online };
+  return { db, clock, registry, deps, matches, identity, attributes, lobby, mailer, online, external, gameServer };
 }
 
 export async function guest(w: World): Promise<UserPublic> {

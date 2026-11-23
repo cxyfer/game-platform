@@ -3,6 +3,7 @@ import type { RoomSeatState, RoomSettings, RoomState, RoomSummary, ServerMsg, Us
 import { QUICK_PHRASES, roomSettings } from '@platform/protocol';
 import type { PlayerAttributes } from './attributes';
 import type { Db } from './db/schema';
+import { ExternalError, type ExternalMatches } from './external-matches';
 import type { Identity } from './identity';
 import type { Subscriber } from './match/actor';
 import type { MatchManager } from './match/manager';
@@ -64,6 +65,8 @@ export interface LobbyDeps {
   db: Db;
   registry: GameRegistry;
   matches: MatchManager;
+  /** 外接遊戲伺服器的對局（EXT-04） */
+  external: ExternalMatches;
   identity: Identity;
   /** 玩家資料：開局時快照每位真人在這款遊戲的欄位（REC-06） */
   attributes: PlayerAttributes;
@@ -84,6 +87,7 @@ export class Lobby {
     this.chatLimit = new RateLimiter(5, 10_000, d.clock);
     this.queue = new QuickMatch(this, d);
     d.matches.onEnded = (m, status) => void this.matchEnded(m.roomId, m.id, status);
+    d.external.onEnded = (roomId, matchId, status) => void this.matchEnded(roomId, matchId, status);
   }
 
   // ─── 查詢 ───
@@ -146,12 +150,22 @@ export class Lobby {
     for (const mem of r.members.values()) for (const s of mem.subs) s.send(m);
   }
 
+  /** 玩家是否在進行中的對局裡有座位：託管對局或外接對局（P-ROOM-10、EXT-11） */
+  private inMatch(userId: string): boolean {
+    return !!this.d.matches.activeMatchOf(userId) || !!this.d.external.activeOf(userId);
+  }
+
   // ─── 設定驗證 ───
 
   private validate(settings: RoomSettings): RoomSettings {
     const s = roomSettings.parse(settings);
     const ruleset = this.d.registry.ruleset(s.gameId, s.rulesetId);
     if (!ruleset) throw new LobbyError('unknown-ruleset');
+    // 外接遊戲不能是積分局、不能有電腦（EXT-03、EXT-03a）
+    if (this.d.registry.current(s.gameId)?.external) {
+      if (s.ranked) throw new LobbyError('external-ranked');
+      if (s.botFill) throw new LobbyError('external-no-bots');
+    }
     // 積分局必須計時（MATCH-18）：不計時的對局可以被無限拖延
     if (s.ranked && s.timing === 'untimed') throw new LobbyError('ranked-untimed');
     if (s.seats < ruleset.seats.min || s.seats > ruleset.seats.max) throw new LobbyError('bad-seat-count');
@@ -195,7 +209,7 @@ export class Lobby {
     // 入房時自動入座第一個空位（還沒開始、而且不是觀戰）
     if (as === 'player' && r.state === 'waiting' && r.seatOf(user.id) < 0) {
       const free = r.seats.findIndex((s) => !s.userId && !s.bot);
-      if (free >= 0 && !this.d.matches.activeMatchOf(user.id)) this.seatUser(r, user.id, free);
+      if (free >= 0 && !this.inMatch(user.id)) this.seatUser(r, user.id, free);
     }
     this.broadcast(r);
     return this.stateOf(r);
@@ -255,7 +269,7 @@ export class Lobby {
     const s = r.seats[seat]!;
     if (s.userId && s.userId !== userId) throw new LobbyError('seat-taken');
     if (s.bot) throw new LobbyError('seat-taken');
-    if (this.d.matches.activeMatchOf(userId)) throw new LobbyError('already-in-match');
+    if (this.inMatch(userId)) throw new LobbyError('already-in-match');
     this.seatUser(r, userId, seat);
     await this.changed(r);
   }
@@ -319,6 +333,7 @@ export class Lobby {
     const r = this.mustWaiting(roomId);
     this.mustHost(r, hostId);
     if (r.settings.ranked && level) throw new LobbyError('ranked-no-bots');
+    if (level && this.d.registry.current(r.settings.gameId)?.external) throw new LobbyError('external-no-bots');
     const s = r.seats[seat];
     if (!s) throw new LobbyError('bad-seat');
     if (s.userId) throw new LobbyError('seat-taken');
@@ -359,7 +374,7 @@ export class Lobby {
     const g = this.d.registry.current(r.settings.gameId)!;
     const ruleset = g.module.rulesets.find((x) => x.id === r.settings.rulesetId)!;
     const humans = r.seats.filter((s) => s.userId);
-    for (const s of humans) if (this.d.matches.activeMatchOf(s.userId!)) throw new LobbyError('already-in-match');
+    for (const s of humans) if (this.inMatch(s.userId!)) throw new LobbyError('already-in-match');
     if (r.settings.ranked) {
       if (!ruleset.rankedEligible) throw new LobbyError('ranked-ruleset');
       const season = await activeSeason(this.d.db, r.settings.gameId);
@@ -367,6 +382,7 @@ export class Lobby {
       if (!approved.includes(ruleset.family)) throw new LobbyError('ranked-ruleset');
       for (const s of humans) if (!(await this.d.identity.isVerifiedMember(s.userId!))) throw new LobbyError('ranked-requires-member');
     }
+    if (g.external) return this.startExternal(r, humans.map((s) => s.userId!));
     // 開局當下快照每位真人在這款遊戲的玩家資料（REC-06）；之後玩家改設定不影響這一局，電腦座位是空物件
     const attrs = await this.d.attributes.snapshot(humans.map((s) => s.userId!), r.settings.gameId);
     // 依座位順序組成對局：空位由電腦補上，沒有補位就略過空位
@@ -392,6 +408,28 @@ export class Lobby {
     // 房間裡的人自動訂閱對局
     for (const mem of r.members.values()) for (const sub of mem.subs) await m.subscribe(sub);
     return m.id;
+  }
+
+  /** 外接遊戲的開局（EXT-04）：對局由遊戲伺服器執行，平台只記錄並通知；通知失敗時房間維持等待（EXT-04a） */
+  private async startExternal(r: Room, userIds: string[]): Promise<string> {
+    if (userIds.length < this.d.registry.ruleset(r.settings.gameId, r.settings.rulesetId)!.seats.min) throw new LobbyError('start-not-enough');
+    let matchId: string;
+    try {
+      matchId = await this.d.external.start({
+        roomId: r.id,
+        gameId: r.settings.gameId,
+        rulesetId: r.settings.rulesetId,
+        gameOptions: r.settings.gameOptions,
+        seats: userIds.map((userId) => ({ userId, name: r.members.get(userId)?.user.name ?? '?' })),
+      });
+    } catch (e) {
+      if (e instanceof ExternalError && e.code === 'external-start-failed') throw new LobbyError('external-start-failed');
+      throw e;
+    }
+    r.state = 'playing';
+    r.matchId = matchId;
+    await this.changed(r);
+    return matchId;
   }
 
   private async matchEnded(roomId: string, matchId: string, _status: 'finished' | 'aborted') {
@@ -512,7 +550,9 @@ export class Lobby {
   async recover(users: (id: string) => Promise<UserPublic | null>): Promise<void> {
     const rows = await this.d.db.selectFrom('rooms').selectAll().where('state', '!=', 'closed').execute();
     for (const row of rows) {
-      const match = this.d.matches.all().find((m) => m.roomId === row.id && m.status === 'playing');
+      const actor = this.d.matches.all().find((m) => m.roomId === row.id && m.status === 'playing');
+      const ext = actor ? undefined : (await this.d.external.playing()).find((m) => m.roomId === row.id);
+      const match = actor ? { id: actor.id, humans: actor.humanSeats.map((s) => s.userId!) } : ext ? { id: ext.id, humans: ext.seats.map((x) => x.userId) } : null;
       if (!match) {
         await this.d.db.updateTable('rooms').set({ state: 'closed', updated_at: this.d.clock.now() }).where('id', '=', row.id).execute();
         continue;
@@ -525,8 +565,8 @@ export class Lobby {
       r.matchId = match.id;
       const seats = await this.d.db.selectFrom('room_seats').selectAll().where('room_id', '=', row.id).orderBy('seat').execute();
       r.seats = seats.map((s) => ({ userId: s.user_id, bot: s.bot_level as BotLevel | null, ready: !!s.ready, seatedAt: s.seat }));
-      for (const s of match.humanSeats) {
-        const u = await users(s.userId!);
+      for (const userId of match.humans) {
+        const u = await users(userId);
         if (u) r.members.set(u.id, { user: u, subs: new Set() });
       }
       this.rooms.set(r.id, r);
@@ -578,7 +618,9 @@ export class QuickMatch {
 
   async join(user: UserPublic, sub: Subscriber, gameId: string, rulesetId: string, ranked: boolean, score: number): Promise<void> {
     if (!this.d.registry.ruleset(gameId, rulesetId)) throw new LobbyError('unknown-ruleset');
-    if (this.d.matches.activeMatchOf(user.id)) throw new LobbyError('already-in-match');
+    // 快速配對會用電腦補位，外接遊戲沒有電腦（EXT-03a）
+    if (this.d.registry.current(gameId)?.external) throw new LobbyError('external-no-quick');
+    if (this.d.matches.activeMatchOf(user.id) || this.d.external.activeOf(user.id)) throw new LobbyError('already-in-match');
     if (ranked && !(await this.d.identity.isVerifiedMember(user.id))) throw new LobbyError('ranked-requires-member');
     this.entries.set(user.id, { user, sub, gameId, rulesetId, ranked, since: this.d.clock.now(), score });
     sub.send({ type: 'queue.state', queued: true, gameId, rulesetId, ranked, since: this.d.clock.now() });

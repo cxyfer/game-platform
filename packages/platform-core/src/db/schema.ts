@@ -241,6 +241,27 @@ export interface AchievementMetaTable {
   value: string;
 }
 
+/** 外接遊戲伺服器的對局（EXT-04）；狀態：starting → playing → finished／aborted，開局通知失敗是 failed */
+export interface ExternalMatchesTable {
+  id: string;
+  room_id: string;
+  game_id: string;
+  /** 被指派的遊戲伺服器（REPORT-11） */
+  server_id: string;
+  rules_version: string;
+  ruleset_id: string;
+  /** canonical JSON */
+  options: string;
+  category: 'versus' | 'other';
+  /** JSON：`[{ seat, userId, name }]` */
+  seats: string;
+  started_at: number;
+  /** 這個時間之前沒有報告，平台就把對局作廢（EXT-09） */
+  expires_at: number;
+  status: 'starting' | 'playing' | 'finished' | 'aborted' | 'failed';
+  ended_at: number | null;
+}
+
 export interface ChatMessagesTable {
   id: string;
   room_id: string;
@@ -294,6 +315,7 @@ export interface DB {
   achievement_progress: AchievementProgressTable;
   achievement_unlocks: AchievementUnlocksTable;
   achievement_meta: AchievementMetaTable;
+  external_matches: ExternalMatchesTable;
   chat_messages: ChatMessagesTable;
   reports: ReportsTable;
   audit_log: AuditLogTable;

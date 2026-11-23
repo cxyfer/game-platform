@@ -10,9 +10,9 @@ Workflow：使用者在 `/goal` 明確授權「直接開始實作」，略過 CL
 
 ## B. 開局與入場
 
-- [ ] B1 migration 0006：`external_matches`（含 down 與 migrations 測試）
-- [ ] B2 先寫失敗的測試：[EXT-03][EXT-03a][EXT-04][EXT-04a][EXT-11] 外接房間的限制、開局通知（含簽章與內容）、失敗回到等待、跨種類的對局互斥；再實作 `ExternalMatches.start` 與 `Lobby.start` 的分支
-- [ ] B3 先寫失敗的測試：[EXT-05][EXT-05a] 入場憑證的介面與權限；再實作 `POST /api/matches/:id/entry`
+- [x] B1 migration 0006：`external_matches`（含 down 與 migrations 測試）
+- [x] B2 先寫失敗的測試：[EXT-03][EXT-03a][EXT-04][EXT-04a][EXT-11] 外接房間的限制、開局通知（含簽章與內容）、失敗回到等待、跨種類的對局互斥；再實作 `ExternalMatches.start` 與 `Lobby.start` 的分支
+- [x] B3 先寫失敗的測試：[EXT-05][EXT-05a] 入場憑證的介面與權限；再實作 `POST /api/matches/:id/entry`
 
 ## C. 報告送入與逾時
 

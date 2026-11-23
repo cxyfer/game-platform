@@ -27,6 +27,8 @@ import {
   recomputeRatings,
   loadExternalGames,
   ensureAchievements,
+  ExternalError,
+  ExternalMatches,
   catalogOf,
   RecomputeError,
   profileOf,
@@ -187,10 +189,12 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   // Lobby 需要知道使用者是否在線，而 Hub 需要 Lobby：先宣告再補上
   let hub!: Hub;
   const attributes = new PlayerAttributes(db, registry);
-  const lobby = new Lobby({ db, registry, matches, identity, attributes, clock, log, isOnline: (u) => hub.isOnline(u) });
+  // 外接遊戲伺服器的對局（EXT-04）：開局通知用可注入的 fetch，逾時與保存期限來自設定
+  const external = new ExternalMatches({ db, registry, clock, log, fetch: opts.fetch ?? fetch, startTimeoutMs: env.EXTERNAL_START_TIMEOUT_MS, ttlMs: env.EXTERNAL_MATCH_TTL_HOURS * 3600_000 });
+  const lobby = new Lobby({ db, registry, matches, external, identity, attributes, clock, log, isOnline: (u) => hub.isOnline(u) });
   /** 帳號資料：身分資料加上本人的玩家資料（只含目前宣告的欄位） */
   const meOf = async (u: UserRow) => identity.me(u, await attributes.get(u.id));
-  hub = new Hub({ db, registry, lobby, matches, clock, log });
+  hub = new Hub({ db, registry, lobby, matches, external, clock, log });
 
   for (const g of registry.list()) {
     const families = [...new Set(g.rulesets.filter((r) => r.rankedEligible).map((r) => r.family))];
@@ -198,6 +202,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   }
 
   // 重啟恢復（D-PLAT-10）：先恢復對局，再把它們的房間重建回來
+  await external.recover();
   const recovered = await matches.recover();
   await lobby.recover(async (uid) => {
     const u = await db.selectFrom('users').selectAll().where('id', '=', uid).executeTakeFirst();
@@ -295,6 +300,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     if (err instanceof HttpError) return fail(c, err.status, err.code);
     if (err instanceof IdentityError || err instanceof LobbyError) return fail(c, STATUS[err.code] ?? 400, err.code);
     if (err instanceof AttributeError) return fail(c, 400, err.code);
+    if (err instanceof ExternalError) return fail(c, err.status, err.code);
     log.error('http error', { method: c.req.method, path: c.req.path, error: String(err?.stack ?? err) });
     return fail(c, 500, 'internal');
   });
@@ -588,6 +594,12 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     const r = await replayOf(db, cipher, c.req.param('id'));
     if (!r) throw new HttpError(404, 'not-found');
     return c.json(r);
+  });
+
+  /** 外接對局：座位玩家取得入場憑證（EXT-05） */
+  app.post('/api/matches/:id/entry', async (c) => {
+    const u = need(c);
+    return c.json(await external.entryFor(u.id, c.req.param('id')));
   });
 
   app.post('/api/reports', async (c) => {

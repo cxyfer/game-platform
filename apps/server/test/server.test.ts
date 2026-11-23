@@ -582,3 +582,69 @@ describe('外接遊戲的註冊（EXT-01）', () => {
     expect(text).not.toContain('/start');
   });
 });
+
+const ARENA_KEY = 'k'.repeat(40);
+const arenaDescriptor = {
+  protocol: 1,
+  id: 'arena',
+  rulesVersion: '1',
+  startUrl: 'http://127.0.0.1:9/start',
+  playUrl: 'http://127.0.0.1:9/play',
+  secretEnv: 'EXT_SECRET_ARENA',
+  rulesets: [{ id: 'arena/ffa@1', family: 'arena/ffa', nameKey: 'arena.ffa', seats: { min: 2, max: 4 } }],
+  statKeys: [{ key: 'kills', kind: 'number', labelKey: 'arena.kills' }],
+  achievements: [],
+  messages: { 'zh-TW': { 'arena.ffa': '混戰', 'arena.kills': '擊倒' }, en: { 'arena.ffa': 'Free for all', 'arena.kills': 'Kills' } },
+};
+const arenaSettings = { ...settings, gameId: 'arena', rulesetId: 'arena/ffa@1', seats: 2, botFill: null };
+
+/** 啟動帶 arena 外接遊戲的伺服器；遊戲伺服器的開局通知由 `notified` 記錄，回應 204 */
+async function bootArena() {
+  const dir = mkdtempSync(join(tmpdir(), 'platform-ext-'));
+  dirs.push(dir);
+  const file = join(dir, 'external.json');
+  writeFileSync(file, JSON.stringify([arenaDescriptor]));
+  const notified: string[] = [];
+  const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    notified.push(String(init?.body ?? ''));
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const booted = await boot('sqlite::memory:', { EXTERNAL_GAMES_FILE: file, EXT_SECRET_ARENA: ARENA_KEY }, { fetch: fakeFetch });
+  return { ...booted, notified };
+}
+
+/** 兩位訪客進同一間 arena 房間、都準備好後由房主開始；回傳對局 id 與兩位玩家 */
+async function startArenaMatch(base: string, port: number) {
+  const [a, b] = [new Client(base), new Client(base)];
+  const users = [(await a.req('POST', '/api/session', {})).json.user as { id: string }, (await b.req('POST', '/api/session', {})).json.user as { id: string }];
+  const room = (await a.req('POST', '/api/rooms', { settings: arenaSettings })).json as { roomId: string };
+  const sockets = [await Socket.open(port, a.cookie), await Socket.open(port, b.cookie)];
+  for (const s of sockets) {
+    await s.wait('welcome');
+    s.send({ type: 'room.join', roomId: room.roomId });
+    s.send({ type: 'room.ready', roomId: room.roomId, ready: true });
+  }
+  await sockets[0]!.wait('room.state', (m) => m.room.seats.every((x) => x.user && x.ready));
+  sockets[0]!.send({ type: 'room.start', roomId: room.roomId });
+  const started = await sockets[0]!.wait('room.state', (m) => m.room.state === 'playing');
+  return { clients: [a, b], users, sockets, matchId: started.room.matchId!, roomId: room.roomId };
+}
+
+describe('外接對局的入場憑證路由（EXT-05、EXT-05a）', () => {
+  it('[EXT-05] 座位玩家 POST 取得憑證；[EXT-05a] 未登入與非座位玩家被拒絕', async () => {
+    const { base, port, notified } = await bootArena();
+    const m = await startArenaMatch(base, port);
+    expect(notified).toHaveLength(1);
+    const ok = await m.clients[1]!.req('POST', `/api/matches/${m.matchId}/entry`);
+    expect(ok.status).toBe(200);
+    expect(ok.json).toMatchObject({ playUrl: 'http://127.0.0.1:9/play' });
+    expect(typeof ok.json.token).toBe('string');
+    expect((await new Client(base).req('POST', `/api/matches/${m.matchId}/entry`)).status).toBe(401);
+    const stranger = new Client(base);
+    await stranger.req('POST', '/api/session', {});
+    const denied = await stranger.req('POST', `/api/matches/${m.matchId}/entry`);
+    expect(denied.status).toBe(403);
+    expect(denied.json).toMatchObject({ error: 'not-in-match' });
+    for (const s of m.sockets) s.close();
+  });
+});

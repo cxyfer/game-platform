@@ -179,11 +179,25 @@ describe('migration 0005_achievements（ACH-07、ACH-11a、ACH-12）', () => {
 
   it('down 會移除這三張表，不影響報告與積分', async () => {
     const db = fresh();
-    await migrate(db);
-    const migrator = new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } });
+    // 0006 之後還有更新的 migration；這裡只退回 0005
+    const subset = Object.fromEntries(['0001_init', '0002_gender', '0003_player_attributes', '0004_match_reports', '0005_achievements'].map((n) => [n, MIGRATIONS[n]!]));
+    await new Migrator({ db, provider: { getMigrations: async () => subset } }).migrateToLatest();
+    const migrator = new Migrator({ db, provider: { getMigrations: async () => subset } });
     const { error } = await migrator.migrateDown();
     expect(error).toBeUndefined();
     expect(await columns(db, 'achievement_unlocks')).toEqual([]);
     expect(await columns(db, 'match_reports')).toContain('match_id');
+  });
+});
+
+describe('migration 0006_external_matches（EXT-04）', () => {
+  it('新增外接對局表，狀態與到期時間可查；down 移除', async () => {
+    const db = fresh();
+    await migrate(db);
+    expect(await columns(db, 'external_matches')).toEqual(expect.arrayContaining(['id', 'room_id', 'game_id', 'server_id', 'rules_version', 'ruleset_id', 'options', 'category', 'seats', 'started_at', 'expires_at', 'status', 'ended_at']));
+    const { error } = await new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } }).migrateDown();
+    expect(error).toBeUndefined();
+    expect(await columns(db, 'external_matches')).toEqual([]);
+    expect(await columns(db, 'achievement_unlocks')).toContain('tier');
   });
 });

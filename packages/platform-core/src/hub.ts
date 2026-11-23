@@ -4,6 +4,7 @@ import { displayScore, ladderFor, activeSeason, DEFAULT_MU, DEFAULT_SIGMA } from
 import type { Db } from './db/schema';
 import { LobbyError, type Lobby } from './lobby';
 import type { Subscriber } from './match/actor';
+import type { ExternalMatches } from './external-matches';
 import type { MatchManager } from './match/manager';
 import type { GameRegistry } from './registry';
 import { RateLimiter, uuid, type Clock, type Logger } from './util';
@@ -25,7 +26,7 @@ export class Hub {
   private msgLimit: RateLimiter;
 
   constructor(
-    private d: { db: Db; registry: GameRegistry; lobby: Lobby; matches: MatchManager; clock: Clock; log: Logger },
+    private d: { db: Db; registry: GameRegistry; lobby: Lobby; matches: MatchManager; external: ExternalMatches; clock: Clock; log: Logger },
   ) {
     this.cmdLimit = new RateLimiter(CMD_PER_SEC, 1_000, d.clock);
     this.msgLimit = new RateLimiter(60, 10_000, d.clock);
@@ -46,11 +47,13 @@ export class Hub {
     set.add(conn.id);
     this.byUser.set(conn.userId, set);
     const active = this.d.matches.activeMatchOf(conn.userId);
+    // 進行中的外接對局也算（EXT-11）：玩家重新連線後可以回到對局頁面
+    const ext = active ? null : this.d.external.activeOf(conn.userId);
     conn.send({
       type: 'welcome',
       user: conn.user,
       serverTime: this.d.clock.now(),
-      activeMatch: active ? { matchId: active.id, roomId: active.roomId } : null,
+      activeMatch: active ? { matchId: active.id, roomId: active.roomId } : ext,
     });
     if (first) {
       await this.d.matches.setConnected(conn.userId, true);

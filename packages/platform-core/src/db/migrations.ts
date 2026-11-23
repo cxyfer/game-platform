@@ -405,7 +405,37 @@ const m0005: Migration = {
   },
 };
 
-export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005 };
+/**
+ * 0006：外接遊戲伺服器的對局（EXT-04）。不放進 `matches`：那張表會被重啟恢復（為每個進行中的列建立 actor）、
+ * `seed` 不可為空、重播與清除流程都假設有指令日誌。座位名單在開局時就固定（外接遊戲沒有電腦座位），
+ * 報告送入時要與它完全一致（REPORT-11a）；`options` 是 canonical JSON，可以直接比對。
+ */
+const m0006: Migration = {
+  async up(db: Kysely<any>) {
+    await db.schema
+      .createTable('external_matches')
+      .addColumn('id', 'text', (c) => c.primaryKey())
+      .addColumn('room_id', 'text', (c) => c.notNull())
+      .addColumn('game_id', 'text', (c) => c.notNull())
+      .addColumn('server_id', 'text', (c) => c.notNull())
+      .addColumn('rules_version', 'text', (c) => c.notNull())
+      .addColumn('ruleset_id', 'text', (c) => c.notNull())
+      .addColumn('options', 'text', (c) => c.notNull())
+      .addColumn('category', 'text', (c) => c.notNull())
+      .addColumn('seats', 'text', (c) => c.notNull())
+      .addColumn('started_at', 'bigint', (c) => c.notNull())
+      .addColumn('expires_at', 'bigint', (c) => c.notNull())
+      .addColumn('status', 'text', (c) => c.notNull())
+      .addColumn('ended_at', 'bigint')
+      .execute();
+    await db.schema.createIndex('external_matches_status').on('external_matches').columns(['status', 'expires_at']).execute();
+  },
+  async down(db: Kysely<any>) {
+    await db.schema.dropTable('external_matches').execute();
+  },
+};
+
+export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005, '0006_external_matches': m0006 };
 
 class InlineProvider implements MigrationProvider {
   async getMigrations() {

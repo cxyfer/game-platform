@@ -12,6 +12,7 @@ export * from './achievements-store';
 export * from './achievements-recompute';
 export * from './external-auth';
 export * from './external';
+export * from './external-matches';
 export * from './report';
 export * from './identity';
 export * from './attributes';
