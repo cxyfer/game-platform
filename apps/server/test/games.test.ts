@@ -78,7 +78,7 @@ describe('遊戲套件載入（ADR-0005）', () => {
     const dir = tmp();
     writePackage({ dir, name: 'toy' });
     writePackage({ dir, name: 'future', manifest: { id: 'future', format: SDK_VERSION + 1 } });
-    writePackage({ dir, name: 'legacy', manifest: { id: 'legacy', format: SDK_VERSION - 1 } }); // 舊格式（SDK-06b、SDK-07b）
+    writePackage({ dir, name: 'legacy', manifest: { id: 'legacy', format: 2 } }); // 舊格式（SDK-06b、SDK-07b）
     writePackage({ dir, name: 'renamed' }); // 目錄名稱與 id 不符
     writePackage({ dir, name: 'nomodules', manifest: { id: 'nomodules' }, server: 'export default {};' });
     writePackage({ dir, name: 'noclient', manifest: { id: 'noclient' }, clientFiles: [] });
@@ -99,8 +99,8 @@ describe('遊戲套件載入（ADR-0005）', () => {
     expect(Object.keys(skipped).sort()).toEqual(['admin', 'empty', 'escape', 'future', 'legacy', 'noclient', 'nomodules', 'renamed']);
     expect(skipped.admin).toMatch(/reserved by the platform/);
     expect(skipped.future).toMatch(/unsupported package format/);
-    // 統計宣告使格式遞增為 3（SDK-07b）：格式 2 的套件被跳過
-    expect(SDK_VERSION).toBe(3);
+    // 統計宣告使格式遞增為 3（SDK-07b）；之後的版本仍然拒絕格式 2 的套件
+    expect(SDK_VERSION).toBeGreaterThanOrEqual(3);
     expect(skipped.legacy).toMatch(/unsupported package format 2 /);
     expect(skipped.renamed).toMatch(/does not match game id/);
     expect(skipped.nomodules).toMatch(/modules/);
@@ -309,3 +309,53 @@ const TOY_MODULE_SHAPE = Object.fromEntries([
   ['commandSchema', { safeParse: () => ({ success: true }) }],
   ...['setup', 'pending', 'apply', 'view', 'redact', 'legal', 'onTimeout', 'outcome'].map((fn) => [fn, () => null]),
 ]);
+
+describe('成就宣告（SDK-08）', () => {
+  const ACH = (patch: string) => `{ id: 'streak', nameKey: 'a.n', descriptionKey: 'a.d', categories: ['versus'], counter: { kind: 'streak', when: { result: 'win' } }, tiers: [2, 3], ${patch} }`;
+  const serverWith = (name: string, achievements: string, extra = '') =>
+    TOY_SERVER.replace("id: 'toy', rulesVersion", `id: '${name}', rulesVersion`)
+      .replace("gameId: 'toy'", `gameId: '${name}'`)
+      .replace('export default', `Object.assign(module, { ${extra} achievements: ${achievements} });\nexport default`);
+
+  it('[SDK-08b] 平台支援的格式版本是 4，格式 3 的套件被跳過', async () => {
+    expect(SDK_VERSION).toBe(4);
+    const dir = tmp();
+    writePackage({ dir, name: 'toy' });
+    writePackage({ dir, name: 'three', manifest: { id: 'three', format: 3 } });
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id)).toEqual(['toy']);
+    expect(lines.find((l) => l.msg === 'game package skipped' && /three/.test(String(l.data?.dir)))?.data?.error).toMatch(/unsupported package format 3 /);
+  });
+
+  it('[SDK-08] 宣告成就的遊戲正常上架，成就宣告原樣保留在模組上', async () => {
+    const dir = tmp();
+    writePackage({ dir, name: 'toy', server: serverWith('toy', `[${ACH('')}]`) });
+    const games = await loadGames({ gamesDir: dir, production: true }, silentLogger);
+    expect(games.map((g) => g.id)).toEqual(['toy']);
+    expect(games[0]!.entry.modules[0]!.module.achievements?.map((a) => a.id)).toEqual(['streak']);
+  });
+
+  it('[SDK-08a] 引用沒有宣告的統計鍵、門檻不是由小到大、識別字重複、去重型：套件被跳過並記錄錯誤，其他遊戲照常上架', async () => {
+    const dir = tmp();
+    writePackage({ dir, name: 'toy' });
+    const cases: Record<string, string> = {
+      undeclared: serverWith('undeclared', `[${ACH("counter: { kind: 'sum', stat: 'nope' }")}]`),
+      badtiers: serverWith('badtiers', `[${ACH('tiers: [5, 3]')}]`),
+      dupid: serverWith('dupid', `[${ACH('')}, ${ACH('')}]`),
+      distinct: serverWith('distinct', `[${ACH("counter: { kind: 'distinct', of: 'game' }")}]`),
+      notarray: serverWith('notarray', `'nope'`),
+    };
+    for (const [name, server] of Object.entries(cases)) writePackage({ dir, name, manifest: { id: name }, server });
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id)).toEqual(['toy']);
+    const skipped = Object.fromEntries(lines.filter((l) => l.msg === 'game package skipped').map((l) => [String(l.data?.dir).split(/[\\/]/).pop(), String(l.data?.error)]));
+    expect(Object.keys(skipped).sort()).toEqual(Object.keys(cases).sort());
+    expect(skipped.undeclared).toMatch(/nope/);
+    expect(skipped.badtiers).toMatch(/tiers/);
+    expect(skipped.dupid).toMatch(/duplicate/);
+    expect(skipped.distinct).toMatch(/counter/);
+    expect(skipped.notarray).toMatch(/array/);
+  });
+});

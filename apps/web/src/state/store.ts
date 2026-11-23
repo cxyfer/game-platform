@@ -1,4 +1,4 @@
-import type { MeResponse, PublicConfig, RatingChange, RoomState, ServerMsg } from '@platform/protocol';
+import type { AchievementNotice, MeResponse, PublicConfig, RatingChange, RoomState, ServerMsg } from '@platform/protocol';
 import type { Locale, ToastItem } from '@platform/ui-kit';
 import { useSyncExternalStore } from 'react';
 import { realtime, type ConnState } from '../lib/realtime';
@@ -17,6 +17,8 @@ export interface MatchEnd {
   status: 'finished' | 'aborted';
   outcome: unknown | null;
   ratings: RatingChange[] | null;
+  /** 本人在這場對局解鎖的成就（ACH-10） */
+  achievements: AchievementNotice[];
 }
 
 export interface AppState {

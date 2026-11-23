@@ -1,5 +1,7 @@
 import type { ProfileResponse, ReplayResponse } from '@platform/protocol';
 import type { Db } from './db/schema';
+import { catalogOf } from './achievements';
+import { parseState } from './achievements-store';
 import { publicUser } from './identity';
 import { displayScore, PLACEMENT_GAMES } from './rating';
 import type { GameRegistry } from './registry';
@@ -36,6 +38,7 @@ export async function replayOf(db: Db, cipher: SeedCipher, matchId: string): Pro
  * 個人戰績（RATE-08）：只從結算報告的座位投影算出（`report_seats`），不讀 `match_seats`；
  * 所以休閒局的對局資料被清除之後戰績不變（REC-05a）。作廢的報告不計入總局數、勝率與分項（REPORT-08），只出現在最近對局。
  * 分項只含遊戲宣告為類別的統計鍵，平台不認識任何具體的鍵。
+ * 成就（ACH-09）：目前載入的所有成就，加上這位玩家的進度與各級解鎖；解鎖紀錄不在目錄裡的成就不列出（ACH-11a）。
  */
 export async function profileOf(db: Db, registry: GameRegistry, userId: string): Promise<ProfileResponse | null> {
   const user = await db.selectFrom('users').selectAll().where('id', '=', userId).executeTakeFirst();
@@ -73,6 +76,18 @@ export async function profileOf(db: Db, registry: GameRegistry, userId: string):
     .select(['ratings.ladder_id', 'ladders.family', 'seasons.name', 'ratings.mu', 'ratings.sigma', 'ratings.games'])
     .where('ratings.user_id', '=', userId)
     .execute();
+  const progress = new Map((await db.selectFrom('achievement_progress').select(['achievement_id', 'state']).where('user_id', '=', userId).execute()).map((r) => [r.achievement_id, parseState(r.state)?.value ?? 0]));
+  const unlocked = new Map<string, { unlockedAt: number; matchId: string }>();
+  for (const r of await db.selectFrom('achievement_unlocks').selectAll().where('user_id', '=', userId).execute()) unlocked.set(`${r.achievement_id}#${r.tier}`, { unlockedAt: Number(r.unlocked_at), matchId: r.match_id });
+  const achievements = catalogOf(registry).map((e) => ({
+    id: e.id,
+    scope: e.scope,
+    gameId: e.gameId,
+    nameKey: e.nameKey,
+    descriptionKey: e.descriptionKey,
+    progress: progress.get(e.id) ?? 0,
+    tiers: e.tiers.map((threshold, i) => ({ threshold, unlockedAt: unlocked.get(`${e.id}#${i + 1}`)?.unlockedAt ?? null, matchId: unlocked.get(`${e.id}#${i + 1}`)?.matchId ?? null })),
+  }));
   const rulesets = new Map<string, string>();
   for (const r of rows.slice(0, 20)) {
     const body = JSON.parse(r.body) as { rulesetId: string };
@@ -90,6 +105,7 @@ export async function profileOf(db: Db, registry: GameRegistry, userId: string):
       games: r.games,
       provisional: r.games < PLACEMENT_GAMES,
     })),
+    achievements,
     recent: rows.slice(0, 20).map((r) => ({
       matchId: r.match_id,
       gameId: r.game_id,

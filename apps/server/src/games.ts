@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GameRegistry, type Logger } from '@platform/core';
-import { REPORT_TEXT_MAX, SDK_VERSION, gameManifest, isReportText, type GameServerEntry } from '@platform/game-sdk';
+import { REPORT_TEXT_MAX, SDK_VERSION, achievementProblems, gameManifest, isReportText, type GameServerEntry } from '@platform/game-sdk';
 import { PLATFORM_PATHS } from '@platform/protocol/routes';
 import { DEV_GAMES } from './dev-games';
 
@@ -102,7 +102,7 @@ async function loadPackage(dir: string, name: string): Promise<LoadedGame> {
 const MODULE_FNS = ['setup', 'pending', 'apply', 'view', 'redact', 'legal', 'onTimeout', 'outcome'] as const;
 
 /**
- * 規則版本、規則組與統計鍵的識別字會進入結算報告，必須符合報告契約的長度限制（SDK-07c）：
+ * 規則版本、規則組與統計鍵的識別字會進入結算報告，必須符合報告契約的長度限制（SDK-07c）；成就宣告也在這裡檢查（SDK-08a）：
  * 載入時擋下，避免對局終局時才發現報告不合法。統計鍵不能重複，否則統計的種類不明確。
  */
 function checkIdentifiers(module: GameServerEntry['modules'][number]['module']): void {
@@ -111,14 +111,18 @@ function checkIdentifiers(module: GameServerEntry['modules'][number]['module']):
     if (!isReportText(r?.id)) throw new Error(`ruleset id must be 1 to ${REPORT_TEXT_MAX} characters`);
     if (!isReportText(r?.family)) throw new Error(`ruleset family of "${r.id}" must be 1 to ${REPORT_TEXT_MAX} characters`);
   }
-  if (module.statKeys === undefined) return;
-  if (!Array.isArray(module.statKeys)) throw new Error('module.statKeys must be an array');
-  const seen = new Set<string>();
-  for (const k of module.statKeys) {
-    if (!isReportText(k?.key)) throw new Error(`statKeys key must be 1 to ${REPORT_TEXT_MAX} characters`);
-    if (seen.has(k.key)) throw new Error(`statKeys has duplicate key "${k.key}"`);
-    seen.add(k.key);
+  if (module.statKeys !== undefined) {
+    if (!Array.isArray(module.statKeys)) throw new Error('module.statKeys must be an array');
+    const seen = new Set<string>();
+    for (const k of module.statKeys) {
+      if (!isReportText(k?.key)) throw new Error(`statKeys key must be 1 to ${REPORT_TEXT_MAX} characters`);
+      if (seen.has(k.key)) throw new Error(`statKeys has duplicate key "${k.key}"`);
+      seen.add(k.key);
+    }
   }
+  // 成就的計算不能丟錯（會使結算交易回滾），不合法的宣告在這裡擋下（SDK-08a）
+  const problems = achievementProblems(module.achievements, module.statKeys);
+  if (problems.length) throw new Error(`invalid achievements: ${problems.join('; ')}`);
 }
 
 /** 入口的形狀檢查：型別在執行期不存在，載入陌生套件時至少確認合約的骨架 */

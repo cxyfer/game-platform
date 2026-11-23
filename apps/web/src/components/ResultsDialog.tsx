@@ -91,6 +91,19 @@ export function ResultsDialog({ end, match, isHost, onClose, onRematch }: { end:
           </table>
         </>
       )}
+      {/* 本局解鎖的成就（ACH-10）：只含自己的 */}
+      {end.achievements.length > 0 && (
+        <div className="results__achievements">
+          <h3>{t('match.achievements')}</h3>
+          <ul className="ach__tiers">
+            {end.achievements.map((a) => (
+              <li key={`${a.achievementId}#${a.tier}`} className="ach__tier is-unlocked">
+                {t(a.nameKey)} · {t('ach.tier', { n: a.tier })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </Dialog>
   );
 }

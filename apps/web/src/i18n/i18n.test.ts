@@ -101,6 +101,25 @@ describe('i18n 對等（G8）', () => {
     expect(keys).toBeGreaterThan(0);
   });
 
+  it('[SDK-08] 遊戲宣告的成就，名稱與說明都有繁中與英文字串', () => {
+    let defs = 0;
+    for (const g of GAMES) {
+      for (const a of g.rules.at(-1)?.achievements ?? []) {
+        defs++;
+        for (const locale of ['zh-TW', 'en'] as const) for (const key of [a.nameKey, a.descriptionKey]) expect(key in g.messages[locale], `${g.id} ${a.id} ${key} ${locale}`).toBe(true);
+      }
+    }
+    expect(defs).toBeGreaterThan(0);
+  });
+
+  it('[ACH-08] 平台成就的名稱與說明都有繁中與英文字串（key 是 ach.platform.<id> 與 ach.platform.<id>.desc）', () => {
+    // 平台成就定義在平台核心；前端不依賴伺服器套件，所以從原始碼取出識別字
+    const text = readFileSync(join(ROOT, 'packages/platform-core/src/achievements.ts'), 'utf8');
+    const ids = [...text.matchAll(/\bplatform\('([a-z][a-z-]*)',/g)].map((m) => m[1]!);
+    expect(ids.length).toBeGreaterThanOrEqual(4);
+    for (const id of ids) for (const locale of ['zh-TW', 'en'] as const) for (const key of [`ach.platform.${id}`, `ach.platform.${id}.desc`]) expect(key in PLATFORM_MESSAGES[locale], `${key} ${locale}`).toBe(true);
+  });
+
   it('程式碼裡寫死的 key 都有字串', () => {
     const files = source('apps/web/src', ...GAMES.map((g) => `games/${g.id}/client/src`));
     const missing: string[] = [];

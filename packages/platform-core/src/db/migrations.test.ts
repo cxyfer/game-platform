@@ -151,12 +151,39 @@ describe('migration 0004_match_reports（REPORT-06、REPORT-12、REPORT-13）', 
 
   it('down 移除新增的表與欄位', async () => {
     const db = fresh();
-    await migrate(db);
-    const { error } = await new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } }).migrateDown();
+    // 0005 之後還有更新的 migration；這裡只退回 0004
+    const subset = Object.fromEntries(['0001_init', '0002_gender', '0003_player_attributes', '0004_match_reports'].map((n) => [n, MIGRATIONS[n]!]));
+    await new Migrator({ db, provider: { getMigrations: async () => subset } }).migrateToLatest();
+    const { error } = await new Migrator({ db, provider: { getMigrations: async () => subset } }).migrateDown();
     expect(error).toBeUndefined();
     expect(await columns(db, 'match_reports')).toEqual([]);
     expect(await columns(db, 'platform_counters')).toEqual([]);
     expect(await columns(db, 'matches')).not.toContain('ladder_id');
     expect(await columns(db, 'rating_events')).not.toContain('seq');
+  });
+});
+
+describe('migration 0005_achievements（ACH-07、ACH-11a、ACH-12）', () => {
+  it('新增進度、解鎖與中繼資料三張表；解鎖以（玩家、成就、級別）為主鍵', async () => {
+    const db = fresh();
+    await migrate(db);
+    expect(await columns(db, 'achievement_progress')).toEqual(['user_id', 'achievement_id', 'state', 'updated_seq']);
+    expect(await columns(db, 'achievement_unlocks')).toEqual(['user_id', 'achievement_id', 'tier', 'match_id', 'seq', 'unlocked_at']);
+    expect(await columns(db, 'achievement_meta')).toEqual(['name', 'value']);
+    await db.insertInto('users').values({ id: 'u', display_name: 'U', kind: 'member', role: 'user', created_at: 1 }).execute();
+    const row = { user_id: 'u', achievement_id: 'platform:wins', tier: 1, match_id: 'm', seq: 1, unlocked_at: 1 };
+    await db.insertInto('achievement_unlocks').values(row).execute();
+    await expect(db.insertInto('achievement_unlocks').values(row).execute()).rejects.toThrow();
+    await db.insertInto('achievement_unlocks').values({ ...row, tier: 2 }).execute();
+  });
+
+  it('down 會移除這三張表，不影響報告與積分', async () => {
+    const db = fresh();
+    await migrate(db);
+    const migrator = new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } });
+    const { error } = await migrator.migrateDown();
+    expect(error).toBeUndefined();
+    expect(await columns(db, 'achievement_unlocks')).toEqual([]);
+    expect(await columns(db, 'match_reports')).toContain('match_id');
   });
 });

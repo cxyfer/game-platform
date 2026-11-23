@@ -32,6 +32,7 @@
 - 實測（變更 3 `generalize-player-attributes`，2026-11-23）：對已存在的 `sdk` spec 用 ADDED 新增帶編號的需求，archive 合併正常（`sdk` 由 10 條變 13 條）；delta 裡的 `## Purpose` 在 spec 已存在時會被忽略並警告，要改 Purpose 直接改主 spec。
 - 實測（變更 4 `add-match-report`，2026-11-23）：ADDED 建立新 spec（`report` 17 條、`rate` 11 條）正常；對既有的 `rec`、`sdk` 用 ADDED 新增帶編號的需求，archive 合併正常（`rec` 由 3 條變 5 條、`sdk` 由 13 條變 16 條）；delta 的 `## Purpose` 在新 spec 會被採用。這個變更沒有 MODIFIED。
 - 實測（變更 `harden-hosted-report`，2026-11-23）：對既有的 `report`、`sdk` 用 ADDED 各新增 2 條帶編號的需求，archive 合併正常（`report` 由 17 條變 19 條、`sdk` 由 16 條變 18 條）；一樣沒有 MODIFIED。
+- 實測（變更 5 `add-achievements`，2026-11-23）：ADDED 建立新 spec（`ach` 24 條）正常；對既有的 `sdk` 用 ADDED 新增 3 條帶編號的需求，archive 合併正常（`sdk` 由 18 條變 21 條）；這個變更也沒有 MODIFIED（SDK-07b 寫的「遞增為 3」是歷史上那次變更的結果，不改）。
 - 尚未驗證：標題帶編號時 MODIFIED 的比對（到目前為止的變更都沒有 MODIFIED），留到第一個有 MODIFIED 的變更實測，結果補在這裡。
 
 ### 追溯

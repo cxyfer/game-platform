@@ -242,6 +242,10 @@ export const sample: GameModule<SampleState, SampleCmd, SampleView, SampleEvent>
   // 驗證遊戲宣告一個單選欄位（SDK-06），走完設定 → 快照 → 開局 → 重播的整條路徑
   // 對局結果回報每個座位的得分（SDK-07）
   statKeys: [{ key: 'score', kind: 'number', labelKey: 'sample.stat.score' }],
+  achievements: [
+    { id: 'winning-streak', nameKey: 'sample.ach.winning-streak', descriptionKey: 'sample.ach.winning-streak.desc', categories: ['versus', 'other'], counter: { kind: 'streak', when: { result: 'win' } }, tiers: [2, 3, 5] },
+    { id: 'high-score', nameKey: 'sample.ach.high-score', descriptionKey: 'sample.ach.high-score.desc', categories: ['versus', 'other'], counter: { kind: 'best', stat: 'score' }, tiers: [3, 5, 8] },
+  ],
   playerFields: [{ key: 'gender', options: ['male', 'female'], labelKey: 'sample.field.gender', hintKey: 'sample.field.gender.hint' }],
   commandSchema,
   setup,

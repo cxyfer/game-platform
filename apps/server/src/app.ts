@@ -25,6 +25,8 @@ import {
   migrate,
   nextSeason,
   recomputeRatings,
+  ensureAchievements,
+  catalogOf,
   RecomputeError,
   profileOf,
   publicUser,
@@ -146,6 +148,9 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const gameSource = { gamesDir: env.GAMES_DIR ? resolve(env.GAMES_DIR) : undefined, production: config.production };
   const games = await loadGames(gameSource, log);
   const registry = buildRegistry(games);
+  // 成就定義與上次不同（或從未記錄）就先重算，完成之後才接受結算（ACH-12）
+  const achievements = await ensureAchievements(db, catalogOf(registry));
+  if (achievements.recomputed) log.info('achievements recomputed', { progress: achievements.progressRows, addedUnlocks: achievements.addedUnlocks });
   const workers = env.BOT_WORKERS ?? 2;
   const bots = opts.bots ?? (workers > 0 ? new WorkerBotPool(workers, log, gameSource) : new InlineBotRunner(registry));
   const cipher = new SeedCipher(config.seedKey);

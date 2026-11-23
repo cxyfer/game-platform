@@ -150,3 +150,54 @@ describe('保存期限', () => {
     expect((await w.db.selectFrom('rating_events').select('match_id').execute()).length).toBe(2);
   });
 });
+
+describe('個人頁的成就', () => {
+  const find = (p: Awaited<ReturnType<typeof profile>>, id: string) => p.achievements.find((a) => a.id === id)!;
+
+  it('[ACH-09] 列出所有成就：已解鎖的級別有解鎖時間與對局，未解鎖的有目前進度與各級門檻', async () => {
+    const w = await world();
+    const [u, o] = await usersWithLadder(w, 2);
+    await settleNow(w, makeReport({ matchId: 'a', users: [u!, o!] }));
+    const p = await profile(w, u!);
+    expect(find(p, 'platform:games-played')).toMatchObject({
+      scope: 'platform',
+      gameId: null,
+      nameKey: 'ach.platform.games-played',
+      descriptionKey: 'ach.platform.games-played.desc',
+      progress: 1,
+      tiers: [
+        { threshold: 1, unlockedAt: w.clock.now(), matchId: 'a' },
+        { threshold: 10, unlockedAt: null, matchId: null },
+        { threshold: 100, unlockedAt: null, matchId: null },
+      ],
+    });
+    // 輸家：勝場數進度為 0，沒有任何解鎖
+    const loser = await profile(w, o!);
+    expect(find(loser, 'platform:wins')).toMatchObject({ progress: 0, tiers: [{ unlockedAt: null }, { unlockedAt: null }, { unlockedAt: null }] });
+    // 遊戲宣告的成就與平台成就並列
+    expect(p.achievements.map((a) => a.id)).toEqual(expect.arrayContaining(['platform:wins', 'platform:active-days', 'sample:winning-streak', 'sample:high-score']));
+    expect(find(p, 'sample:winning-streak')).toMatchObject({ scope: 'game', gameId: 'sample' });
+  });
+
+  it('[ACH-09] 連續型顯示目前的連續數：中斷後歸零，已解鎖的級別保留', async () => {
+    const w = await world();
+    const [u, o] = await usersWithLadder(w, 2);
+    for (const id of ['a', 'b']) await settleNow(w, makeReport({ matchId: id, users: [u!, o!] }));
+    let p = await profile(w, u!);
+    expect(find(p, 'sample:winning-streak')).toMatchObject({ progress: 2, tiers: [{ threshold: 2, matchId: 'b' }, { unlockedAt: null }, { unlockedAt: null }] });
+    expect(find(p, 'sample:winning-streak').tiers[0]!.unlockedAt).not.toBeNull();
+    await settleNow(w, makeReport({ matchId: 'c', users: [u!, o!], results: ['loss', 'win'] }));
+    p = await profile(w, u!);
+    expect(find(p, 'sample:winning-streak').progress).toBe(0);
+    expect(find(p, 'sample:winning-streak').tiers[0]!.unlockedAt).not.toBeNull();
+  });
+
+  it('[ACH-11a] 定義已經不存在的成就不顯示（解鎖紀錄仍保留）', async () => {
+    const w = await world();
+    const [u] = await usersWithLadder(w, 1);
+    await w.db.insertInto('achievement_unlocks').values({ user_id: u!, achievement_id: 'gone:thing', tier: 1, match_id: 'x', seq: 1, unlocked_at: 1 }).execute();
+    const p = await profile(w, u!);
+    expect(p.achievements.some((a) => a.id === 'gone:thing')).toBe(false);
+    expect((await w.db.selectFrom('achievement_unlocks').select('user_id').execute()).length).toBe(1);
+  });
+});

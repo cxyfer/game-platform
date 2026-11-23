@@ -501,3 +501,51 @@ describe('bot worker pool（P-BOT-01）', () => {
     }
   });
 });
+
+describe('成就的啟動補算（ACH-12）', () => {
+  it('[ACH-12] 啟動時補算既有的報告並記錄指紋；定義沒有改變時再次啟動不重算', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'platform-ach-'));
+    dirs.push(dir);
+    const url = `sqlite:${join(dir, 'test.db')}`;
+
+    const first = await boot(url);
+    const { db, identity } = first.server.ctx;
+    const a = await identity.createGuest();
+    const b = await identity.createGuest();
+    const seat = (n: number, userId: string, result: 'win' | 'loss') => ({ seat: n, participant: { kind: 'user' as const, userId }, result, team: `p${n}`, stats: { score: 2 - n } });
+    const report = (id: string) => ({
+      format: 1,
+      matchId: id,
+      gameId: 'sample',
+      rulesVersion: '1',
+      rulesetId: 'sample/solo@1',
+      options: {},
+      startedAt: 1000,
+      endedAt: 2000,
+      endReason: 'completed',
+      ranked: false,
+      ladder: null,
+      category: 'versus',
+      seats: [seat(0, a.id, 'win'), seat(1, b.id, 'loss')],
+    });
+    // 模擬部署前結算的報告：結算時沒有任何成就定義
+    await settle(db, report('m1'), { now: 7000, statKeys: () => sample.statKeys, catalog: [] });
+    expect(await db.selectFrom('achievement_progress').select('user_id').execute()).toEqual([]);
+    // 部署前的資料庫沒有指紋（第一次啟動時的空資料庫記下的指紋不算）
+    await db.deleteFrom('achievement_meta').execute();
+    await first.server.close();
+    servers.splice(servers.indexOf(first.server), 1);
+
+    const second = await boot(url);
+    const unlock = await second.server.ctx.db.selectFrom('achievement_unlocks').selectAll().where('user_id', '=', a.id).where('achievement_id', '=', 'platform:wins').executeTakeFirstOrThrow();
+    expect(unlock).toMatchObject({ tier: 1, match_id: 'm1', unlocked_at: 7000 });
+    expect((await second.server.ctx.db.selectFrom('achievement_meta').select('value').where('name', '=', 'fingerprint').executeTakeFirstOrThrow()).value).toMatch(/^[0-9a-f]{64}$/);
+
+    // 動手腳後再次啟動：定義沒有改變，所以不重算
+    await second.server.ctx.db.updateTable('achievement_progress').set({ state: '{"value":99}' }).where('user_id', '=', a.id).where('achievement_id', '=', 'platform:wins').execute();
+    await second.server.close();
+    servers.splice(servers.indexOf(second.server), 1);
+    const third = await boot(url);
+    expect(JSON.parse((await third.server.ctx.db.selectFrom('achievement_progress').select('state').where('user_id', '=', a.id).where('achievement_id', '=', 'platform:wins').executeTakeFirstOrThrow()).state)).toEqual({ value: 99 });
+  });
+});

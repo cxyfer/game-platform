@@ -137,3 +137,21 @@ test('[RATE-08] 個人頁從結算報告算出戰績：沒有對局時局數與�
   await expect(page.locator('.mini-stats--wrap')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('[ACH-09] 個人頁列出平台成就與遊戲宣告的成就，還沒有對局時每個成就都顯示進度 0 與各級門檻', async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.goto('/');
+  await expect(page.locator('.conn--open')).toBeAttached();
+  const me = (await (await page.request.get('/api/me')).json()) as { user: { id: string } };
+  const profile = (await (await page.request.get(`/api/users/${me.user.id}`)).json()) as { achievements: Array<{ id: string; progress: number; tiers: Array<{ unlockedAt: number | null }> }> };
+  expect(profile.achievements.map((a) => a.id)).toEqual(expect.arrayContaining(['platform:games-played', 'platform:active-days', 'sample:winning-streak']));
+  expect(profile.achievements.every((a) => a.progress === 0 && a.tiers.every((t) => t.unlockedAt === null))).toBe(true);
+
+  await page.goto(`/u/${me.user.id}`);
+  const streak = page.locator('[data-achievement="sample:winning-streak"]');
+  await expect(streak).toContainText('連勝');
+  await expect(streak).toContainText('進度 0 / 2');
+  await expect(streak.locator('.ach__tier')).toHaveCount(3);
+  await expect(page.locator('[data-achievement="platform:games-played"]')).toContainText('進度 0 / 1');
+  expect(errors).toEqual([]);
+});

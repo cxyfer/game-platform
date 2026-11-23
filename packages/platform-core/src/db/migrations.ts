@@ -364,7 +364,48 @@ const m0004: Migration = {
   },
 };
 
-export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004 };
+/**
+ * 0005：成就（ACH-01～14）。
+ * `achievement_progress`＝每位玩家每個成就的計數狀態；`achievement_unlocks`＝解鎖紀錄（每一級一列，不能只靠報告重建，ACH-11a）；
+ * `achievement_meta`＝目前成就定義的指紋（ACH-12）。不設外鍵：報告的座位也不對 `users` 設外鍵（外接報告可能帶平台還不認識的玩家 id，結算不能因此失敗）；休閒局的對局資料會被清除，報告與解鎖要保留。
+ */
+const m0005: Migration = {
+  async up(db: Kysely<any>) {
+    await db.schema
+      .createTable('achievement_progress')
+      .addColumn('user_id', 'text', (c) => c.notNull())
+      .addColumn('achievement_id', 'text', (c) => c.notNull())
+      .addColumn('state', 'text', (c) => c.notNull())
+      .addColumn('updated_seq', 'bigint', (c) => c.notNull())
+      .addPrimaryKeyConstraint('achievement_progress_pk', ['user_id', 'achievement_id'])
+      .execute();
+
+    await db.schema
+      .createTable('achievement_unlocks')
+      .addColumn('user_id', 'text', (c) => c.notNull())
+      .addColumn('achievement_id', 'text', (c) => c.notNull())
+      .addColumn('tier', 'integer', (c) => c.notNull())
+      .addColumn('match_id', 'text', (c) => c.notNull())
+      .addColumn('seq', 'bigint', (c) => c.notNull())
+      .addColumn('unlocked_at', 'bigint', (c) => c.notNull())
+      .addPrimaryKeyConstraint('achievement_unlocks_pk', ['user_id', 'achievement_id', 'tier'])
+      .execute();
+    await db.schema.createIndex('achievement_unlocks_match').on('achievement_unlocks').column('match_id').execute();
+
+    await db.schema
+      .createTable('achievement_meta')
+      .addColumn('name', 'text', (c) => c.primaryKey())
+      .addColumn('value', 'text', (c) => c.notNull())
+      .execute();
+  },
+  async down(db: Kysely<any>) {
+    await db.schema.dropTable('achievement_meta').execute();
+    await db.schema.dropTable('achievement_unlocks').execute();
+    await db.schema.dropTable('achievement_progress').execute();
+  },
+};
+
+export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005 };
 
 class InlineProvider implements MigrationProvider {
   async getMigrations() {

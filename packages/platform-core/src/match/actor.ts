@@ -11,10 +11,11 @@ import {
   type SeatInit,
   type Viewer,
 } from '@platform/game-sdk';
-import type { MatchSeatPublic, PendingPublic, PresenceSeat, RatingChange, ServerMsg } from '@platform/protocol';
+import type { AchievementNotice, MatchSeatPublic, PendingPublic, PresenceSeat, RatingChange, ServerMsg } from '@platform/protocol';
 import { BOT_BUDGET_MS, type BotRunner } from '../bots';
 import type { Db, MatchRow } from '../db/schema';
 import { ladderRef, startLadder, type LadderRef } from '../rating';
+import { catalogOf, type Unlock } from '../achievements';
 import { buildReport } from '../report';
 import { settleReport } from '../settlement';
 import type { AnyModule, GameRegistry, RegisteredGame } from '../registry';
@@ -498,6 +499,7 @@ export class MatchActor {
     const every = this.pacing.snapshotEvery;
     const snapshot = outcome || Math.floor(v / every) > Math.floor(this.version / every);
     let ratings: RatingChange[] | null = null;
+    let unlocks: Unlock[] = [];
     await this.deps.db.transaction().execute(async (tx) => {
       await tx.insertInto('match_commands').values(rows).execute();
       if (snapshot) await tx.insertInto('match_snapshots').values({ match_id: this.id, version: v, state: JSON.stringify(s) }).execute();
@@ -511,6 +513,7 @@ export class MatchActor {
         const settled = await settleReport(tx, this.reportFor(outcome, now), this.settleContext(now));
         // 休閒局沒有積分變化（null）；積分局即使全和局也是空陣列
         ratings = this.ladder ? settled.ratings : null;
+        unlocks = settled.unlocks;
       }
     });
 
@@ -528,7 +531,7 @@ export class MatchActor {
     }
     if (outcome) {
       this.broadcast(perVersion, fromVersion, v);
-      this.finish(outcome, ratings);
+      this.finish(outcome, ratings, unlocks);
       return { kind: 'ack', version: v };
     }
     // 先開窗口、自動略過與重設計時，再推播：玩家收到的 pending 一定是真的需要他決定的
@@ -816,7 +819,7 @@ export class MatchActor {
       await settleReport(tx, this.reportFor(null, now), this.settleContext(now));
     });
     this.deps.log.info('match aborted', { matchId: this.id, reason });
-    for (const x of this.subs.values()) x.sub.send({ type: 'match.end', matchId: this.id, status: 'aborted', outcome: null, ratings: null });
+    for (const x of this.subs.values()) x.sub.send({ type: 'match.end', matchId: this.id, status: 'aborted', outcome: null, ratings: null, achievements: [] });
     this.hooks.onEnded?.(this, 'aborted');
   }
 
@@ -839,13 +842,24 @@ export class MatchActor {
   }
 
   private settleContext(now: number) {
-    return { now, statKeys: (gameId: string, rulesVersion: string) => this.deps.registry.get(gameId, rulesVersion)?.module.statKeys };
+    return { now, statKeys: (gameId: string, rulesVersion: string) => this.deps.registry.get(gameId, rulesVersion)?.module.statKeys, catalog: catalogOf(this.deps.registry) };
   }
 
-  private finish(outcome: Outcome, ratings: RatingChange[] | null): void {
+  private finish(outcome: Outcome, ratings: RatingChange[] | null, unlocks: Unlock[]): void {
     this.status = 'finished';
     this.stopTimers();
-    for (const x of this.subs.values()) x.sub.send({ type: 'match.end', matchId: this.id, status: 'finished', outcome, ratings });
+    // 成就通知依每個連線的使用者個別組（ACH-10）：只含他自己的解鎖，內容取自解鎖紀錄
+    const catalog = new Map(catalogOf(this.deps.registry).map((e) => [e.id, e]));
+    const noticesOf = (userId: string | null): AchievementNotice[] =>
+      userId === null
+        ? []
+        : unlocks
+            .filter((u) => u.userId === userId)
+            .flatMap((u) => {
+              const e = catalog.get(u.achievementId);
+              return e ? [{ achievementId: e.id, scope: e.scope, gameId: e.gameId, nameKey: e.nameKey, tier: u.tier, tiers: e.tiers.length }] : [];
+            });
+    for (const x of this.subs.values()) x.sub.send({ type: 'match.end', matchId: this.id, status: 'finished', outcome, ratings, achievements: noticesOf(x.sub.userId) });
     this.hooks.onEnded?.(this, 'finished');
   }
 

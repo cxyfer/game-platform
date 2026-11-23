@@ -4,6 +4,7 @@ import { sampleBots } from '@sample/bots';
 import { sample } from '@sample/rules';
 import Database from 'better-sqlite3';
 import { Kysely, SqliteDialect } from 'kysely';
+import { catalogOf } from './achievements';
 import { InlineBotRunner } from './bots';
 import { migrate } from './db/migrations';
 import type { DB, Db } from './db/schema';
@@ -163,7 +164,7 @@ export function makeReport(spec: ReportSpec): MatchReport {
   };
 }
 
-export const settleCtx = (w: World): SettleContext => ({ now: w.clock.now(), statKeys: (gameId, rulesVersion) => w.registry.get(gameId, rulesVersion)?.module.statKeys });
+export const settleCtx = (w: World): SettleContext => ({ now: w.clock.now(), statKeys: (gameId, rulesVersion) => w.registry.get(gameId, rulesVersion)?.module.statKeys, catalog: catalogOf(w.registry) });
 
 /** 在自己的交易裡結算一份報告 */
 export const settleNow = (w: World, report: unknown) => w.db.transaction().execute((tx) => settleReport(tx, report, settleCtx(w)));

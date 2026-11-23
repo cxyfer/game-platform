@@ -1,6 +1,8 @@
 import { canonical, statProblems, describeStatProblem, type StatKeyDef } from '@platform/game-sdk';
 import { MATCH_REPORT_FORMAT, matchReport, type MatchReport, type RatingChange } from '@platform/protocol';
 import type { Db, Tx } from './db/schema';
+import { PLATFORM_ACHIEVEMENTS, type CatalogEntry, type Unlock } from './achievements';
+import { applyAchievements, unlocksOfMatch } from './achievements-store';
 import { applyRatings, ladderIdOf, ratingChangeOf } from './rating';
 import { nextSettlementSeq } from './sequence';
 
@@ -20,6 +22,8 @@ export interface SettleContext {
   now: number;
   /** 該遊戲在報告的規則版本宣告的統計鍵；遊戲或版本不存在時回傳 undefined（視為沒有宣告） */
   statKeys: (gameId: string, rulesVersion: string) => readonly StatKeyDef[] | undefined;
+  /** 成就目錄（平台成就加上各遊戲目前規則版本宣告的成就）；沒有提供時只有平台成就（ACH-01） */
+  catalog?: readonly CatalogEntry[];
 }
 
 export interface SettleResult {
@@ -28,6 +32,8 @@ export interface SettleResult {
   settledAt: number;
   /** 積分局的積分變化；休閒局、作廢局、全和局為空陣列 */
   ratings: RatingChange[];
+  /** 這場對局解鎖的成就（所有玩家），取自解鎖紀錄（ACH-10a） */
+  unlocks: Unlock[];
   /** 這份報告之前已經結算過（REPORT-05）：回傳的是原本的結果 */
   duplicate: boolean;
 }
@@ -37,7 +43,7 @@ export interface SettleResult {
  * 由呼叫端的交易整個回滾（REPORT-06）。步驟：
  * 1. 版本與格式（REPORT-10、REPORT-12）；2. 同一場對局只接受一份報告（REPORT-05）；3. 統計鍵（REPORT-04）；
  * 4. 取得結算序號（見 nextSettlementSeq，必須在讀積分之前）；5. 寫報告與座位投影；6. 寫積分（RATE-01）；
- * 7. 擴充點：成就（變更 5）在這裡、同一個交易內。
+ * 7. 成就（ACH-05）：同一個交易內、取得序號之後；回傳的解鎖內容取自解鎖紀錄（ACH-10a）。
  */
 export async function settleReport(tx: Tx, input: unknown, ctx: SettleContext): Promise<SettleResult> {
   if (typeof input !== 'object' || input === null || (input as { format?: unknown }).format !== MATCH_REPORT_FORMAT) {
@@ -95,7 +101,8 @@ export async function settleReport(tx: Tx, input: unknown, ctx: SettleContext): 
     .execute();
 
   const ratings = await applyRatings(tx, report, seq, ctx.now);
-  return { seq, settledAt: ctx.now, ratings, duplicate: false };
+  await applyAchievements(tx, report, seq, ctx.now, ctx.catalog ?? PLATFORM_ACHIEVEMENTS);
+  return { seq, settledAt: ctx.now, ratings, unlocks: await unlocksOfMatch(tx, report.matchId), duplicate: false };
 }
 
 /** 在自己的交易裡結算（測試與之後的伺服器之間 API 用；對局流程在自己的交易裡呼叫 settleReport） */
@@ -110,5 +117,5 @@ async function duplicateResult(tx: Tx, report: MatchReport, seq: number, settled
   const ratings = events
     .sort((a, b) => (order.get(a.user_id) ?? 0) - (order.get(b.user_id) ?? 0))
     .map((e) => ratingChangeOf(ladderId ?? e.ladder_id, { userId: e.user_id, muBefore: e.mu_before, sigmaBefore: e.sigma_before, muAfter: e.mu_after, sigmaAfter: e.sigma_after, gamesAfter: e.games_after }));
-  return { seq, settledAt, ratings, duplicate: true };
+  return { seq, settledAt, ratings, unlocks: await unlocksOfMatch(tx, report.matchId), duplicate: true };
 }

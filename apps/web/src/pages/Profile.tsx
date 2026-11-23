@@ -100,6 +100,34 @@ export function Profile({ userId }: { userId: string }) {
         {own && me && <AccountPanel me={me} />}
       </div>
 
+      {/* 成就（ACH-09）：每個成就的各級門檻與解鎖時間；還沒解鎖的顯示目前進度（連續型是目前的連續數） */}
+      <Panel title={t('profile.achievements')}>
+        <ul className="ach-list">
+          {p.achievements.map((a) => {
+            const next = a.tiers.find((x) => x.unlockedAt === null);
+            return (
+              <li key={a.id} className="ach" data-achievement={a.id}>
+                <div>
+                  <b>{t(a.nameKey)}</b> <span className="muted">{t(a.descriptionKey)}</span>
+                </div>
+                <ul className="ach__tiers">
+                  {a.tiers.map((x, i) => (
+                    <li
+                      key={x.threshold}
+                      className={x.unlockedAt !== null ? 'ach__tier is-unlocked' : 'ach__tier'}
+                      title={x.unlockedAt !== null ? t('ach.unlockedAt', { date: new Date(x.unlockedAt).toLocaleDateString(locale) }) : t('ach.locked')}
+                    >
+                      {t('ach.tier', { n: i + 1 })} · {x.threshold}
+                    </li>
+                  ))}
+                </ul>
+                <div className="muted num">{next ? t('ach.progress', { value: a.progress, next: next.threshold }) : t('ach.complete')}</div>
+              </li>
+            );
+          })}
+        </ul>
+      </Panel>
+
       <Panel title={t('profile.recent')}>
         {p.recent.length === 0 ? (
           <p className="muted">{t('common.empty')}</p>

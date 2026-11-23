@@ -2,7 +2,7 @@
 
 多款網路遊戲共用的平台，正式名稱 **DDDDD**（`PLATFORM_NAME` 可改）。從 Fogport 裡的 DDDDD 平台抽出（[ADR-0001](docs/adr/0001-extract-platform-from-fogport.md)）；規劃見 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
-伺服器權威的瀏覽器遊戲平台，提供訪客／會員登入、房間與快速配對、人機對戰、觀戰、聊天、賽後重播、積分與排行榜。遊戲以「遊戲套件」的形式在平台啟動時載入，平台本身不認識任何遊戲。
+伺服器權威的瀏覽器遊戲平台，提供訪客／會員登入、房間與快速配對、人機對戰、觀戰、聊天、賽後重播、積分與排行榜、成就。遊戲以「遊戲套件」的形式在平台啟動時載入，平台本身不認識任何遊戲。
 
 ## 快速開始（開發）
 
@@ -77,7 +77,7 @@ docker run -d -p 3000:3000 -v platform-data:/data -v "$PWD/dist/games:/app/games
 #   COPY dist/games/ /app/games/
 ```
 
-- 平台啟動時檢查每個套件：`format` 必須等於平台支援的版本（目前是 3；1 → 2 把座位快照的 `gender` 改成遊戲宣告的 `attributes`，2 → 3 要求對局結果的統計鍵由遊戲在 `statKeys` 宣告，舊套件要重新建置），目錄名稱必須等於遊戲 id，規則版本、規則組 id 與家族、統計鍵名稱必須是 1 到 64 個字元（統計鍵不可重複；隊伍代號與類別統計值同樣上限 64，測試工具會檢查）。不合格的套件會被跳過並記在 log（`game package skipped`），其他遊戲照常上架。
+- 平台啟動時檢查每個套件：`format` 必須等於平台支援的版本（目前是 4；1 → 2 把座位快照的 `gender` 改成遊戲宣告的 `attributes`，2 → 3 要求對局結果的統計鍵由遊戲在 `statKeys` 宣告，3 → 4 讓遊戲能用 `achievements` 宣告成就，舊套件都要重新建置），目錄名稱必須等於遊戲 id，規則版本、規則組 id 與家族、統計鍵名稱必須是 1 到 64 個字元（統計鍵不可重複；隊伍代號與類別統計值同樣上限 64，測試工具會檢查）。不合格的套件會被跳過並記在 log（`game package skipped`），其他遊戲照常上架。
 - 遊戲套件和平台跑在同一個行程、權限相同，只能放自己建置或信任的套件。
 - 拿掉遊戲的舊規則版本後，用那個版本開局、還沒結束的對局會在重啟時暫停。
 
@@ -136,5 +136,6 @@ docs/                ADR、ROADMAP、從 Fogport 帶來的舊文件（只當素�
 
 - `pnpm trace`：spec 裡每個需求編號至少有一個測試引用，測試標題裡方括號內的編號（例如 `[MATCH-10]`）必須存在於有效 spec。比較基準預設 `origin/main`，可用 `--base <ref>` 指定。
 - `pnpm contracts`：由 zod schema 重新產生 `contracts/`；`pnpm contracts:check` 檢查已提交的檔案與重新產生的結果相同。結算報告（`MatchReport`，格式版本 `format` 與遊戲套件的 `SDK_VERSION` 各自獨立）是戰績、積分與成就的唯一來源，外接遊戲伺服器之後依這份契約送報告。
+- 成就：平台成就（總局數、勝場、真人對戰勝場、玩過的遊戲數、活躍天數）與遊戲在 `GameModule.achievements` 宣告的成就，都只在對局結算時從報告算出（`openspec/specs/ach`）。平台啟動時若成就定義與上次不同（或從未記錄），會先從歷史報告重算再接受結算；重算與既有解鎖取聯集，不撤銷已解鎖的成就。
 - 積分重算：管理員 `POST /api/admin/ratings/recompute`（body `{ "apply": true }` 才寫入，預設只比對）依結算序號從歷史報告與換季紀錄重播；資料庫有沒有對應報告的舊積分紀錄時拒絕套用（409 `legacy-history`）。
 - CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）：`check`（型別檢查、測試、建置、`openspec validate --all --strict`、契約檔檢查、追溯檢查）、`e2e`、`docker`（兩個 target 的冒煙測試）三個 job，可以單獨重跑。

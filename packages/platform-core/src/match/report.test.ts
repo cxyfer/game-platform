@@ -3,7 +3,7 @@ import { sampleBots } from '@sample/bots';
 import { sample } from '@sample/rules';
 import { describe, expect, it } from 'vitest';
 import { nextSeason } from '../rating';
-import { guest, world, type World } from '../testkit';
+import { guest, Recorder, world, type World } from '../testkit';
 import type { Logger } from '../util';
 import type { MatchActor, MatchSeat, MatchSettings } from './actor';
 
@@ -247,5 +247,53 @@ describe('積分局結算', () => {
     if (result === 'win') expect(mine.mu_after).toBeGreaterThan(mine.mu_before);
     if (result === 'loss') expect(mine.mu_after).toBeLessThan(mine.mu_before);
     expect(events).toHaveLength(report.seats.every((s) => s.result === 'draw') ? 0 : 3);
+  });
+});
+
+describe('成就通知與計算時機', () => {
+  it('[ACH-10] 對局結束時每位玩家只收到自己解鎖的成就，觀戰者與作廢的對局收到空清單', async () => {
+    const w = await world(FAST);
+    const [a, b] = await humans(w, 2);
+    const m = await start(w, [human(0, a!), human(1, b!), bot(2)]);
+    const ra = new Recorder(a!);
+    const rb = new Recorder(b!);
+    const spectator = new Recorder(null);
+    for (const r of [ra, rb, spectator]) await m.subscribe(r);
+    await playOut(w, m);
+
+    const rows = await w.db.selectFrom('achievement_unlocks').selectAll().where('match_id', '=', m.id).execute();
+    const idsOf = (userId: string) => rows.filter((r) => r.user_id === userId).map((r) => `${r.achievement_id}#${r.tier}`).sort();
+    const noticeIds = (r: Recorder) => r.last('match.end')!.achievements.map((x) => `${x.achievementId}#${x.tier}`).sort();
+    expect(noticeIds(ra)).toEqual(idsOf(a!));
+    expect(noticeIds(rb)).toEqual(idsOf(b!));
+    expect(noticeIds(ra)).toContain('platform:games-played#1');
+    expect(noticeIds(rb)).toContain('platform:games-played#1');
+    expect(spectator.last('match.end')!.achievements).toEqual([]);
+    // 通知帶有顯示用的資訊：名稱 key、第幾級與總級數
+    expect(ra.last('match.end')!.achievements.find((x) => x.achievementId === 'platform:games-played')).toMatchObject({ scope: 'platform', gameId: null, nameKey: 'ach.platform.games-played', tier: 1, tiers: 3 });
+  });
+
+  it('[ACH-10] 作廢的對局：通知是空清單', async () => {
+    const w = await world(FAST);
+    const [a, b, c] = await humans(w, 3);
+    const m = await start(w, [human(0, a!), human(1, b!), human(2, c!)]);
+    const r = new Recorder(a!);
+    await m.subscribe(r);
+    await m.abort('abandoned');
+    expect(r.last('match.end')).toMatchObject({ status: 'aborted', achievements: [] });
+  });
+
+  it('[ACH-05] 對局進行中不計算成就；結束的那個交易才寫入', async () => {
+    const w = await world(FAST);
+    const [a, b] = await humans(w, 2);
+    const m = await start(w, [human(0, a!), human(1, b!), bot(2)]);
+    expect(await w.db.selectFrom('achievement_progress').select('user_id').execute()).toEqual([]);
+    for (const s of m.humanSeats) await m.setConnected(s.userId!, false);
+    for (let i = 0; i < 3000 && m.status === 'playing'; i++) {
+      await w.clock.advance(1_000);
+      if (m.status === 'playing') expect(await w.db.selectFrom('achievement_unlocks').select('user_id').execute()).toEqual([]);
+    }
+    expect(m.status).toBe('finished');
+    expect((await w.db.selectFrom('achievement_progress').select('user_id').execute()).length).toBeGreaterThan(0);
   });
 });

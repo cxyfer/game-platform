@@ -216,6 +216,31 @@ export interface PlatformCountersTable {
   value: number;
 }
 
+/** 每位玩家每個成就的計數狀態（ACH-02）；`state` 是 `AchState` 的 JSON */
+export interface AchievementProgressTable {
+  user_id: string;
+  /** 全平台識別字：`platform:<id>` 或 `<遊戲 id>:<id>`（ACH-01） */
+  achievement_id: string;
+  state: string;
+  updated_seq: number;
+}
+
+/** 解鎖紀錄（ACH-07）：每一級一列；重算時與歷史取聯集，不撤銷（ACH-11a） */
+export interface AchievementUnlocksTable {
+  user_id: string;
+  achievement_id: string;
+  tier: number;
+  match_id: string;
+  seq: number;
+  unlocked_at: number;
+}
+
+/** 成就的中繼資料；`fingerprint` 是目前成就定義的指紋（ACH-12） */
+export interface AchievementMetaTable {
+  name: string;
+  value: string;
+}
+
 export interface ChatMessagesTable {
   id: string;
   room_id: string;
@@ -266,6 +291,9 @@ export interface DB {
   report_seats: ReportSeatsTable;
   season_changes: SeasonChangesTable;
   platform_counters: PlatformCountersTable;
+  achievement_progress: AchievementProgressTable;
+  achievement_unlocks: AchievementUnlocksTable;
+  achievement_meta: AchievementMetaTable;
   chat_messages: ChatMessagesTable;
   reports: ReportsTable;
   audit_log: AuditLogTable;

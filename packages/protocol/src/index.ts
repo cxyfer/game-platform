@@ -189,6 +189,8 @@ export type ServerMsg =
       status: 'finished' | 'aborted';
       outcome: unknown | null;
       ratings: RatingChange[] | null;
+      /** 收到這則訊息的玩家在這場對局解鎖的成就（ACH-10）；觀戰者與作廢的對局是空陣列 */
+      achievements: AchievementNotice[];
     }
   | {
       type: 'chat';
@@ -276,6 +278,28 @@ export interface LeaderboardRow {
   sigma: number;
 }
 
+/** 對局結束時通知玩家的一筆成就解鎖（ACH-10）；`nameKey` 是 i18n key（平台成就在前端，遊戲成就在遊戲前端） */
+export interface AchievementNotice {
+  achievementId: string;
+  scope: 'platform' | 'game';
+  gameId: string | null;
+  nameKey: string;
+  /** 解鎖的是第幾級（從 1 起）與該成就總共幾級 */
+  tier: number;
+  tiers: number;
+}
+
+/** 個人頁的一個成就（ACH-09）：目前進度與各級的解鎖；連續型的進度是目前的連續數 */
+export interface ProfileAchievement {
+  id: string;
+  scope: 'platform' | 'game';
+  gameId: string | null;
+  nameKey: string;
+  descriptionKey: string;
+  progress: number;
+  tiers: Array<{ threshold: number; unlockedAt: number | null; matchId: string | null }>;
+}
+
 export interface ProfileResponse {
   user: UserPublic;
   /** 不含作廢的對局（REPORT-08） */
@@ -283,6 +307,8 @@ export interface ProfileResponse {
   /** 遊戲宣告的每個類別統計鍵、每個值的局數與勝場（RATE-08）；沒有宣告類別鍵的遊戲沒有分項 */
   byStat: Array<{ gameId: string; key: string; labelKey: string; values: Record<string, { games: number; wins: number }> }>;
   ratings: Array<{ ladderId: string; family: string; season: string; score: number; games: number; provisional: boolean }>;
+  /** 目前載入的所有成就（含還沒有進度的）；定義已經不存在的成就不列出（ACH-11a） */
+  achievements: ProfileAchievement[];
   /** 最近 20 場，含作廢的對局（`status` 為 `aborted`，沒有結果） */
   recent: Array<{
     matchId: string;

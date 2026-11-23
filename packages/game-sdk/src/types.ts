@@ -55,6 +55,36 @@ export interface StatKeyDef {
 
 export type StatValue = string | number;
 
+/** 成就看的對局分類（REPORT-07、ACH-04）：`versus`＝至少兩位真人且沒有電腦座位，`other`＝其餘 */
+export type AchievementCategory = 'versus' | 'other';
+
+/** 成就計數器的條件（SDK-08）：座位的結果，或類別統計鍵等於某值 */
+export type AchievementCondition = { result: 'win' | 'loss' | 'draw' } | { stat: string; equals: string };
+
+/**
+ * 遊戲宣告的成就計數器（SDK-08）：
+ * `count`＝符合條件（沒有條件就是每局）的對局數；`sum`＝數值統計鍵逐局加總；`best`＝數值統計鍵的單局最大值；
+ * `streak`＝連續符合條件的對局數。去重型（玩過的遊戲數、活躍天數）只有平台成就能用，不在遊戲可宣告的範圍內。
+ */
+export type AchievementCounter =
+  | { kind: 'count'; when?: AchievementCondition }
+  | { kind: 'sum'; stat: string }
+  | { kind: 'best'; stat: string }
+  | { kind: 'streak'; when: AchievementCondition };
+
+/**
+ * 遊戲宣告的成就（SDK-08）。`id` 在遊戲內唯一，全平台識別字是 `<遊戲 id>:<id>`；
+ * `nameKey`、`descriptionKey` 是 i18n key（放在遊戲前端的 messages）；`tiers` 是由小到大的正數門檻，每一級各自解鎖。
+ */
+export interface AchievementDef {
+  id: string;
+  nameKey: string;
+  descriptionKey: string;
+  categories: readonly AchievementCategory[];
+  counter: AchievementCounter;
+  tiers: readonly number[];
+}
+
 export interface RulesetDef {
   /** 例如 'sample/solo@1' */
   id: string;
@@ -121,6 +151,8 @@ export interface GameModule<S, C, V, E> {
   playerFields?: readonly PlayerFieldDef[];
   /** 選用：宣告對局結果會回報哪些統計鍵（SDK-07）；沒有宣告就不能帶任何統計 */
   statKeys?: readonly StatKeyDef[];
+  /** 遊戲成就（SDK-08）；計數器引用的統計鍵必須是 `statKeys` 宣告過的 */
+  achievements?: readonly AchievementDef[];
   commandSchema: ZodType<C>;
 
   /**
