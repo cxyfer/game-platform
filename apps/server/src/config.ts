@@ -33,6 +33,8 @@ const schema = z.object({
   MAIL_TO_LOG: z.stringbool().optional(),
   /** 已驗證的這些 Email 會被設成管理員（逗號分隔） */
   ADMIN_EMAILS: z.string().default(''),
+  /** 這些 OAuth 帳號會被設成管理員（逗號分隔，每項 `google:<穩定 id>` 或 `discord:<穩定 id>`，ID-12b） */
+  ADMIN_OAUTH: z.string().default(''),
   /** 在反向代理後面時，信任 X-Forwarded-For 取得用戶端 IP */
   TRUST_PROXY: z.stringbool().default(false),
   /** 限流額度的倍率（訪客建立、登入類、建房、檢舉、WebSocket 連線）；預設 1。端到端測試全部來自同一個 IP，要調高 */
@@ -62,7 +64,32 @@ export interface Config {
   secureCookies: boolean;
   seedKey: string;
   adminEmails: string[];
+  /** 管理員 OAuth 帳號：provider 與憑證的 subject（ID-12b） */
+  adminOAuth: AdminOAuth[];
   mailToLog: boolean;
+}
+
+export interface AdminOAuth {
+  provider: 'google' | 'discord';
+  subject: string;
+}
+
+/**
+ * 解析 `ADMIN_OAUTH`（design Decision 10）：逐項 trim、空項目忽略；以第一個 `:` 切開，
+ * provider 只接受小寫的 google、discord，id 不可為空。格式錯誤就丟錯，讓啟動失敗（ID-12b）
+ */
+function parseAdminOAuth(raw: string): AdminOAuth[] {
+  const out: AdminOAuth[] = [];
+  for (const item of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const at = item.indexOf(':');
+    const provider = at < 0 ? item : item.slice(0, at);
+    const subject = at < 0 ? '' : item.slice(at + 1);
+    if ((provider !== 'google' && provider !== 'discord') || !subject) {
+      throw new Error(`invalid environment: ADMIN_OAUTH: "${item}" must be google:<id> or discord:<id>`);
+    }
+    out.push({ provider, subject });
+  }
+  return out;
 }
 
 export function loadConfig(raw: NodeJS.ProcessEnv = process.env): Config {
@@ -81,6 +108,7 @@ export function loadConfig(raw: NodeJS.ProcessEnv = process.env): Config {
     secureCookies: publicOrigin.startsWith('https://'),
     seedKey: resolveSeedKey(env, production),
     adminEmails: env.ADMIN_EMAILS.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    adminOAuth: parseAdminOAuth(env.ADMIN_OAUTH),
     mailToLog: env.MAIL_TO_LOG ?? !production,
   };
 }

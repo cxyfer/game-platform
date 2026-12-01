@@ -15,7 +15,7 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
 - [x] B3 先寫失敗的測試：[ID-04g] 到期、重複與同時使用；[ID-04h] 連結的 Email 已不在帳號上時無效且不動任何東西；[ID-04o] 未驗證且帳號還有其他憑證時不寄重設信（Email 先或 Google 先都一樣）；[ID-04t] 寄信後才綁 Google，使用連結時無效、Email 仍未驗證、不授予管理員，並測與重設交錯的 OAuth 綁定回 `oauth-failed`；[ID-04j] 密碼比對通過後、發出 session 前完成重設，那個登入回 `bad-credentials` 且沒有有效 session（以可暫停的假 hasher 製造時序）；再改重設密碼、登入與 OAuth 綁定（Decision 3、4、4a）
 - [x] B4 先寫失敗的測試：[ID-04c][ID-04d][ID-04e][ID-06] 以直接寫入資料庫建立升級前的未驗證憑證：完成驗證時取代它、驗證完成前原持有人仍可登入、舊的驗證與重設連結失效、沒有憑證時降回訪客、已驗證時拒絕申請；回 `credential-taken` 時 token 已消耗（再開一次回 `bad-token`）；原持有人進行中的舊密碼登入回 `bad-credentials`。再實作完成驗證的取代（Decision 3、5，依 id 順序鎖住雙方）。另加以環境變數（例如 `PG_TEST_URL`）開啟、沒有時略過的 Postgres 選用測試：完成驗證與原持有人的 OAuth 綁定交錯、重設與密碼登入交錯
 - [x] B5 先寫失敗的測試：[ID-04f] 其他身分開啟時回 `verify-wrong-user` 且不消耗、本人開啟才成功、複製舊 cookie 的人重新申請被拒、升級前的 `verify` 連結也只對所屬使用者生效；[ID-04p] `next` 只接受站內路徑（共用檢查函式的單元測試，加上 Email 登入與 OAuth callback 的導回）；再改 `/api/auth/verify`、前端註冊頁（顯示「請到信箱開啟驗證連結，若沒收到稍後可重寄」）、個人頁（等待驗證與重寄）、驗證頁（成功後停止即時連線再 `sessionChanged()`）與登入頁（Decision 5、6、7）
-- [ ] B6 先寫失敗的測試：[ID-12] 驗證後、以重設完成驗證後成為管理員；[ID-12b] 只開 OAuth 時以設定的 Google 帳號登入成為管理員、其他帳號不是、格式錯誤的設定讓啟動失敗；[ID-12a] 從設定移除後重啟降級、手動授予者重啟後降級、OAuth 管理員重啟後保留、兩個設定都為空時重啟後沒有管理員；再加 `ADMIN_OAUTH` 設定、拆成單向授予與啟動時降級、無寄信設定時的 warn（Decision 10）
+- [x] B6 先寫失敗的測試：[ID-12] 驗證後、以重設完成驗證後成為管理員；[ID-12b] 只開 OAuth 時以設定的 Google 帳號登入成為管理員、其他帳號不是、格式錯誤的設定讓啟動失敗；[ID-12a] 從設定移除後重啟降級、手動授予者重啟後降級、OAuth 管理員重啟後保留、兩個設定都為空時重啟後沒有管理員；再加 `ADMIN_OAUTH` 設定、拆成單向授予與啟動時降級、無寄信設定時的 warn（Decision 10）
 
 ## C. session、OAuth、限流
 

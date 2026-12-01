@@ -222,18 +222,39 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   });
   if (recovered.length) log.info('matches recovered', { count: recovered.length });
 
-  async function syncAdmins(): Promise<void> {
-    if (!config.adminEmails.length) return;
-    const rows = await db
+  // ─── 管理員同步（design Decision 10）：ADMIN_EMAILS 與 ADMIN_OAUTH 是唯一來源 ───
+
+  const hasAdminSettings = config.adminEmails.length > 0 || config.adminOAuth.length > 0;
+  /**
+   * 管理員集合的 user_id 子查詢：已驗證且 Email 在 ADMIN_EMAILS 內的密碼憑證（ID-12），
+   * 或 (type, subject) 在 ADMIN_OAUTH 內的 OAuth 憑證（ID-12b）。只對非空的設定組條件，不產生空的 IN ()；
+   * 呼叫前要先確認 hasAdminSettings
+   */
+  const adminUserIds = () =>
+    db
       .selectFrom('credentials')
       .select('user_id')
-      .where('type', '=', 'password')
-      .where('subject', 'in', config.adminEmails)
-      .where('verified_at', 'is not', null)
-      .execute();
-    if (rows.length) await db.updateTable('users').set({ role: 'admin' }).where('id', 'in', rows.map((r) => r.user_id)).execute();
+      .where((eb) => {
+        const any = [];
+        if (config.adminEmails.length) {
+          any.push(eb.and([eb('type', '=', 'password'), eb('subject', 'in', config.adminEmails), eb('verified_at', 'is not', null)]));
+        }
+        for (const o of config.adminOAuth) any.push(eb.and([eb('type', '=', o.provider), eb('subject', '=', o.subject)]));
+        return eb.or(any);
+      });
+  /** 單向授予：把集合內的使用者設為管理員。啟動、Email 驗證、重設密碼、OAuth 登入或綁定成功後執行 */
+  async function grantAdmins(): Promise<void> {
+    if (!hasAdminSettings) return;
+    await db.updateTable('users').set({ role: 'admin' }).where('role', '!=', 'admin').where('id', 'in', adminUserIds()).execute();
   }
-  await syncAdmins();
+  /** 降級（ID-12a）：不在集合內的管理員設回一般使用者；只在啟動時執行。兩個設定都為空時降級所有管理員 */
+  async function demoteAdmins(): Promise<void> {
+    const q = db.updateTable('users').set({ role: 'user' }).where('role', '=', 'admin');
+    await (hasAdminSettings ? q.where('id', 'not in', adminUserIds()) : q).execute();
+  }
+  if (config.adminEmails.length && !mailer) log.warn('ADMIN_EMAILS 在沒有寄信設定時無法生效（Email 無法驗證）');
+  await grantAdmins();
+  await demoteAdmins();
 
   /**
    * 使用者所有的 session 已被主動撤銷（重設密碼，design Decision 4 第 7 步）：關閉他所有的即時連線。
@@ -516,7 +537,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     const u = need(c);
     const { token } = await body(c, z.strictObject({ token: z.string().min(10).max(200) }));
     const r = await identity.verifyEmail(u.id, token);
-    await syncAdmins();
+    await grantAdmins();
     if (r.purpose === 'register') {
       await rotate(c, r.userId);
       // commit 之後更新完成者與被取代（可能降回訪客，ID-04e）的原持有人的即時連線身分
@@ -548,9 +569,9 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     limit(authLimit, ipOf(c));
     const b = await body(c, z.strictObject({ token: z.string().min(10).max(200), password: credentialsBody.shape.password }));
     const userId = await identity.resetPassword(b.token, b.password);
-    // commit 之後（design Decision 4 第 7 步）：關閉他所有的即時連線，並執行管理員的單向授予（重設也證明了信箱，Decision 10；B6 改成單向授予）
+    // commit 之後（design Decision 4 第 7 步）：關閉他所有的即時連線，並執行管理員的單向授予（重設也證明了信箱，Decision 10）
     sessionsRevoked(userId);
-    await syncAdmins();
+    await grantAdmins();
     return c.json({ ok: true });
   });
 
@@ -605,6 +626,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     try {
       const who = await oauth[p]!.complete(code, saved.verifier);
       const user = await identity.oauthComplete(current, p, who.subject, who.displayName, saved.mode);
+      // OAuth 登入或綁定成功：執行管理員的單向授予（ID-12b）
+      await grantAdmins();
       await rotate(c, user.id);
       hub.updateUser(publicUser(user));
       return back(saved.mode === 'bind' ? `/profile?bound=${p}` : '/');

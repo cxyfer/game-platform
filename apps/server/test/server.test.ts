@@ -474,6 +474,15 @@ async function startOAuth(client: Client, provider = 'google') {
 const countRows = async (db: PlatformServer['ctx']['db'], table: 'users' | 'credentials' | 'sessions') =>
   Number((await db.selectFrom(table).select(sql<number>`count(*)`.as('n')).executeTakeFirstOrThrow()).n);
 
+/** 為某位使用者寫入升級前留下、未驗證的密碼憑證（直接寫資料庫，密碼 legacy-pass），並把他設成會員 */
+async function addLegacyEmail(db: PlatformServer['ctx']['db'], userId: string, email: string) {
+  await db
+    .insertInto('credentials')
+    .values({ id: randomUUID(), user_id: userId, type: 'password', subject: email, secret_hash: await fakeHasher.hash('legacy-pass'), verified_at: null, created_at: Date.now() })
+    .execute();
+  await db.updateTable('users').set({ kind: 'member' }).where('id', '=', userId).execute();
+}
+
 describe('身分的既有行為（ID-01～ID-10，harden-login A1）', () => {
   it('[ID-01] 首次造訪自動建立訪客與 session；再次造訪沿用同一位使用者，不建立新使用者', async () => {
     const { server, base } = await boot();
@@ -775,15 +784,6 @@ describe('完成註冊驗證時取代他人未驗證的同 Email 憑證（ID-04c
 });
 
 describe('重設密碼（ID-04o、ID-04t，harden-login B3）', () => {
-  /** 以 Client 目前的 session 使用者寫入升級前留下、未驗證的密碼憑證（直接寫資料庫） */
-  async function addLegacyEmail(db: PlatformServer['ctx']['db'], userId: string, email: string) {
-    await db
-      .insertInto('credentials')
-      .values({ id: randomUUID(), user_id: userId, type: 'password', subject: email, secret_hash: await fakeHasher.hash('legacy-pass'), verified_at: null, created_at: Date.now() })
-      .execute();
-    await db.updateTable('users').set({ kind: 'member' }).where('id', '=', userId).execute();
-  }
-
   it('[ID-04o] 帳號已有 Google 的未驗證 typo@example.com：重設請求的回應與一般 Email、不存在的 Email 相同，但沒有寄出重設信', async () => {
     const google = fakeOAuth({ subject: 'g-a', displayName: null });
     const { server, base, mailer } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
@@ -865,6 +865,160 @@ describe('重設密碼（ID-04o、ID-04t，harden-login B3）', () => {
     const creds = await server.ctx.db.selectFrom('credentials').select('type').where('user_id', '=', aUser.id).execute();
     expect(creds).toEqual([{ type: 'password' }]);
     expect((await new Client(base).req('POST', '/api/auth/login', { email: 'v@example.com', password: 'owner-password' })).json.user.id).toBe(aUser.id);
+  });
+});
+
+describe('管理員同步（ID-12、ID-12a、ID-12b，harden-login B6）', () => {
+  /** 能否使用管理員功能：以只給管理員的端點判斷（200＝可以、403＝不行） */
+  const adminStatus = async (c: Client) => (await c.req('GET', '/api/admin/stats')).status;
+
+  /** 假的 Google：以授權碼當作穩定 id，讓不同瀏覽器能以不同帳號登入 */
+  const googleByCode: OAuthProvider = {
+    authorizationURL(state) {
+      const u = new URL('https://accounts.example/authorize');
+      u.searchParams.set('state', state);
+      return u;
+    },
+    async complete(code) {
+      return { subject: code, displayName: null };
+    },
+  };
+
+  /** 訪客以 Google 帳號 subject 登入（login 模式），回傳 Client */
+  async function googleLogin(base: string, subject: string) {
+    const c = new Client(base);
+    await c.req('POST', '/api/session', {});
+    const { state } = await startOAuth(c);
+    const done = await c.req('GET', `/api/auth/oauth/google/callback?code=${encodeURIComponent(subject)}&state=${state}`);
+    expect(done.headers.get('location')).toBe(`${ORIGIN}/`);
+    return c;
+  }
+
+  /** 以檔案型 SQLite 啟動，restart 時關掉目前的伺服器、在同一個資料庫上以新設定再啟動一次 */
+  async function bootFile(extra: Record<string, string>, serverOpts: Partial<Parameters<typeof createPlatformServer>[0]> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'platform-admin-'));
+    dirs.push(dir);
+    const url = `sqlite:${join(dir, 'test.db')}`;
+    const first = await boot(url, extra, serverOpts);
+    const restart = async (next: Record<string, string>) => {
+      await first.server.close();
+      servers.splice(servers.indexOf(first.server), 1);
+      return boot(url, next);
+    };
+    return { ...first, restart };
+  }
+
+  const adminCount = async (db: PlatformServer['ctx']['db']) =>
+    Number((await db.selectFrom('users').select(sql<number>`count(*)`.as('n')).where('role', '=', 'admin').executeTakeFirstOrThrow()).n);
+
+  it('[ID-12] 管理員 Email 為 admin@example.com：訪客以它申請註冊後還不能使用管理員功能，完成驗證後可以', async () => {
+    const { base, mailer } = await boot('sqlite::memory:', { ADMIN_EMAILS: 'admin@example.com' });
+    const c = new Client(base);
+    await c.req('POST', '/api/session', {});
+    expect((await c.req('POST', '/api/auth/register', { email: 'admin@example.com', password: 'correct horse' })).status).toBe(200);
+    expect(await adminStatus(c)).toBe(403);
+    expect((await c.req('POST', '/api/auth/verify', { token: mailer.tokenFor('admin@example.com') })).status).toBe(200);
+    expect(await adminStatus(c)).toBe(200);
+  });
+
+  it('[ID-12] 會員只有升級前留下、未驗證的 admin@example.com：用寄到該信箱的連結重設密碼並重新登入後可以使用管理員功能', async () => {
+    const { server, base, mailer } = await boot('sqlite::memory:', { ADMIN_EMAILS: 'admin@example.com' });
+    const a = new Client(base);
+    const aUser = (await a.req('POST', '/api/session', {})).json.user;
+    await addLegacyEmail(server.ctx.db, aUser.id, 'admin@example.com');
+    const before = new Client(base);
+    expect((await before.req('POST', '/api/auth/login', { email: 'admin@example.com', password: 'legacy-pass' })).json.user.id).toBe(aUser.id);
+    expect(await adminStatus(before)).toBe(403);
+    expect((await new Client(base).req('POST', '/api/auth/reset-request', { email: 'admin@example.com' })).status).toBe(200);
+    expect((await new Client(base).req('POST', '/api/auth/reset', { token: mailer.tokenFor('admin@example.com'), password: 'new password' })).status).toBe(200);
+    const after = new Client(base);
+    expect((await after.req('POST', '/api/auth/login', { email: 'admin@example.com', password: 'new password' })).json.user.id).toBe(aUser.id);
+    expect(await adminStatus(after)).toBe(200);
+  });
+
+  it('[ID-12b] 沒有寄信設定、管理員 OAuth 為 google:g-1：以 Google g-1 登入的訪客可以使用管理員功能，以其他 Google 帳號登入的人不行', async () => {
+    const { base } = await boot('sqlite::memory:', { ADMIN_OAUTH: 'google:g-1' }, { mailer: null, oauth: { google: googleByCode } });
+    expect((await new Client(base).req('GET', '/api/config')).json.email).toBe(false);
+    const admin = await googleLogin(base, 'g-1');
+    expect(await adminStatus(admin)).toBe(200);
+    const other = await googleLogin(base, 'g-2');
+    expect(await adminStatus(other)).toBe(403);
+  });
+
+  it('[ID-12b] 管理員 OAuth 設定為 facebook:x 或缺少穩定 id：伺服器啟動失敗並指出 ADMIN_OAUTH', async () => {
+    for (const bad of ['facebook:x', 'google:', 'google']) {
+      await expect(boot('sqlite::memory:', { ADMIN_OAUTH: bad })).rejects.toThrow(/ADMIN_OAUTH/);
+    }
+  });
+
+  it('ADMIN_OAUTH 的解析：逐項 trim、忽略空項目、以第一個冒號切開；大寫的 provider 視為格式錯誤', () => {
+    const base = { NODE_ENV: 'test', PUBLIC_ORIGIN: ORIGIN };
+    expect(loadConfig(base).adminOAuth).toEqual([]);
+    expect(loadConfig({ ...base, ADMIN_OAUTH: ' google:g-1 , ,discord:d:2,' }).adminOAuth).toEqual([
+      { provider: 'google', subject: 'g-1' },
+      { provider: 'discord', subject: 'd:2' },
+    ]);
+    expect(() => loadConfig({ ...base, ADMIN_OAUTH: 'Google:g-1' })).toThrow(/ADMIN_OAUTH/);
+    expect(() => loadConfig({ ...base, ADMIN_OAUTH: ':g-1' })).toThrow(/ADMIN_OAUTH/);
+  });
+
+  it('ADMIN_EMAILS 不為空但沒有寄信設定時，啟動 log 記一筆 warn；有寄信設定時不記', async () => {
+    const warns: string[] = [];
+    const log = { ...silentLogger, warn: (msg: string) => void warns.push(msg) };
+    await boot('sqlite::memory:', { ADMIN_EMAILS: 'admin@example.com' }, { mailer: null, log });
+    expect(warns.filter((m) => m.includes('ADMIN_EMAILS'))).toHaveLength(1);
+    warns.length = 0;
+    await boot('sqlite::memory:', { ADMIN_EMAILS: 'admin@example.com' }, { log });
+    await boot('sqlite::memory:', {}, { mailer: null, log });
+    expect(warns.filter((m) => m.includes('ADMIN_EMAILS'))).toEqual([]);
+  });
+
+  it('[ID-12a] admin@example.com 原本在管理員 Email 設定中且是管理員：設定改為不含它並重新啟動後，他不再能使用管理員功能', async () => {
+    const first = await bootFile({ ADMIN_EMAILS: 'admin@example.com' });
+    const { client } = await verifiedEmailMember(first.base, first.mailer, { email: 'admin@example.com' });
+    expect(await adminStatus(client)).toBe(200);
+    const second = await first.restart({ ADMIN_EMAILS: 'someone-else@example.com' });
+    const again = new Client(second.base);
+    again.cookie = client.cookie;
+    expect((await again.req('GET', '/api/me')).json.user).toMatchObject({ kind: 'member', emailVerified: true });
+    expect(await adminStatus(again)).toBe(403);
+  });
+
+  it('[ID-12a] 角色被直接在資料庫改成管理員、Email 與 OAuth 帳號都不在設定中：同一次啟動內仍是管理員，重新啟動後變回一般使用者', async () => {
+    const settings = { ADMIN_EMAILS: 'admin@example.com', ADMIN_OAUTH: 'google:g-1' };
+    const first = await bootFile(settings);
+    const { client, guest } = await verifiedEmailMember(first.base, first.mailer, { email: 'manual@example.com' });
+    await first.server.ctx.db.updateTable('users').set({ role: 'admin' }).where('id', '=', guest.id).execute();
+    expect(await adminStatus(client)).toBe(200);
+    const second = await first.restart(settings);
+    const again = new Client(second.base);
+    again.cookie = client.cookie;
+    expect(await adminStatus(again)).toBe(403);
+    expect(await adminCount(second.server.ctx.db)).toBe(0);
+  });
+
+  it('[ID-12a] 管理員 Email 設定為空、管理員 OAuth 為 google:g-1，綁定 g-1 的使用者是管理員：重新啟動後他仍是管理員', async () => {
+    const settings = { ADMIN_OAUTH: 'google:g-1' };
+    const first = await bootFile(settings, { oauth: { google: googleByCode } });
+    const admin = await googleLogin(first.base, 'g-1');
+    expect(await adminStatus(admin)).toBe(200);
+    const second = await first.restart(settings);
+    const again = new Client(second.base);
+    again.cookie = admin.cookie;
+    expect(await adminStatus(again)).toBe(200);
+  });
+
+  it('[ID-12a] 有一位管理員，兩個管理員設定都改為空：重新啟動後系統中沒有任何管理員', async () => {
+    const first = await bootFile({ ADMIN_EMAILS: 'admin@example.com', ADMIN_OAUTH: 'google:g-1' }, { oauth: { google: googleByCode } });
+    const { client } = await verifiedEmailMember(first.base, first.mailer, { email: 'admin@example.com' });
+    const oauthAdmin = await googleLogin(first.base, 'g-1');
+    expect(await adminStatus(client)).toBe(200);
+    expect(await adminStatus(oauthAdmin)).toBe(200);
+    const second = await first.restart({});
+    expect(await adminCount(second.server.ctx.db)).toBe(0);
+    const again = new Client(second.base);
+    again.cookie = client.cookie;
+    expect(await adminStatus(again)).toBe(403);
   });
 });
 
