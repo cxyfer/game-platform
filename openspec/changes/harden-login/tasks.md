@@ -6,7 +6,7 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
 
 - [x] A0 測試設施：`apps/server/test/server.test.ts` 的 Outbox 記錄 `{ to, subject, text }`，提供依收件人取信與取 token 的方法（比照 core testkit 的 OutboxMailer）；可注入「不會回應」的 mailer；限流相關測試以 `RATE_LIMIT_SCALE` 調低額度，或每次用不同 Email，避開 ID-09a 的延遲
 - [x] A1 遷移 ID-01～10 中屬於既有行為的需求：把現有測試加上編號，缺的補測試。涵蓋 [ID-01][ID-01a][ID-01b][ID-02][ID-02a][ID-02b][ID-03][ID-03a][ID-03c][ID-03d][ID-04a][ID-04i][ID-04k][ID-04m][ID-04n][ID-06][ID-06a][ID-07a][ID-07b][ID-08][ID-08a][ID-09][ID-09a][ID-10]
-- [ ] A2 舊文件標註已遷移：`platform/SPEC.md` §3（P-ID-01～10）、`DECISIONS.md` D-PLAT-20、`platform/API.md` §2「身分」；更新 `docs/legacy/fogport/README.md` 的遷移狀態表；直接改寫主 spec `openspec/specs/id/spec.md` 的 Purpose
+- [x] A2 舊文件標註已遷移：`platform/SPEC.md` §3（P-ID-01～10）、`DECISIONS.md` D-PLAT-20、`platform/API.md` §2「身分」；更新 `docs/legacy/fogport/README.md` 的遷移狀態表；直接改寫主 spec `openspec/specs/id/spec.md` 的 Purpose
 
 ## B. 憑證與帳號生命週期
 
@@ -28,7 +28,7 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
 
 ## D. 收尾
 
-- [ ] D1 更新 README（`ADMIN_EMAILS` 與 `ADMIN_OAUTH` 是唯一來源、如何取得 OAuth 穩定 id、手動授予會失效、`ADMIN_EMAILS` 需要寄信設定；`TRUSTED_PROXY_HOPS` 的設定、代理要求與升級注意；註冊在驗證後才完成、驗證連結要在申請的瀏覽器開啟）、`.env.example`，以及 ADR／ROADMAP 中提到的地方
+- [x] D1 更新 README（`ADMIN_EMAILS` 與 `ADMIN_OAUTH` 是唯一來源、如何取得 OAuth 穩定 id、手動授予會失效、`ADMIN_EMAILS` 需要寄信設定；`TRUSTED_PROXY_HOPS` 的設定、代理要求與升級注意；註冊在驗證後才完成、驗證連結要在申請的瀏覽器開啟）、`.env.example`，以及 ADR／ROADMAP 中提到的地方
 - [ ] D2 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，全部通過
 - [ ] D3 PR 說明附上線前後的手動檢查，含可直接執行的 SQL：
   - 上線前：列出同一個 `user_id` 有兩筆以上 `type = 'password'` 的使用者與 Email（migration 會清理）；列出升級前留下的未驗證密碼憑證與其中有戰績的帳號（持有人完成註冊驗證時會依 ID-04c 取代它們，考慮先通知本人完成驗證）；把手動授予的管理員 Email 加進 `ADMIN_EMAILS`，或把他的 OAuth 帳號加進 `ADMIN_OAUTH`；有 CDN 或多層代理時設定 `TRUSTED_PROXY_HOPS`

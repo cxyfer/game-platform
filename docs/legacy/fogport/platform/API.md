@@ -26,6 +26,8 @@
 
 ### 身分（SPEC §3）
 
+> 已遷移至 openspec/specs/id/spec.md（變更 harden-login），本節的表格已過時，不再維護。與實作不同之處：`POST /api/auth/register` 只寄出驗證信，不建立憑證，驗證連結開啟後才完成註冊（回應與 `/api/me` 帶 `pendingEmail`）；`POST /api/auth/verify` 只對所屬使用者生效，其他身分開啟回 `verify-wrong-user`；OAuth 發起改成 `POST /api/auth/oauth/:provider`（回傳授權網址並設定交易 cookie），不再是 GET；session 失效時即時連線以 WebSocket 關閉碼 4001 關閉。以 `openspec/specs/id/spec.md` 與程式為準。
+
 | 方法 | 路徑 | Body | 說明 |
 |---|---|---|---|
 | POST | `/api/session` | `{}` | 有 session 就回目前使用者；沒有就建立訪客並設 cookie（D-PLAT-21） |
@@ -63,7 +65,7 @@
 | POST | `/api/admin/seasons/next` | `{ gameId }`：結束目前賽季、開新賽季，積分軟重置（D-PLAT-09） |
 | GET | `/api/admin/stats` | 進行中對局數、公開房間數、連線數、電腦 worker 使用狀況 |
 
-管理員由環境變數 `ADMIN_EMAILS` 指定（D-PLAT-20）。
+管理員由環境變數 `ADMIN_EMAILS` 與 `ADMIN_OAUTH` 指定（D-PLAT-20 已遷移至 `id` spec 的 ID-12 系列）。
 
 ## 3. WebSocket `/ws`
 
