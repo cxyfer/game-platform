@@ -420,7 +420,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     setCookie(c, SID, token, { httpOnly: true, secure: config.secureCookies, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL_MS / 1000 });
   }
 
-  /** 登入、綁定時輪換 session（P-ID-07） */
+  /** OAuth 登入與綁定時輪換 session（P-ID-07）；申請註冊與完成驗證在 identity 的交易內條件式輪換（ID-04f） */
   async function rotate(c: C, userId: string) {
     const t = await identity.rotate(c.get('sid'), userId, c.req.header('user-agent') ?? null);
     setSession(c, t);
@@ -567,14 +567,18 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   /**
    * 申請 Email 註冊（ID-04、ID-04q、ID-04r）：不建立憑證、不改變種類，回應帶申請中的 Email（pendingEmail）。
-   * session 在通過檢查後、寄信前輪換（ID-07），cookie 立即寫入，寄信失敗也不會讓瀏覽器失去 session。
+   * session 在通過檢查後、寄信前輪換（ID-07），cookie 在 commit 之後立即寫入，寄信失敗也不會讓瀏覽器失去 session。
+   * 輪換是條件式的：舊 session 已被並發的請求輪換掉（例如複製了 cookie 的人同時申請）時回 401，不寫入連結、不寄信（ID-04f）。
    */
   app.post('/api/auth/register', async (c) => {
     const u = need(c);
     limit(authLimit, ipKeyOf(c));
     const b = await body(c, credentialsBody);
     // 帳號信件上限（ID-09d～09f）：被抑制時回應的狀態碼與格式不變，pendingEmail 是仍有效的申請或 null
-    await identity.register(u, b.email, b.password, { rotateSession: () => rotate(c, u.id), mailGate: mailGateFor(ipKeyOf(c)) });
+    await identity.register(u, b.email, b.password, {
+      session: { oldToken: c.get('sid')!, userAgent: c.req.header('user-agent') ?? null, onRotated: (t) => setSession(c, t) },
+      mailGate: mailGateFor(ipKeyOf(c)),
+    });
     const row = await db.selectFrom('users').selectAll().where('id', '=', u.id).executeTakeFirstOrThrow();
     return c.json(await meOf(row));
   });
@@ -626,10 +630,11 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.post('/api/auth/verify', async (c) => {
     const u = need(c);
     const { token } = await body(c, z.strictObject({ token: z.string().min(10).max(200) }));
-    const r = await identity.verifyEmail(u.id, token);
+    // 註冊驗證在完成的同一個交易內條件式輪換 session（ID-07）：舊 session 已不在時回 401，整個回滾、連結不消耗
+    const r = await identity.verifyEmail(u.id, token, { oldToken: c.get('sid')!, userAgent: c.req.header('user-agent') ?? null });
+    if (r.sessionToken) setSession(c, r.sessionToken);
     await grantAdmins();
     if (r.purpose === 'register') {
-      await rotate(c, r.userId);
       // commit 之後更新完成者與被取代（可能降回訪客，ID-04e）的原持有人的即時連線身分
       for (const id of r.replacedUserId ? [r.userId, r.replacedUserId] : [r.userId]) {
         const row = await db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirstOrThrow();

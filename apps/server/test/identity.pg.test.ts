@@ -62,6 +62,43 @@ describe.skipIf(!PG_URL)('Postgres：完成驗證與原持有人的 OAuth 綁定
   });
 });
 
+describe.skipIf(!PG_URL)('Postgres：兩位使用者同時完成同一個 Email 的註冊驗證（ID-04c）', () => {
+  let db: Db;
+  let identity: Identity;
+  const mailer = new Outbox();
+
+  beforeAll(async () => {
+    db = openDb(PG_URL!).db;
+    await migrate(db);
+    identity = new Identity(db, new FakeClock(), hasher, mailer, 'http://localhost:5173');
+  });
+  afterAll(async () => {
+    await db?.destroy();
+  });
+
+  it('多輪並發：恰好一位成功，另一位回 credential-taken（不是死結的 500）；結束時只有一個憑證，輸家的申請中 Email 是空的', async () => {
+    // 完成驗證只修改已鎖住的使用者自己的列；兩個交易沒有共同的鎖時也不會互相等待對方的 token 列（Decision 5 的鎖順序）
+    for (let round = 0; round < 20; round++) {
+      const email = `c-${randomUUID()}@example.com`;
+      const x = await identity.createGuest();
+      await identity.register(x, email, 'password-x');
+      const tx = mailer.tokenFor(email);
+      const y = await identity.createGuest();
+      await identity.register(y, email, 'password-y');
+      const ty = mailer.tokenFor(email);
+      const results = await Promise.allSettled([identity.verifyEmail(x.id, tx), identity.verifyEmail(y.id, ty)]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect((lost.reason as { code?: string }).code, String(lost.reason)).toBe('credential-taken');
+      const creds = await db.selectFrom('credentials').select('user_id').where('type', '=', 'password').where('subject', '=', email).execute();
+      expect(creds).toHaveLength(1);
+      const loser = creds[0]!.user_id === x.id ? y : x;
+      const loserRow = (await db.selectFrom('users').selectAll().where('id', '=', loser.id).executeTakeFirstOrThrow()) as UserRow;
+      expect((await identity.me(loserRow)).user.pendingEmail).toBeNull();
+    }
+  });
+});
+
 describe.skipIf(!PG_URL)('Postgres：重設密碼與舊密碼登入交錯（ID-04j）', () => {
   let db: Db;
   let identity: Identity;

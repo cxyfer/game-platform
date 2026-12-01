@@ -436,6 +436,61 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
     expect(bad.json.error).toBe('bad-credentials');
   });
 
+  it('[ID-04f] 複製了甲申請前 cookie 的人與甲同時申請（兩個請求都已通過 session 檢查、正在雜湊）：甲先完成後，那個人的申請回 401，沒有留下 session、驗證信或連結；甲開啟連結後的密碼是甲設定的那組', async () => {
+    // 依密碼分開暫停雜湊：兩個請求都在 session 檢查之後停在雜湊，再依序放行
+    const gates = new Map<string, { entered: Promise<void>; release: () => void; enter: () => void; gate: Promise<void> }>();
+    const gateOf = (p: string) => {
+      let g = gates.get(p);
+      if (!g) {
+        let release!: () => void;
+        let enter!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const entered = new Promise<void>((r) => (enter = r));
+        gates.set(p, (g = { entered, release, enter, gate }));
+      }
+      return g;
+    };
+    const hasher: PasswordHasher = {
+      hash: async (p) => {
+        if (p.startsWith('held-')) {
+          const g = gateOf(p);
+          g.enter();
+          await g.gate;
+        }
+        return fakeHasher.hash(p);
+      },
+      verify: fakeHasher.verify,
+    };
+    const { server, base, mailer } = await boot('sqlite::memory:', {}, { hasher });
+    const a = new Client(base);
+    const aUser = (await a.req('POST', '/api/session', {})).json.user;
+    const copied = new Client(base);
+    copied.cookie = a.cookie;
+    const mine = a.req('POST', '/api/auth/register', { email: 'a@example.com', password: 'held-of-a' });
+    const theirs = copied.req('POST', '/api/auth/register', { email: 'a@example.com', password: 'held-of-attacker' });
+    await gateOf('held-of-a').entered;
+    await gateOf('held-of-attacker').entered;
+    gateOf('held-of-a').release();
+    expect((await mine).status).toBe(200);
+    const copiedCookie = copied.cookie;
+    gateOf('held-of-attacker').release();
+    const r = await theirs;
+    expect(r.status).toBe(401);
+    expect(r.json.error).toBe('unauthorized');
+    // 沒有拿到新的 cookie，甲之外沒有其他 session；只寄出甲那一封、只有一個有效的連結
+    expect(copied.cookie).toBe(copiedCookie);
+    expect((await copied.req('GET', '/api/me')).status).toBe(401);
+    expect(await server.ctx.db.selectFrom('sessions').select('token_hash').where('user_id', '=', aUser.id).execute()).toHaveLength(1);
+    expect(mailer.to('a@example.com')).toHaveLength(1);
+    const valid = await server.ctx.db.selectFrom('email_tokens').select('secret_hash').where('user_id', '=', aUser.id).where('used_at', 'is', null).execute();
+    expect(valid).toEqual([{ secret_hash: await fakeHasher.hash('held-of-a') }]);
+    expect((await a.req('POST', '/api/auth/verify', { token: mailer.tokenFor('a@example.com') })).status).toBe(200);
+    // 甲的瀏覽器之外沒有任何 session 掛在升級後的會員上
+    expect(await server.ctx.db.selectFrom('sessions').select('token_hash').where('user_id', '=', aUser.id).execute()).toHaveLength(1);
+    expect((await new Client(base).req('POST', '/api/auth/login', { email: 'a@example.com', password: 'held-of-a' })).json.user.id).toBe(aUser.id);
+    expect((await new Client(base).req('POST', '/api/auth/login', { email: 'a@example.com', password: 'held-of-attacker' })).status).toBe(401);
+  });
+
   it('[ID-04f] 升級前留下的驗證連結由登入成乙的瀏覽器開啟：回 verify-wrong-user，Email 仍未驗證；甲登入後開啟同一個連結就驗證成功', async () => {
     const { server, base, mailer } = await boot();
     const db = server.ctx.db;

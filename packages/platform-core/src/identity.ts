@@ -76,12 +76,22 @@ function rethrowConflict(e: unknown): never {
 }
 
 /**
+ * 要輪換的 session（ID-07）：在交易內以條件式刪除舊 session，必須恰好刪到 1 列，否則回 `unauthorized`、整個交易回滾。
+ * 舊 session 已不在（被並發的請求輪換掉、登出或撤銷）表示這個請求已過時（ID-04f 的第二個情境）。
+ */
+export interface SessionRotation {
+  oldToken: string;
+  userAgent: string | null;
+}
+
+/**
  * 申請註冊與重寄的選項（由 HTTP 層提供）：
- * - `rotateSession`：通過檢查、算好雜湊後輪換 session（ID-07，design Decision 5 第 4 步），不論之後是否寄信。
+ * - `session`：通過檢查、算好雜湊後，在鎖住使用者列的同一個交易內輪換 session（ID-07，design Decision 5 第 4 步），不論之後是否寄信；
+ *   commit 之後、寄信之前以 `onRotated` 交出新的 token（寄信失敗也不會讓瀏覽器失去 session）。
  * - `mailGate`：帳號信件上限（design Decision 9，由 HTTP 層以 MailLimiter 提供）；回 false 時不作廢舊連結、不建立新的、不寄信。預設放行。
  */
 export interface MailOptions {
-  rotateSession?: () => Promise<void>;
+  session?: SessionRotation & { onRotated: (token: string) => void };
   mailGate?: (purpose: 'verify' | 'reset', email: string) => boolean;
 }
 
@@ -94,6 +104,8 @@ export interface VerifyResult {
   purpose: 'register' | 'verify';
   email: string;
   replacedUserId: string | null;
+  /** `register` 完成且傳入了要輪換的 session 時，新 session 的 token；其餘情況是 null */
+  sessionToken: string | null;
 }
 
 export class Identity {
@@ -157,10 +169,31 @@ export class Identity {
     return user as UserRow;
   }
 
-  /** 登入、登出、綁定時輪換 session（P-ID-07） */
+  /**
+   * OAuth 登入與綁定時輪換 session（P-ID-07）：舊 session 不在也照常發出新的（provider 剛證明過身分；也可能本來就沒有 session）。
+   * 申請註冊與完成註冊驗證改在各自的交易內以 `rotateIn` 條件式輪換。
+   */
   async rotate(oldToken: string | null, userId: string, userAgent: string | null): Promise<string> {
     if (oldToken) await this.db.deleteFrom('sessions').where('token_hash', '=', sha256(oldToken)).execute();
     return this.createSession(userId, userAgent);
+  }
+
+  /** 在交易內輪換：舊 session 必須仍屬於這位使用者且未到期、恰好刪到 1 列，否則回 `unauthorized`（呼叫端的交易回滾） */
+  private async rotateIn(tx: Tx, s: SessionRotation, userId: string): Promise<string> {
+    const now = this.clock.now();
+    const del = await tx
+      .deleteFrom('sessions')
+      .where('token_hash', '=', sha256(s.oldToken))
+      .where('user_id', '=', userId)
+      .where('expires_at', '>=', now)
+      .executeTakeFirst();
+    if (Number(del.numDeletedRows) !== 1) throw new IdentityError('unauthorized');
+    const t = token();
+    await tx
+      .insertInto('sessions')
+      .values({ token_hash: sha256(t), user_id: userId, created_at: now, last_seen_at: now, expires_at: now + SESSION_TTL_MS, user_agent: s.userAgent?.slice(0, 200) ?? null })
+      .execute();
+    return t;
   }
 
   async logout(t: string): Promise<void> {
@@ -215,7 +248,11 @@ export class Identity {
     };
   }
 
-  /** 仍有效（未使用、未過期）的註冊申請；正常情況最多一個，取最晚到期的 */
+  /**
+   * 仍有效（未使用、未過期）的註冊申請；正常情況最多一個，取最晚到期的。
+   * Email 已被（任何人）完成驗證的申請不算：完成驗證不會作廢其他人的 token（design Decision 5），
+   * 那個連結開啟時回 credential-taken，畫面上也不該一直顯示等待驗證。
+   */
   private async pendingRegistration(db: Db | Tx, userId: string) {
     return db
       .selectFrom('email_tokens')
@@ -224,6 +261,17 @@ export class Identity {
       .where('purpose', '=', 'register')
       .where('used_at', 'is', null)
       .where('expires_at', '>=', this.clock.now())
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('credentials')
+              .select('credentials.id')
+              .where('credentials.type', '=', 'password')
+              .whereRef('credentials.subject', '=', 'email_tokens.subject')
+              .where('credentials.verified_at', 'is not', null),
+          ),
+        ),
+      )
       .orderBy('expires_at', 'desc')
       .executeTakeFirst();
   }
@@ -276,11 +324,36 @@ export class Identity {
   async register(current: UserRow, emailRaw: string, password: string, opts: MailOptions = {}): Promise<void> {
     if (!this.mailer) throw new IdentityError('email-disabled');
     const email = emailRaw.trim().toLowerCase();
+    // 1、2. 交易外先檢查，一般情況不必雜湊就能回錯誤；交易內持有使用者列鎖時再查一次
+    await this.assertCanRegister(this.db, current.id, email);
+    // 3. 交易前算好雜湊（Decision 3）
+    const secretHash = await this.hasher.hash(password);
+    const t = token();
+    const out = await this.db.transaction().execute(async (tx) => {
+      // 鎖住使用者列；完成驗證、重設與 OAuth 綁定也都先依 user id 由小到大取這把鎖（Decision 5 的鎖順序）
+      await this.lockUsers(tx, [current.id]);
+      // 雜湊期間可能已完成驗證（自己的或別人的同 Email）：重查，失敗時整個回滾，session 也不輪換
+      await this.assertCanRegister(tx, current.id, email);
+      // 4. 輪換 session，不論之後是否寄信（ID-07）；舊 session 已不在就回 unauthorized，不寫 token、不寄信（ID-04f）
+      const sessionToken = opts.session ? await this.rotateIn(tx, opts.session, current.id) : null;
+      // 5. 帳號信件上限（Decision 9）：擋下時不作廢舊的申請、不建立新的，pendingEmail 維持仍有效的那個或 null
+      if (opts.mailGate && !opts.mailGate('verify', email)) return { sessionToken, mail: false };
+      await this.writeRegisterToken(tx, current.id, t, email, secretHash);
+      return { sessionToken, mail: true };
+    });
+    // commit 之後先交出新的 session，再寄信：寄信失敗時瀏覽器仍拿得到新的 cookie
+    if (out.sessionToken) opts.session!.onRotated(out.sessionToken);
+    // 6. commit 之後寄信
+    if (out.mail) await this.mail('register', email, t);
+  }
+
+  /** 申請註冊的前置條件（design Decision 5 第 1、2 步）：交易外先查一次，鎖住使用者列後再查一次 */
+  private async assertCanRegister(db: Db | Tx, userId: string, email: string): Promise<void> {
     // 1. 已有密碼憑證（ID-04b）
-    const mine = await this.db.selectFrom('credentials').select('id').where('user_id', '=', current.id).where('type', '=', 'password').executeTakeFirst();
+    const mine = await db.selectFrom('credentials').select('id').where('user_id', '=', userId).where('type', '=', 'password').executeTakeFirst();
     if (mine) throw new IdentityError('already-has-password');
     // 2. 這個 Email 已有「已驗證」的密碼憑證；未驗證的不擋，完成驗證時才處理（B4：ID-04c 取代）
-    const taken = await this.db
+    const taken = await db
       .selectFrom('credentials')
       .select('id')
       .where('type', '=', 'password')
@@ -288,45 +361,24 @@ export class Identity {
       .where('verified_at', 'is not', null)
       .executeTakeFirst();
     if (taken) throw new IdentityError('credential-taken');
-    // 3. 交易前算好雜湊（Decision 3）
-    const secretHash = await this.hasher.hash(password);
-    // 4. 輪換 session，不論之後是否寄信（ID-07）
-    await opts.rotateSession?.();
-    // 5. 帳號信件上限（Decision 9）：擋下時不作廢舊的申請、不建立新的，pendingEmail 維持仍有效的那個或 null
-    if (opts.mailGate && !opts.mailGate('verify', email)) return;
-    const t = await this.issueRegisterToken(current.id, () => ({ email, secretHash }));
-    // 6. commit 之後寄信
-    if (t) await this.mail('register', t.email, t.token);
   }
 
   /**
-   * 在鎖住使用者列的交易內作廢這位使用者尚未使用的 `register` token，再寫入新的（design Decision 3 的例外、Decision 5）。
-   * `pick` 在交易內、作廢之前呼叫：重寄時由它讀出仍有效的申請（null 表示沒有，什麼都不做）。
+   * 在呼叫端鎖住使用者列的交易內作廢這位使用者尚未使用的 `register` token，再寫入新的（design Decision 3 的例外、Decision 5）。
    */
-  private async issueRegisterToken(
-    userId: string,
-    pick: (pending: { subject: string; secret_hash: string | null } | undefined) => { email: string; secretHash: string } | null,
-  ): Promise<{ token: string; email: string } | null> {
-    const t = token();
+  private async writeRegisterToken(tx: Tx, userId: string, t: string, email: string, secretHash: string): Promise<void> {
     const now = this.clock.now();
-    return this.db.transaction().execute(async (tx) => {
-      // 鎖住使用者列；完成驗證、重設與 OAuth 綁定也都先依 user id 由小到大取這把鎖（Decision 5 的鎖順序）
-      await this.lockUsers(tx, [userId]);
-      const next = pick(await this.pendingRegistration(tx, userId));
-      if (!next) return null;
-      await tx
-        .updateTable('email_tokens')
-        .set({ used_at: now })
-        .where('user_id', '=', userId)
-        .where('purpose', '=', 'register')
-        .where('used_at', 'is', null)
-        .execute();
-      await tx
-        .insertInto('email_tokens')
-        .values({ token_hash: sha256(t), user_id: userId, purpose: 'register', subject: next.email, secret_hash: next.secretHash, expires_at: now + VERIFY_TTL_MS, used_at: null })
-        .execute();
-      return { token: t, email: next.email };
-    });
+    await tx
+      .updateTable('email_tokens')
+      .set({ used_at: now })
+      .where('user_id', '=', userId)
+      .where('purpose', '=', 'register')
+      .where('used_at', 'is', null)
+      .execute();
+    await tx
+      .insertInto('email_tokens')
+      .values({ token_hash: sha256(t), user_id: userId, purpose: 'register', subject: email, secret_hash: secretHash, expires_at: now + VERIFY_TTL_MS, used_at: null })
+      .execute();
   }
 
   /** 依 user id 由小到大以條件式 UPDATE 鎖住使用者列（Postgres 取列鎖；SQLite 的交易本來就串行）；回傳實際存在的列數 */
@@ -437,9 +489,9 @@ export class Identity {
   /**
    * 完成 Email 驗證（design Decision 5、6）。`register`：建立已驗證的密碼憑證並升級為會員（ID-04、ID-05）；
    * `verify`：升級前留下的未驗證憑證變成已驗證。只有 token 所屬（申請）的使用者本人能完成（ID-04f）。
-   * 呼叫端在 `register` 完成後輪換 session（ID-07）。
+   * 傳入 `session` 時，`register` 在同一個交易內輪換 session（ID-07）：舊 session 已不在就回 `unauthorized`，整個回滾、連結不消耗。
    */
-  async verifyEmail(currentUserId: string, t: string): Promise<VerifyResult> {
+  async verifyEmail(currentUserId: string, t: string, session?: SessionRotation): Promise<VerifyResult> {
     // 先查 token，不消耗
     const row = await this.db.selectFrom('email_tokens').selectAll().where('token_hash', '=', sha256(t)).executeTakeFirst();
     if (!row || (row.purpose !== 'register' && row.purpose !== 'verify') || row.used_at !== null || Number(row.expires_at) < this.clock.now()) {
@@ -466,7 +518,7 @@ export class Identity {
           .executeTakeFirst();
         if (Number(r.numUpdatedRows) === 0) throw new IdentityError('bad-token');
       });
-      return { userId, purpose: 'verify', email, replacedUserId: null };
+      return { userId, purpose: 'verify', email, replacedUserId: null, sessionToken: null };
     }
 
     // register（design Decision 5「完成驗證」）
@@ -484,11 +536,11 @@ export class Identity {
     const holderId = seen[0]?.user_id ?? null;
     const outcome = await this.db
       .transaction()
-      .execute(async (tx): Promise<'ok' | 'credential-taken'> => {
+      .execute(async (tx): Promise<{ sessionToken: string | null } | 'credential-taken'> => {
         // 1. 依 user id 由小到大鎖住完成者與甲，再條件式消耗 token
         await this.lockUsers(tx, holderId ? [userId, holderId] : [userId]);
         if (!(await this.consume(tx, tokenHash, 'register'))) throw new IdentityError('bad-token');
-        // 這個 Email 已有已驗證的密碼憑證：token 已消耗，commit（不回滾），再開一次回 bad-token
+        // 2. 這個 Email 已有已驗證的密碼憑證：token 已消耗，commit（不回滾），再開一次回 bad-token
         const verified = await tx
           .selectFrom('credentials')
           .select('id')
@@ -508,20 +560,14 @@ export class Identity {
           .values({ id: uuid(), user_id: userId, type: 'password', subject: email, secret_hash: row.secret_hash, verified_at: now, created_at: now })
           .execute();
         await tx.updateTable('users').set({ kind: 'member' }).where('id', '=', userId).execute();
-        // 這個 Email 其他人尚未使用的註冊連結都作廢（Email 已屬於完成者）
-        await tx
-          .updateTable('email_tokens')
-          .set({ used_at: now })
-          .where('purpose', '=', 'register')
-          .where('subject', '=', email)
-          .where('used_at', 'is', null)
-          .where('user_id', '!=', userId)
-          .execute();
-        return 'ok';
+        // 不作廢其他申請者的註冊連結：那會在沒有鎖住他們的使用者列時修改他們的 token 列，Postgres 上兩個完成會互相等待而死結。
+        // 他們之後開啟自己的連結時由第 2 步回 credential-taken（token 消耗並 commit）；pendingRegistration 也不再把它算成申請中
+        // 輪換 session（ID-07）：舊 session 已不在就回 unauthorized，整個回滾
+        return { sessionToken: session ? await this.rotateIn(tx, session, userId) : null };
       })
       .catch(rethrowConflict);
-    if (outcome !== 'ok') throw new IdentityError(outcome);
-    return { userId, purpose: 'register', email, replacedUserId: holderId };
+    if (outcome === 'credential-taken') throw new IdentityError(outcome);
+    return { userId, purpose: 'register', email, replacedUserId: holderId, sessionToken: outcome.sessionToken };
   }
 
   /**
@@ -561,10 +607,20 @@ export class Identity {
     if (!pending || !pending.secret_hash) throw new IdentityError('nothing-to-verify');
     // 帳號信件上限（Decision 9）：擋下時什麼都不做，舊連結仍有效
     if (opts.mailGate && !opts.mailGate('verify', pending.subject)) return;
-    // 交易內重新讀出仍有效的申請（期間可能被並發的申請或重寄換掉），沿用它的 Email 與密碼雜湊
-    const t = await this.issueRegisterToken(userId, (p) => (p?.secret_hash ? { email: p.subject, secretHash: p.secret_hash } : null));
-    if (!t) throw new IdentityError('nothing-to-verify');
-    await this.mail('register', t.email, t.token);
+    const t = token();
+    const email = await this.db.transaction().execute(async (tx) => {
+      await this.lockUsers(tx, [userId]);
+      // 期間完成了驗證（已有密碼憑證）就沒有要重寄的
+      const mine = await tx.selectFrom('credentials').select('id').where('user_id', '=', userId).where('type', '=', 'password').executeTakeFirst();
+      if (mine) return null;
+      // 交易內重新讀出仍有效的申請（期間可能被並發的申請或重寄換掉），沿用它的 Email 與密碼雜湊
+      const p = await this.pendingRegistration(tx, userId);
+      if (!p?.secret_hash) return null;
+      await this.writeRegisterToken(tx, userId, t, p.subject, p.secret_hash);
+      return p.subject;
+    });
+    if (!email) throw new IdentityError('nothing-to-verify');
+    await this.mail('register', email, t);
   }
 
   /**

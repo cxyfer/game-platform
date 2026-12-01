@@ -73,6 +73,7 @@ SQLite 只有一條連線，交易期間所有查詢都在排隊；Postgres 則�
 - **交易內：** 只做查詢、條件式寫入、刪除與 `kind` 更新。
 - **commit 之後：** 建立 `verify`、`reset` 信件 token 並寄信。寄信失敗只影響信件，不回滾已完成的綁定，與現況相同。
 - **例外：** `register` token 在交易內寫入（作廢舊的與寫入新的都在使用者列鎖內，Decision 5），commit 之後只寄信。這樣並發的申請與重寄才會串行，不會各留下一個有效連結。寄信失敗時舊連結已被作廢，見 Risks。
+- **例外：** 申請註冊與完成註冊驗證的 session 輪換也在同一個交易內（Decision 5），條件式刪除舊 session 必須恰好 1 列，否則整個回滾。新的 session 在 commit 之後、寄信之前寫進 cookie。
 
 ### 4. 重設密碼（ID-04g～04j、ID-04l、ID-04o、ID-04t）
 
@@ -135,18 +136,22 @@ SQLite 只有一條連線，交易期間所有查詢都在排隊；Postgres 則�
 
 1. 目前使用者已有密碼憑證：回 `already-has-password`。
 2. 這個 Email 已有**已驗證**的密碼憑證：回 `credential-taken`，不寄信（保留 P-ID-06 的行為，見 Risks）。
+   - 第 1、2 步在交易外先查一次（一般情況不必雜湊就能回錯誤），第 5 步取得使用者列鎖後再查一次：雜湊期間本人完成了先前的驗證、或別人完成了同一個 Email 的驗證時，照樣回這兩個錯誤，不輪換、不寫 token、不寄信。
 3. 雜湊密碼。
-4. 輪換 session（ID-07），不論之後是否寄信。
-   - 複製了申請前 cookie 的人因此失去 session，重新申請時回 401（ID-04f 的第二個情境）。
+4. 輪換 session（ID-07），不論之後是否寄信。在第 5 步的交易內、使用者列鎖之內執行，是條件式的：
+   - 以 `DELETE FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at >= now` 刪除舊 session，必須恰好 1 列；0 列表示舊 session 已被並發的請求輪換掉、登出或撤銷，這個請求已過時，回 401 `unauthorized`，整個交易回滾，不寫 token、不寄信。
+   - 刪除成功才插入新 session，新的 token 在 commit 之後、寄信之前寫進 cookie（寄信失敗也不會讓瀏覽器失去 session）。
+   - 複製了申請前 cookie 的人因此失去 session，重新申請時回 401（ID-04f 的第二個情境）。他的請求即使已通過 session 檢查、正在雜湊（例如壓住 body 等受害者先申請），輪換時也刪不到舊 session，同樣回 401。
    - token 綁的是使用者，不是 session：輪換不會讓已寄出的連結失效。上一版曾綁 session，複審發現冷卻中再按一次申請就會讓連結永遠無法使用，所以改回綁使用者。
    - 只綁使用者仍擋得住複製 cookie 的攻擊：攻擊者若在申請後才複製到 cookie 並重新申請，那次申請會輪換 session，受害者的瀏覽器失去該使用者，之後開啟任何連結都是 `verify-wrong-user`。
 5. 套用帳號信件上限（Decision 9 的兩層：申請者層與信箱層；用途：驗證信，`register` 與 `verify` 共用額度）：
    - **超過時：** 不作廢舊的申請、不建立新的。被抑制的再次申請沿用先前申請的 Email 與密碼。回應的狀態碼與格式照常，`pendingEmail` 是仍有效的申請，沒有就是 `null`；這個差異列在 Risks。
    - **通過時：** 在交易內依序執行：
-     1. 以 `UPDATE users SET auth_epoch = auth_epoch WHERE id = ?` 鎖住使用者列。
-     2. 把這位使用者先前尚未使用的 `register` token 標成已使用（ID-04r）。
-     3. 寫入新的 `register` token，內容是 Email 與密碼雜湊，24 小時到期。
-   - **鎖的順序：** 所有寫入 `register` token、完成驗證、重設與 OAuth 綁定的路徑，都先依 user id 由小到大鎖住所有會被修改的使用者列，再碰 `email_tokens` 與 `credentials`。這讓並發的申請與重寄串行，也避免 Postgres 因取鎖順序相反而死結。
+     1. 以 `UPDATE users SET auth_epoch = auth_epoch WHERE id = ?` 鎖住使用者列，重查第 1、2 步，再做第 4 步的條件式輪換。
+     2. 套用上限（擋下時只輪換，交易照常 commit）。
+     3. 把這位使用者先前尚未使用的 `register` token 標成已使用（ID-04r）。
+     4. 寫入新的 `register` token，內容是 Email 與密碼雜湊，24 小時到期。
+   - **鎖的順序：** 所有寫入 `register` token、完成驗證、重設與 OAuth 綁定的路徑，都先依 user id 由小到大鎖住所有會被修改的使用者列，再碰 `email_tokens` 與 `credentials`；交易只修改已鎖住的使用者自己的 token 與憑證列，不碰其他使用者的。這讓並發的申請與重寄串行，也避免 Postgres 因取鎖順序相反而死結。
 6. commit 之後寄驗證信。
 7. 使用者的種類不變。註冊頁送出成功後切換成「等待驗證」狀態，顯示「請到信箱開啟驗證連結；若沒收到，稍後可以重寄」：
    - 回應的 `pendingEmail` 不是 `null` 時顯示它（可能與剛輸入的不同，例如再次申請被上限抑制），是 `null` 時顯示輸入的 Email。
@@ -166,10 +171,14 @@ SQLite 只有一條連線，交易期間所有查詢都在排隊；Postgres 則�
    - 把甲的 `auth_epoch` 加 1，讓甲進行中的舊密碼登入回 `bad-credentials`（Decision 4a，ID-04c）。
    - 持有甲的鎖時計算他剩下的憑證；沒有任何憑證時，`kind` 改回 `guest`（ID-04e）。他的 session 保留，user id、暱稱、戰績不變。
    - 完成驗證已證明信箱，所以由他取代未證明的一方。這不會被反覆爭奪：每次取代都需要收得到信。
-4. 插入密碼憑證（`verified_at = now`），`kind` 改為 `member`；把這個 Email 其他人尚未使用的 `register` token 標成已使用。
+4. 插入密碼憑證（`verified_at = now`），`kind` 改為 `member`，再以申請註冊第 4 步同樣的條件式刪除輪換 session（ID-07）；舊 session 已不在就回 401 `unauthorized`，整個回滾，連結不消耗。
+   - **不作廢**這個 Email 其他人尚未使用的 `register` token。上一版會作廢，但那是在沒有鎖住那些使用者列時修改他們的 token 列：沒有原持有人時，兩位使用者同時完成同一個 Email，Postgres 上會互等對方的唯一鍵與 token 列鎖而死結（40P01，以 500 結束）。
+   - 其他申請者之後開啟自己的連結時，第 2 步回 `credential-taken`，token 消耗並 commit，再開一次回 `bad-token`。
+   - `pendingEmail` 與重寄不把「Email 已有已驗證密碼憑證」的申請算成申請中：前者是 `null`，後者回 `nothing-to-verify`，不會一直顯示等待驗證。
+   - 同時完成時，輸家通常在插入憑證時撞到 `credentials_type_subject`，整個回滾、token 不消耗，回 `credential-taken`；之後再開一次也是 `credential-taken`（這次在第 2 步，token 消耗）。
 5. 交易外：依 Decision 1 轉換唯一約束錯誤。同一位使用者同時完成兩個 Email，只會有一個成功（ID-04b）。
 6. commit 之後：
-   - 輪換 session（ID-07）。
+   - 把第 4 步的新 session 寫進 cookie。
    - 對完成者與被降級的原持有人執行 `hub.updateUser`，讓即時連線上的身分跟著更新。
    - 執行管理員的單向授予（Decision 10）。
 
@@ -177,7 +186,7 @@ SQLite 只有一條連線，交易期間所有查詢都在排隊；Postgres 則�
 
 - 有尚未完成的註冊時：
   - 先套用帳號信件上限（Decision 9 的兩層；用途：驗證信），超過就什麼都不做（舊連結仍有效）。
-  - 通過時，在鎖住使用者列的交易內，以同一組 Email 與密碼雜湊發一個新的 `register` token，舊的作廢（ID-04r）。
+  - 通過時，在鎖住使用者列的交易內，以同一組 Email 與密碼雜湊發一個新的 `register` token，舊的作廢（ID-04r）。鎖內重新確認使用者還沒有密碼憑證、申請仍有效，否則回 `nothing-to-verify`。
 - 有升級前留下的未驗證憑證時，照現況寄 `verify` 連結。
 
 `MeResponse.user.pendingEmail: string | null`（`/api/me`、`/api/session`、註冊與登入的回應都有），個人頁據此顯示「等待驗證」與重寄按鈕。

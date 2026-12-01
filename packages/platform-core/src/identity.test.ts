@@ -273,17 +273,60 @@ describe('帳號與身分（P-ID）', () => {
     expect((await w.identity.me(h)).user.pendingEmail).toBeNull();
   });
 
-  it('申請時依序呼叫輪換 session 的 hook，再寄信；檢查失敗時不輪換', async () => {
+  it('申請時先輪換 session（commit 之後交出新的 token），再寄信；檢查失敗時不輪換，舊 session 仍有效', async () => {
     const w = await world();
     const g = await w.identity.createGuest();
+    const old = await w.identity.createSession(g.id, null);
     const order: string[] = [];
-    const sentBefore = () => order.push(`rotate@${w.mailer.sent.length}`);
-    await w.identity.register(g, 'a@example.com', 'password-a', { rotateSession: async () => void sentBefore() });
+    let fresh = '';
+    await w.identity.register(g, 'a@example.com', 'password-a', {
+      session: { oldToken: old, userAgent: null, onRotated: (t) => void (order.push(`rotate@${w.mailer.sent.length}`), (fresh = t)) },
+    });
     expect(order).toEqual(['rotate@0']);
     expect(w.mailer.sent).toHaveLength(1);
+    expect(await w.identity.userBySession(old)).toBeNull();
+    expect((await w.identity.userBySession(fresh))?.id).toBe(g.id);
     const { user } = await verifiedEmailMember(w, 'm@example.com', 'password-m');
-    expect(await code(w.identity.register(user, 'n@example.com', 'password-n', { rotateSession: async () => void order.push('bad') }))).toBe('already-has-password');
+    const keep = await w.identity.createSession(user.id, null);
+    expect(
+      await code(w.identity.register(user, 'n@example.com', 'password-n', { session: { oldToken: keep, userAgent: null, onRotated: () => void order.push('bad') } })),
+    ).toBe('already-has-password');
     expect(order).toEqual(['rotate@0']);
+    expect((await w.identity.userBySession(keep))?.id).toBe(user.id);
+  });
+
+  it('[ID-04f] 兩個申請帶著同一個舊 session 同時進行：先完成的輪換成功，後到的回 unauthorized，不留下 session、連結或信件，唯一有效的連結是先到者的密碼', async () => {
+    const w = await world();
+    const g = await w.identity.createGuest();
+    const shared = await w.identity.createSession(g.id, null);
+    const got: string[] = [];
+    const apply = (pw: string) => code(w.identity.register(g, 'victim@example.com', pw, { session: { oldToken: shared, userAgent: null, onRotated: (t) => void got.push(t) } }));
+    const results = await Promise.all([apply('victim-password'), apply('attacker-password')]);
+    expect(results.sort()).toEqual(['ok', 'unauthorized']);
+    expect(got).toHaveLength(1);
+    expect((await w.identity.userBySession(got[0]!))?.id).toBe(g.id);
+    expect(await w.db.selectFrom('sessions').select('token_hash').where('user_id', '=', g.id).execute()).toEqual([{ token_hash: sha256(got[0]!) }]);
+    expect(w.mailer.to('victim@example.com')).toHaveLength(1);
+    const winner = results[0] === 'ok' ? 'victim-password' : 'attacker-password';
+    const valid = await w.db.selectFrom('email_tokens').select('secret_hash').where('user_id', '=', g.id).where('used_at', 'is', null).execute();
+    expect(valid).toEqual([{ secret_hash: await fakeHasher.hash(winner) }]);
+  });
+
+  it('[ID-07] 完成註冊驗證時在同一個交易內輪換 session；舊 session 已不在時回 unauthorized，沒有建立憑證，連結仍可使用', async () => {
+    const w = await world();
+    const g = await w.identity.createGuest();
+    const s1 = await w.identity.createSession(g.id, null);
+    await w.identity.register(g, 'a@example.com', 'password-a');
+    const t = w.mailer.tokenFor('a@example.com');
+    // 舊 session 已被撤銷（例如在另一個分頁登出）
+    await w.identity.logout(s1);
+    expect(await code(w.identity.verifyEmail(g.id, t, { oldToken: s1, userAgent: null }))).toBe('unauthorized');
+    expect(await passwordCreds(w, g.id)).toEqual([]);
+    expect((await userRow(w, g.id)).kind).toBe('guest');
+    const s2 = await w.identity.createSession(g.id, null);
+    const r = await w.identity.verifyEmail(g.id, t, { oldToken: s2, userAgent: null });
+    expect(await w.identity.userBySession(s2)).toBeNull();
+    expect((await w.identity.userBySession(r.sessionToken!))?.kind).toBe('member');
   });
 
   it('[ID-04b] 已有密碼憑證的會員以另一個 Email 申請：回 already-has-password，沒有寄信，仍只有原本的憑證', async () => {
@@ -314,6 +357,25 @@ describe('帳號與身分（P-ID）', () => {
     expect((rejected.reason as IdentityError).code).toBe('already-has-password');
     expect(await passwordCreds(w, g.id)).toHaveLength(1);
     expect((await userRow(w, g.id)).kind).toBe('member');
+  });
+
+  it('[ID-04b] 以 b@example.com 申請在雜湊時，同一位使用者完成了先前 a@example.com 的驗證：申請回 already-has-password，沒有寄信給 b，申請中的 Email 是空的', async () => {
+    const w = await world();
+    const p = pausableHashHasher();
+    const slow = new Identity(w.db, w.clock, p.hasher, w.mailer, 'http://localhost:5173');
+    const g = await w.identity.createGuest();
+    await w.identity.register(g, 'a@example.com', 'password-a');
+    const ta = w.mailer.tokenFor('a@example.com');
+    p.state.slow = true;
+    const pending = code(slow.register(g, 'b@example.com', 'password-b'));
+    await p.entered;
+    await w.identity.verifyEmail(g.id, ta);
+    p.release();
+    expect(await pending).toBe('already-has-password');
+    expect(w.mailer.to('b@example.com')).toEqual([]);
+    const me = (await w.identity.me(await userRow(w, g.id))).user;
+    expect(me).toMatchObject({ credentials: ['password'], emailVerified: true, pendingEmail: null });
+    expect(await code(w.identity.resendVerification(g.id))).toBe('nothing-to-verify');
   });
 
   it('並發的申請與重寄只留下一個有效的註冊連結：寄出的連結中恰好一個能完成註冊', async () => {
@@ -582,6 +644,26 @@ describe('帳號與身分（P-ID）', () => {
   });
 });
 
+/** 可暫停 hash 的 hasher：`slow` 為 true 時，hash 進入時通知 `entered`，等 `release()` 之後才回傳（製造「申請已通過交易外的檢查、還在雜湊」的時序） */
+function pausableHashHasher() {
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const enteredP = new Promise<void>((r) => (entered = r));
+  const state = { slow: false };
+  const hasher = {
+    hash: async (p: string) => {
+      if (state.slow) {
+        entered();
+        await gate;
+      }
+      return fakeHasher.hash(p);
+    },
+    verify: fakeHasher.verify,
+  };
+  return { hasher, state, entered: enteredP, release: () => release() };
+}
+
 /** 可暫停的 hasher：verify 進入時通知 `entered`，等 `release()` 之後才回傳結果（用來製造「比對已通過、session 尚未發出」的時序） */
 function pausableHasher() {
   let release!: () => void;
@@ -655,6 +737,36 @@ describe('完成註冊驗證時取代他人未驗證的同 Email 憑證（ID-04c
     expect(await code(w.identity.verifyEmail(b.id, tb))).toBe('bad-token');
     expect(await passwordCreds(w, a.id)).toEqual(before);
     expect((await userRow(w, b.id)).kind).toBe('guest');
+  });
+
+  it('[ID-04c] 兩位使用者都申請了 v@example.com，乙先完成：甲之後開啟自己的連結回 credential-taken 且連結已消耗，再開一次回 bad-token；甲的申請中 Email 是空的、重寄回 nothing-to-verify', async () => {
+    const w = await world();
+    const a = await w.identity.createGuest();
+    await w.identity.register(a, 'v@example.com', 'password-a');
+    const ta = w.mailer.tokenFor('v@example.com');
+    await completeAs(w, 'v@example.com');
+    expect((await w.identity.me(await userRow(w, a.id))).user.pendingEmail).toBeNull();
+    expect(await code(w.identity.resendVerification(a.id))).toBe('nothing-to-verify');
+    expect(await code(w.identity.verifyEmail(a.id, ta))).toBe('credential-taken');
+    expect(await code(w.identity.verifyEmail(a.id, ta))).toBe('bad-token');
+    expect(await passwordCreds(w, a.id)).toEqual([]);
+    expect((await userRow(w, a.id)).kind).toBe('guest');
+  });
+
+  it('[ID-04c] 申請 v@example.com 在雜湊時，另一位使用者完成了 v@example.com 的驗證：申請回 credential-taken，沒有寄出驗證信，申請中的 Email 是空的', async () => {
+    const w = await world();
+    const p = pausableHashHasher();
+    const slow = new Identity(w.db, w.clock, p.hasher, w.mailer, 'http://localhost:5173');
+    const a = await w.identity.createGuest();
+    p.state.slow = true;
+    const pending = code(slow.register(a, 'v@example.com', 'password-a'));
+    await p.entered;
+    await completeAs(w, 'v@example.com');
+    const mailsBefore = w.mailer.to('v@example.com').length;
+    p.release();
+    expect(await pending).toBe('credential-taken');
+    expect(w.mailer.to('v@example.com')).toHaveLength(mailsBefore);
+    expect((await w.identity.me(await userRow(w, a.id))).user.pendingEmail).toBeNull();
   });
 
   it('[ID-04c] 原持有人進行中的舊密碼登入（比對已通過、session 尚未發出）在取代完成後回 bad-credentials，沒有留下 session', async () => {
