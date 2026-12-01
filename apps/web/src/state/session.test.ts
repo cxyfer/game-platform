@@ -37,6 +37,8 @@ let calls: Call[];
 let meStatus: number;
 const user = (id: string) => ({ id, name: id, kind: 'guest', role: 'user', emailVerified: false, credentials: [], pendingEmail: null, attributes: {} });
 let sessionSeq: number;
+/** 設定時 POST /api/session 回這個 id（cookie 仍有效、伺服器沿用目前的使用者）；null 表示每次建立新訪客 */
+let sessionSameId: string | null;
 
 async function load() {
   vi.resetModules();
@@ -52,6 +54,7 @@ beforeEach(() => {
   calls = [];
   meStatus = 200;
   sessionSeq = 0;
+  sessionSameId = null;
   vi.stubGlobal('WebSocket', FakeWS);
   vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' });
   vi.stubGlobal(
@@ -67,7 +70,7 @@ beforeEach(() => {
       if (method === 'POST' && path === '/api/session') {
         // 模擬網路往返，讓同時進行的呼叫有機會重疊
         await new Promise((r) => setTimeout(r, 20));
-        return new Response(JSON.stringify({ user: user(`guest${++sessionSeq}`) }), { status: 200 });
+        return new Response(JSON.stringify({ user: user(sessionSameId ?? `guest${++sessionSeq}`) }), { status: 200 });
       }
       return new Response('{}', { status: 200 });
     }),
@@ -290,5 +293,77 @@ describe('即時連線與 session 重新取得', () => {
       await vi.advanceTimersByTimeAsync(11_000);
     }
     expect(gets()).toBe(0);
+  });
+
+  describe('API 回 unauthorized 後重新同步 session（驗證頁、註冊頁）', () => {
+    const room = { id: 'r1' } as never;
+
+    it('[ID-04f] cookie 仍有效：POST /api/session 沿用目前的使用者，只更新身分、保留房間，並重連', async () => {
+      const { realtime, resyncSession, getState, setState } = await load();
+      sessionSameId = 'current';
+      setState({ me: user('current') as never, room });
+      realtime.start();
+      FakeWS.all[0]!.open();
+
+      const p = resyncSession();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await p).toBe(false);
+
+      expect(posts()).toBe(1);
+      expect(getState().me?.id).toBe('current');
+      expect(getState().room).toBe(room);
+      expect(realtime.isStopped).toBe(false);
+      expect(FakeWS.all).toHaveLength(2);
+      expect(FakeWS.all[0]!.closedByClient).toBe(true);
+    });
+
+    it('[ID-04f] session 已失效：取得新的訪客、清掉舊身分的房間，回傳身分已變更', async () => {
+      const { realtime, resyncSession, getState, setState } = await load();
+      setState({ me: user('old') as never, room });
+      realtime.start();
+
+      const p = resyncSession();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await p).toBe(true);
+
+      expect(posts()).toBe(1);
+      expect(getState().me?.id).toBe('guest1');
+      expect(getState().room).toBeNull();
+      expect(realtime.isStopped).toBe(false);
+    });
+
+    it('[ID-04f] 與進行中的 4001 重新取得 session 重疊時共用同一個 POST /api/session', async () => {
+      const { realtime, resyncSession, getState, setState } = await load();
+      meStatus = 401;
+      setState({ me: user('old') as never });
+      realtime.start();
+      FakeWS.all[0]!.open();
+      // 4001 處理等 250ms 後 GET /api/me 回 401、開始 POST（要 20ms）
+      FakeWS.all[0]!.serverClose(4001);
+      await vi.advanceTimersByTimeAsync(255);
+      expect(posts()).toBe(1);
+
+      const p = resyncSession();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await p).toBe(true);
+
+      expect(posts()).toBe(1);
+      expect(getState().me?.id).toBe('guest1');
+      const live = FakeWS.all.filter((w) => !w.closedByClient && w.readyState !== 3);
+      expect(live).toHaveLength(1);
+    });
+
+    it('[ID-04f] 重新取得 session 失敗：仍以目前的 cookie 重連，錯誤交給呼叫端', async () => {
+      const { realtime, resyncSession, getState, setState } = await load();
+      setState({ me: user('old') as never });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(JSON.stringify({ error: 'rate-limited', messageKey: 'platform.err.rate-limited' }), { status: 429 })),
+      );
+      realtime.start();
+      await expect(resyncSession()).rejects.toThrow();
+      expect(getState().me?.id).toBe('old');
+      expect(realtime.isStopped).toBe(false);
+    });
   });
 });

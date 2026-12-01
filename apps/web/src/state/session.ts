@@ -93,6 +93,24 @@ export async function endSession(op: () => Promise<unknown>): Promise<void> {
   await sessionChanged();
 }
 
+/**
+ * 操作回 `unauthorized`（舊 session 已失效，或已被並發的請求輪換掉，例如另一個分頁同時申請註冊）：
+ * 停止即時連線，以 single-flight 的 POST /api/session 取得目前 cookie 的身分（仍有效就沿用、失效才建立新訪客），
+ * 身分變了才清掉舊身分的狀態，最後一定重連。回傳身分是否變更；取不到時拋出錯誤（已以目前的 cookie 重連）
+ */
+export async function resyncSession(): Promise<boolean> {
+  realtime.stop();
+  try {
+    const me = await reacquireSession();
+    const changed = me.user.id !== getState().me?.id;
+    if (changed) resetIdentityState(me);
+    else setState({ me: me.user });
+    return changed;
+  } finally {
+    realtime.restart();
+  }
+}
+
 /** 非自己造成的 4001 等待的隨機時間上限（ms）：讓另一個分頁有機會先取得新的訪客 cookie */
 const SESSION_ENDED_JITTER_MS = 500;
 

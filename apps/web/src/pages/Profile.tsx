@@ -7,6 +7,7 @@ import { useLocale, useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
 import { useOAuthStart, type OAuthProviderId } from '../lib/oauth';
 import { Link, navigate, useLocation } from '../lib/router';
+import { refreshMe, resyncSession } from '../state/session';
 import { setState, toast, useStore } from '../state/store';
 
 const pct = (w: number, g: number) => (g ? `${Math.round((100 * w) / g)}%` : '—');
@@ -178,6 +179,21 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
   // 綁定 Google／Discord：以 POST 發起 OAuth 後前往 provider（ID-08b）
   const { busy: binding, start } = useOAuthStart(fail);
   const bind = (p: OAuthProviderId) => start(p, { mode: 'bind' });
+  const resend = () =>
+    api('POST', '/api/auth/resend', {})
+      .then(() => toast(t('profile.resent'), 'ok'))
+      .catch(async (e) => {
+        if (e instanceof ApiError && e.code === 'nothing-to-verify') {
+          // 沒有可重寄的（申請已不在，例如別人搶先完成了同一個 Email，或已在其他分頁完成）：重新取得身分，畫面跟著更新
+          const wasPending = me.pendingEmail !== null;
+          await refreshMe().catch(() => undefined);
+          toast(t(wasPending ? 'auth.pendingGone' : e.messageKey), 'error');
+        } else if (e instanceof ApiError && e.code === 'unauthorized') {
+          // 舊 session 已失效：以目前的 cookie 重新同步身分
+          await resyncSession().catch(() => undefined);
+          toast(t('auth.sessionRefreshed'), 'error');
+        } else fail(e);
+      });
 
   const rename = async () => {
     setErr(null);
@@ -239,14 +255,7 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
             ) : (
               <>
                 <Badge tone="danger">{t('profile.emailUnverified')}</Badge>
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    api('POST', '/api/auth/resend', {})
-                      .then(() => toast(t('profile.resent'), 'ok'))
-                      .catch(fail)
-                  }
-                >
+                <Button size="sm" onClick={() => void resend()}>
                   {t('profile.resend')}
                 </Button>
               </>
@@ -255,14 +264,7 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
             // 申請中的註冊（ID-04）：完成驗證前還沒有憑證；只能重寄，連結要在申請的瀏覽器開啟（ID-04f）
             <>
               <Badge>{t('profile.emailPending', { email: me.pendingEmail })}</Badge>
-              <Button
-                size="sm"
-                onClick={() =>
-                  api('POST', '/api/auth/resend', {})
-                    .then(() => toast(t('profile.resent'), 'ok'))
-                    .catch(fail)
-                }
-              >
+              <Button size="sm" onClick={() => void resend()}>
                 {t('profile.resend')}
               </Button>
             </>
