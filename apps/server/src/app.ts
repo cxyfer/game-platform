@@ -322,8 +322,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   const SID = config.secureCookies ? '__Host-fp_sid' : 'fp_sid';
   const OAUTH_COOKIE = config.secureCookies ? '__Host-fp_oauth' : 'fp_oauth';
-  /** OAuth 交易 cookie 裡 next 的長度上限：URI 編碼後最多約 3 倍，加上 state、verifier 仍在瀏覽器的 4 KB 上限內 */
-  const OAUTH_NEXT_MAX = 1024;
+  /** OAuth 交易 cookie 值（URI 編碼後）的長度上限：加上名稱與屬性仍在瀏覽器單一 cookie 的 4 KB 上限內 */
+  const OAUTH_COOKIE_MAX = 3500;
   const scaled = (n: number) => Math.max(1, Math.round(n * env.RATE_LIMIT_SCALE));
   const authLimit = new RateLimiter(scaled(20), 60_000, clock);
   const guestLimit = new RateLimiter(scaled(20), 60_000, clock);
@@ -644,6 +644,29 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   };
 
   /**
+   * OAuth 交易 cookie 的值。next 先依 ID-04p 檢查再存進去（callback 會再檢查一次）；
+   * 編碼後過長時 next 當成首頁：否則瀏覽器會丟掉過大的 cookie，讓整個登入以 oauth-state 失敗
+   */
+  function oauthCookieValue(tx: { state: string; verifier: string; p: Provider; mode: 'login' | 'bind' }, next: string | undefined): string {
+    const value = JSON.stringify({ ...tx, next: oauthNext(next) });
+    return encodeURIComponent(value).length <= OAUTH_COOKIE_MAX ? value : JSON.stringify({ ...tx, next: '/' });
+  }
+
+  /**
+   * OAuth 的導回路徑：依 ID-04p 檢查，另外把無法 URI 編碼的值（含單獨的 surrogate）當成首頁，
+   * 否則 callback 寫入 Location 時會失敗。發起與 callback 共用
+   */
+  function oauthNext(value: unknown): string {
+    const next = safeNextPath(value);
+    try {
+      encodeURI(next);
+      return next;
+    } catch {
+      return '/';
+    }
+  }
+
+  /**
    * 發起 OAuth（ID-08b，design Decision 8）：會改變狀態的 POST，經過上面的 Origin 檢查（ID-08）；舊的 GET 不再提供，落到 404。
    * 回傳 provider 的授權網址，由前端以 window.location 前往（不用表單，避免 CSP form-action 擋下轉往 provider 的轉址）。
    * 順序：provider → body → 建立訪客 → 交易 cookie；任何一步被拒都不會留下 cookie。
@@ -652,9 +675,6 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     const p = providerOf(c);
     const b = await body(c, oauthStartBody);
     const mode = b.mode === 'bind' ? 'bind' : 'login';
-    // next 先依 ID-04p 檢查再存進 cookie（callback 會再檢查一次）；過長時當成首頁，避免 cookie 超過瀏覽器上限被丟掉
-    const nextPath = safeNextPath(b.next);
-    const next = nextPath.length <= OAUTH_NEXT_MAX ? nextPath : '/';
     if (!c.get('user')) {
       limit(guestLimit, ipOf(c));
       const g = await identity.createGuest();
@@ -662,7 +682,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     }
     const state = generateState();
     const verifier = generateCodeVerifier();
-    setCookie(c, OAUTH_COOKIE, JSON.stringify({ state, verifier, p, mode, next }), {
+    setCookie(c, OAUTH_COOKIE, oauthCookieValue({ state, verifier, p, mode }, b.next), {
       httpOnly: true,
       secure: config.secureCookies,
       sameSite: 'Lax',
@@ -687,7 +707,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     const nonEmpty = (x: unknown): x is string => typeof x === 'string' && x.length > 0;
     if (!nonEmpty(o.state) || !nonEmpty(o.verifier) || typeof o.p !== 'string') return null;
     if (o.mode !== 'login' && o.mode !== 'bind') return null;
-    return { state: o.state, verifier: o.verifier, p: o.p, mode: o.mode, next: safeNextPath(o.next) };
+    return { state: o.state, verifier: o.verifier, p: o.p, mode: o.mode, next: oauthNext(o.next) };
   }
 
   /**

@@ -952,7 +952,7 @@ describe('OAuth callback 的順序與 cookie 檢查（ID-03b、ID-09c、ID-04p�
     expect(r.headers.getSetCookie().some((x) => x.startsWith('fp_sid=') && !/max-age=0/i.test(x))).toBe(false);
   });
 
-  it('[ID-03b] 沒有 session 時，換得 provider 身分之後才建立訪客承接並完成登入', async () => {
+  it('沒有 session 時，換得 provider 身分之後才建立訪客承接並完成登入（ID-03b 的對照組）', async () => {
     const google = fakeOAuth({ subject: 'g-new', displayName: null });
     const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
     const c = new Client(base);
@@ -1004,15 +1004,34 @@ describe('OAuth callback 的順序與 cookie 檢查（ID-03b、ID-09c、ID-04p�
     }
   });
 
-  it('[ID-04p] callback 自己再檢查一次 next：交易 cookie 裡的 next 是站外路徑或不是字串時，登入成功後回到首頁', async () => {
+  it('callback 自己再檢查一次 next（ID-04p 的防線）：交易 cookie 裡的 next 是站外路徑或不是字串時，登入成功後回到首頁', async () => {
     const google = fakeOAuth();
     const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
-    for (const next of ['//evil.example', '/\\evil.example', 'https://evil.example', 42, null]) {
+    for (const next of ['//evil.example', '/\\evil.example', 'https://evil.example', 42, null, '/\ud800']) {
       const c = new Client(base);
       forgeOAuthCookie(c, { state: 's', verifier: 'v', p: 'google', mode: 'login', next });
       const r = await c.req('GET', '/api/auth/oauth/google/callback?code=ok&state=s');
       expect(r.headers.get('location'), JSON.stringify(next)).toBe(`${ORIGIN}/`);
     }
+  });
+
+  it('發起時的 next 編碼後過長（1000 個中文字）或含單獨的 surrogate：發起仍成功並設定交易 cookie，登入成功後回到首頁', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    for (const next of [`/${'中'.repeat(1000)}`, '/\ud800']) {
+      const c = new Client(base);
+      const { res, state } = await startOAuth(c, 'google', { next });
+      expect(setsOAuthCookie(res.headers)).toBe(true);
+      const value = res.headers.getSetCookie().find((x) => x.startsWith('fp_oauth='))!.split(';')[0]!;
+      expect(value.length).toBeLessThan(4000);
+      const r = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+      expect(r.headers.get('location'), JSON.stringify(next)).toBe(`${ORIGIN}/`);
+    }
+    // 一般長度的中文路徑照常導回
+    const c = new Client(base);
+    const { state } = await startOAuth(c, 'google', { next: '/u/小明' });
+    const r = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    expect(decodeURIComponent(r.headers.get('location')!)).toBe(`${ORIGIN}/u/小明`);
   });
 
   it('交易 cookie 的格式不合法（state 或 verifier 不是非空字串、mode 不是 login／bind、不是物件）時導回 state 錯誤，不向 provider 換取', async () => {
