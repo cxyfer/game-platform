@@ -196,13 +196,14 @@ export async function member(w: World, name: string): Promise<UserPublic> {
 }
 
 /**
- * 建立「已驗證 Email 的會員」：目前走「訪客 → 註冊 → 開啟驗證連結」。
- * 之後註冊改成先驗證才完成時，只需要改這一個 helper，依賴已驗證會員的測試不用動。
+ * 建立「已驗證 Email 的會員」：訪客申請註冊 → 本人開啟驗證連結（ID-04，驗證完成才建立憑證並升級）。
+ * 依賴已驗證會員的測試只用這個 helper，註冊流程再變時只改這裡。
  */
 export async function verifiedEmailMember(w: World, email = 'ann@example.com', password = 'correct horse'): Promise<{ user: UserRow; email: string; password: string }> {
-  const user = await w.identity.createGuest();
-  await w.identity.register(user, email, password);
-  await w.identity.verifyEmail(w.mailer.tokenFor(email));
+  const guestRow = await w.identity.createGuest();
+  await w.identity.register(guestRow, email, password);
+  await w.identity.verifyEmail(guestRow.id, w.mailer.tokenFor(email));
+  const user = (await w.db.selectFrom('users').selectAll().where('id', '=', guestRow.id).executeTakeFirstOrThrow()) as UserRow;
   return { user, email: email.trim().toLowerCase(), password };
 }
 

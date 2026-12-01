@@ -450,14 +450,17 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     return c.json(await meOf(row));
   });
 
+  /**
+   * 申請 Email 註冊（ID-04、ID-04q、ID-04r）：不建立憑證、不改變種類，回應帶申請中的 Email（pendingEmail）。
+   * session 在通過檢查後、寄信前輪換（ID-07），cookie 立即寫入，寄信失敗也不會讓瀏覽器失去 session。
+   */
   app.post('/api/auth/register', async (c) => {
     const u = need(c);
     limit(authLimit, ipOf(c));
     const b = await body(c, credentialsBody);
-    await identity.register(u, b.email, b.password);
-    await rotate(c, u.id);
+    // C5（design Decision 9）：在這裡傳入 mailGate，依用戶端位址與信箱套用帳號信件上限
+    await identity.register(u, b.email, b.password, { rotateSession: () => rotate(c, u.id) });
     const row = await db.selectFrom('users').selectAll().where('id', '=', u.id).executeTakeFirstOrThrow();
-    hub.updateUser(publicUser(row));
     return c.json(await meOf(row));
   });
 
@@ -494,16 +497,27 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     return c.json({ ok: true, count: n });
   });
 
+  /** 完成 Email 驗證（ID-04、ID-05）：註冊驗證完成時建立憑證、升級為會員並輪換 session（ID-07） */
   app.post('/api/auth/verify', async (c) => {
     const { token } = await body(c, z.strictObject({ token: z.string().min(10).max(200) }));
-    await identity.verifyEmail(token);
+    // B5（ID-04f）：改成需要 session，不是 token 的使用者時回 403 verify-wrong-user
+    const current = c.get('user');
+    const r = await identity.verifyEmail(current?.id ?? null, token);
     await syncAdmins();
+    if (r.purpose === 'register') {
+      // 只輪換申請者自己的 session；其他身分的瀏覽器不會因此取得申請者的 session
+      if (current?.id === r.userId) await rotate(c, r.userId);
+      const row = await db.selectFrom('users').selectAll().where('id', '=', r.userId).executeTakeFirstOrThrow();
+      hub.updateUser(publicUser(row));
+    }
     return c.json({ ok: true });
   });
 
+  /** 重寄驗證信：申請中的註冊（ID-04r）或升級前留下的未驗證憑證 */
   app.post('/api/auth/resend', async (c) => {
     const u = need(c);
     limit(authLimit, ipOf(c));
+    // C5（design Decision 9）：在這裡傳入 mailGate
     await identity.resendVerification(u.id);
     return c.json({ ok: true });
   });

@@ -1,6 +1,6 @@
 import type { MeResponse, UserPublic } from '@platform/protocol';
 import { nickname } from '@platform/protocol';
-import type { Db, UserRow } from './db/schema';
+import type { Db, Tx, UserRow } from './db/schema';
 import { sha256, token, uuid, type Clock } from './util';
 
 export interface PasswordHasher {
@@ -47,6 +47,49 @@ export class IdentityError extends Error {
   constructor(readonly code: string) {
     super(code);
   }
+}
+
+/**
+ * 寫入憑證時的唯一約束錯誤，依約束名稱轉成錯誤碼（design Decision 1）；其他錯誤回 null。
+ * Postgres 看錯誤的 `constraint` 欄位；SQLite 的訊息只列出欄位（`UNIQUE constraint failed: credentials.user_id`）。
+ */
+export function credentialConflict(e: unknown): 'already-has-password' | 'credential-taken' | null {
+  if (!e || typeof e !== 'object') return null;
+  const err = e as { code?: unknown; constraint?: unknown; message?: unknown };
+  if (err.code === '23505') {
+    if (err.constraint === 'credentials_user_password') return 'already-has-password';
+    if (err.constraint === 'credentials_type_subject') return 'credential-taken';
+    return null;
+  }
+  if (typeof err.code === 'string' && err.code.startsWith('SQLITE_CONSTRAINT') && typeof err.message === 'string') {
+    const cols = err.message.replace(/^.*constraint failed:\s*/i, '').split(',').map((c) => c.trim());
+    if (cols.length === 1 && cols[0] === 'credentials.user_id') return 'already-has-password';
+    if (cols.length === 2 && cols.includes('credentials.type') && cols.includes('credentials.subject')) return 'credential-taken';
+  }
+  return null;
+}
+
+/** 把唯一約束錯誤轉成 IdentityError，其他錯誤原樣丟出（在交易外呼叫） */
+function rethrowConflict(e: unknown): never {
+  const c = credentialConflict(e);
+  throw c ? new IdentityError(c) : e;
+}
+
+/**
+ * 申請註冊與重寄的選項（由 HTTP 層提供）：
+ * - `rotateSession`：通過檢查、算好雜湊後輪換 session（ID-07，design Decision 5 第 4 步），不論之後是否寄信。
+ * - `mailGate`：帳號信件上限（design Decision 9，C5 接上）；回 false 時不作廢舊連結、不建立新的、不寄信。預設放行。
+ */
+export interface MailOptions {
+  rotateSession?: () => Promise<void>;
+  mailGate?: (purpose: 'verify' | 'reset', email: string) => boolean;
+}
+
+/** 完成 Email 驗證的結果：`register` 是新建立憑證並升級（呼叫端要輪換 session），`verify` 是升級前留下的憑證變成已驗證 */
+export interface VerifyResult {
+  userId: string;
+  purpose: 'register' | 'verify';
+  email: string;
 }
 
 export class Identity {
@@ -135,15 +178,30 @@ export class Identity {
   /** `attributes` 由呼叫端用 PlayerAttributes 取得（需要遊戲的欄位宣告才能過濾），身分模組不認識任何遊戲 */
   async me(user: UserRow, attributes: MeResponse['user']['attributes'] = {}): Promise<MeResponse> {
     const creds = await this.db.selectFrom('credentials').select(['type', 'verified_at']).where('user_id', '=', user.id).execute();
+    const pending = await this.pendingRegistration(this.db, user.id);
     return {
       user: {
         ...publicUser(user),
         role: user.role,
         emailVerified: creds.some((c) => c.type === 'password' && c.verified_at !== null),
         credentials: creds.map((c) => c.type),
+        pendingEmail: pending?.subject ?? null,
         attributes,
       },
     };
+  }
+
+  /** 仍有效（未使用、未過期）的註冊申請；正常情況最多一個，取最晚到期的 */
+  private async pendingRegistration(db: Db | Tx, userId: string) {
+    return db
+      .selectFrom('email_tokens')
+      .select(['subject', 'secret_hash'])
+      .where('user_id', '=', userId)
+      .where('purpose', '=', 'register')
+      .where('used_at', 'is', null)
+      .where('expires_at', '>=', this.clock.now())
+      .orderBy('expires_at', 'desc')
+      .executeTakeFirst();
   }
 
   /** 積分局資格：OAuth 或已驗證 Email（P-ROOM-06、P-ID-04） */
@@ -159,25 +217,89 @@ export class Identity {
     if (owner && owner.user_id !== userId) throw new IdentityError('credential-taken');
     if (owner) return;
     const now = this.clock.now();
-    await this.db.transaction().execute(async (tx) => {
+    await this.db
+      .transaction()
+      .execute(async (tx) => {
+        await tx
+          .insertInto('credentials')
+          .values({ id: uuid(), user_id: userId, type, subject, secret_hash: secretHash, verified_at: verified ? now : null, created_at: now })
+          .execute();
+        // 訪客綁定任一憑證就升級為會員，user id 不變（ID-05）
+        await tx.updateTable('users').set({ kind: 'member' }).where('id', '=', userId).execute();
+      })
+      .catch(rethrowConflict);
+  }
+
+  // ─── Email／密碼（ID-04 系列、ID-10） ───
+
+  /**
+   * 申請 Email 註冊（ID-04、ID-04q、ID-04r，design Decision 5）：不建立憑證、不改變種類，
+   * 只寫入 `register` token（Email＋密碼雜湊，24 小時）並寄出驗證信；本人完成驗證時才建立憑證。
+   */
+  async register(current: UserRow, emailRaw: string, password: string, opts: MailOptions = {}): Promise<void> {
+    if (!this.mailer) throw new IdentityError('email-disabled');
+    const email = emailRaw.trim().toLowerCase();
+    // 1. 已有密碼憑證（ID-04b）
+    const mine = await this.db.selectFrom('credentials').select('id').where('user_id', '=', current.id).where('type', '=', 'password').executeTakeFirst();
+    if (mine) throw new IdentityError('already-has-password');
+    // 2. 這個 Email 已有「已驗證」的密碼憑證；未驗證的不擋，完成驗證時才處理（B4：ID-04c 取代）
+    const taken = await this.db
+      .selectFrom('credentials')
+      .select('id')
+      .where('type', '=', 'password')
+      .where('subject', '=', email)
+      .where('verified_at', 'is not', null)
+      .executeTakeFirst();
+    if (taken) throw new IdentityError('credential-taken');
+    // 3. 交易前算好雜湊（Decision 3）
+    const secretHash = await this.hasher.hash(password);
+    // 4. 輪換 session，不論之後是否寄信（ID-07）
+    await opts.rotateSession?.();
+    // 5. 帳號信件上限（Decision 9，C5）：擋下時不作廢舊的申請、不建立新的，pendingEmail 維持仍有效的那個或 null
+    if (opts.mailGate && !opts.mailGate('verify', email)) return;
+    const t = await this.issueRegisterToken(current.id, () => ({ email, secretHash }));
+    // 6. commit 之後寄信
+    if (t) await this.mail('register', t.email, t.token);
+  }
+
+  /**
+   * 在鎖住使用者列的交易內作廢這位使用者尚未使用的 `register` token，再寫入新的（design Decision 3 的例外、Decision 5）。
+   * `pick` 在交易內、作廢之前呼叫：重寄時由它讀出仍有效的申請（null 表示沒有，什麼都不做）。
+   */
+  private async issueRegisterToken(
+    userId: string,
+    pick: (pending: { subject: string; secret_hash: string | null } | undefined) => { email: string; secretHash: string } | null,
+  ): Promise<{ token: string; email: string } | null> {
+    const t = token();
+    const now = this.clock.now();
+    return this.db.transaction().execute(async (tx) => {
+      // 鎖住使用者列；完成驗證、重設與 OAuth 綁定也都先依 user id 由小到大取這把鎖（Decision 5 的鎖順序）
+      await this.lockUsers(tx, [userId]);
+      const next = pick(await this.pendingRegistration(tx, userId));
+      if (!next) return null;
       await tx
-        .insertInto('credentials')
-        .values({ id: uuid(), user_id: userId, type, subject, secret_hash: secretHash, verified_at: verified ? now : null, created_at: now })
+        .updateTable('email_tokens')
+        .set({ used_at: now })
+        .where('user_id', '=', userId)
+        .where('purpose', '=', 'register')
+        .where('used_at', 'is', null)
         .execute();
-      // 訪客綁定任一憑證就升級為會員，user id 不變（P-ID-05）
-      await tx.updateTable('users').set({ kind: 'member' }).where('id', '=', userId).execute();
+      await tx
+        .insertInto('email_tokens')
+        .values({ token_hash: sha256(t), user_id: userId, purpose: 'register', subject: next.email, secret_hash: next.secretHash, expires_at: now + VERIFY_TTL_MS, used_at: null })
+        .execute();
+      return { token: t, email: next.email };
     });
   }
 
-  // ─── Email／密碼（P-ID-04、P-ID-10） ───
-
-  async register(current: UserRow, emailRaw: string, password: string): Promise<void> {
-    if (!this.mailer) throw new IdentityError('email-disabled');
-    const email = emailRaw.trim().toLowerCase();
-    const mine = await this.db.selectFrom('credentials').select('id').where('user_id', '=', current.id).where('type', '=', 'password').executeTakeFirst();
-    if (mine) throw new IdentityError('already-has-password');
-    await this.bind(current.id, 'password', email, await this.hasher.hash(password), false);
-    await this.sendToken(current.id, 'verify', email);
+  /** 依 user id 由小到大以條件式 UPDATE 鎖住使用者列（Postgres 取列鎖；SQLite 的交易本來就串行）；回傳實際存在的列數 */
+  private async lockUsers(tx: Tx, ids: string[]): Promise<number> {
+    let n = 0;
+    for (const id of [...new Set(ids)].sort()) {
+      const r = await tx.updateTable('users').set((eb) => ({ auth_epoch: eb.ref('auth_epoch') })).where('id', '=', id).executeTakeFirst();
+      n += Number(r.numUpdatedRows);
+    }
+    return n;
   }
 
   async login(emailRaw: string, password: string): Promise<UserRow> {
@@ -191,19 +313,26 @@ export class Identity {
     return user;
   }
 
+  /** 建立 `verify` 或 `reset` token 並寄信（commit 之後才呼叫，design Decision 3） */
   private async sendToken(userId: string, purpose: 'verify' | 'reset', email: string) {
     if (!this.mailer) throw new IdentityError('email-disabled');
     const t = token();
     await this.db
       .insertInto('email_tokens')
-      .values({ token_hash: sha256(t), user_id: userId, purpose, subject: email, expires_at: this.clock.now() + (purpose === 'reset' ? RESET_TTL_MS : VERIFY_TTL_MS), used_at: null })
+      .values({ token_hash: sha256(t), user_id: userId, purpose, subject: email, expires_at: this.clock.now() + (purpose === 'reset' ? RESET_TTL_MS : VERIFY_TTL_MS), used_at: null, secret_hash: null })
       .execute();
-    const link = `${this.publicOrigin}/${purpose === 'verify' ? 'verify' : 'reset'}?token=${encodeURIComponent(t)}`;
-    const subject = purpose === 'verify' ? '驗證你的 Email／Verify your email' : '重設密碼／Reset your password';
-    const body =
-      purpose === 'verify'
-        ? `請開啟以下連結完成 Email 驗證（24 小時內有效）：\n${link}\n\nOpen this link to verify your email (valid for 24 hours):\n${link}\n`
-        : `請開啟以下連結重設密碼（15 分鐘內有效）：\n${link}\n\nOpen this link to reset your password (valid for 15 minutes):\n${link}\n`;
+    await this.mail(purpose, email, t);
+  }
+
+  /** 寄出帳號信件；`register` 與 `verify` 用同一個驗證頁 */
+  private async mail(purpose: 'verify' | 'register' | 'reset', email: string, t: string) {
+    if (!this.mailer) throw new IdentityError('email-disabled');
+    const verify = purpose !== 'reset';
+    const link = `${this.publicOrigin}/${verify ? 'verify' : 'reset'}?token=${encodeURIComponent(t)}`;
+    const subject = verify ? '驗證你的 Email／Verify your email' : '重設密碼／Reset your password';
+    const body = verify
+      ? `請開啟以下連結完成 Email 驗證（24 小時內有效）：\n${link}\n\nOpen this link to verify your email (valid for 24 hours):\n${link}\n`
+      : `請開啟以下連結重設密碼（15 分鐘內有效）：\n${link}\n\nOpen this link to reset your password (valid for 15 minutes):\n${link}\n`;
     await this.mailer.send(email, subject, body);
   }
 
@@ -214,22 +343,117 @@ export class Identity {
     return row;
   }
 
-  async verifyEmail(t: string): Promise<string> {
-    const row = await this.useToken(t, 'verify');
-    await this.db
-      .updateTable('credentials')
-      .set({ verified_at: this.clock.now() })
-      .where('user_id', '=', row.user_id)
-      .where('type', '=', 'password')
-      .where('subject', '=', row.subject)
-      .execute();
-    return row.user_id;
+  /** 以條件式更新消耗 token：未使用、未過期、用途相符才更新，依受影響列數判斷（並發時只有一個成功） */
+  private async consume(tx: Tx, tokenHash: string, purpose: 'verify' | 'register' | 'reset'): Promise<boolean> {
+    const now = this.clock.now();
+    const r = await tx
+      .updateTable('email_tokens')
+      .set({ used_at: now })
+      .where('token_hash', '=', tokenHash)
+      .where('purpose', '=', purpose)
+      .where('used_at', 'is', null)
+      .where('expires_at', '>=', now)
+      .executeTakeFirst();
+    return Number(r.numUpdatedRows) === 1;
   }
 
-  async resendVerification(userId: string): Promise<void> {
+  /**
+   * 完成 Email 驗證（design Decision 5、6）。`register`：建立已驗證的密碼憑證並升級為會員（ID-04、ID-05）；
+   * `verify`：升級前留下的未驗證憑證變成已驗證。憑證一律綁在 token 所屬（申請）的使用者。
+   * 呼叫端在 `register` 完成後輪換 session（ID-07）。
+   */
+  async verifyEmail(currentUserId: string | null, t: string): Promise<VerifyResult> {
+    // 先查 token，不消耗
+    const row = await this.db.selectFrom('email_tokens').selectAll().where('token_hash', '=', sha256(t)).executeTakeFirst();
+    if (!row || (row.purpose !== 'register' && row.purpose !== 'verify') || row.used_at !== null || Number(row.expires_at) < this.clock.now()) {
+      throw new IdentityError('bad-token');
+    }
+    // B5（ID-04f）：在這裡比對 currentUserId 與 row.user_id，不符時回 verify-wrong-user 且不消耗。
+    // 在那之前，完成驗證一律只作用在 token 的使用者（row.user_id），不會作用在開啟連結的人身上。
+    void currentUserId;
+    const tokenHash = row.token_hash;
+    const email = row.subject;
+    const userId = row.user_id;
+    const now = this.clock.now();
+
+    if (row.purpose === 'verify') {
+      await this.db.transaction().execute(async (tx) => {
+        await this.lockUsers(tx, [userId]);
+        if (!(await this.consume(tx, tokenHash, 'verify'))) throw new IdentityError('bad-token');
+        // 以 (user_id, password, token 的 email) 為條件；憑證已不在（被取代）時 0 列，回滾並回 bad-token（ID-04d）
+        const r = await tx
+          .updateTable('credentials')
+          .set({ verified_at: now })
+          .where('user_id', '=', userId)
+          .where('type', '=', 'password')
+          .where('subject', '=', email)
+          .executeTakeFirst();
+        if (Number(r.numUpdatedRows) === 0) throw new IdentityError('bad-token');
+      });
+      return { userId, purpose: 'verify', email };
+    }
+
+    // register：B4（ID-04c～04e）在交易外先讀出這個 Email 是否有他人留下的未驗證密碼憑證（原持有人甲），
+    // 交易內與完成者一起依 id 順序上鎖，再取代它。在那之前，遇到他人的未驗證同 Email 憑證時，插入會撞上
+    // credentials_type_subject，回 credential-taken 並回滾（token 不消耗）。
+    const outcome = await this.db
+      .transaction()
+      .execute(async (tx): Promise<'ok' | 'credential-taken'> => {
+        await this.lockUsers(tx, [userId]);
+        if (!(await this.consume(tx, tokenHash, 'register'))) throw new IdentityError('bad-token');
+        // 這個 Email 已有已驗證的密碼憑證：token 已消耗，commit（不回滾），再開一次回 bad-token
+        const verified = await tx
+          .selectFrom('credentials')
+          .select('id')
+          .where('type', '=', 'password')
+          .where('subject', '=', email)
+          .where('verified_at', 'is not', null)
+          .executeTakeFirst();
+        if (verified) return 'credential-taken';
+        // B4：在這裡取代甲的未驗證憑證（刪除、作廢他的 email token、auth_epoch 加 1、沒有憑證時降回訪客）
+        await tx
+          .insertInto('credentials')
+          .values({ id: uuid(), user_id: userId, type: 'password', subject: email, secret_hash: row.secret_hash, verified_at: now, created_at: now })
+          .execute();
+        await tx.updateTable('users').set({ kind: 'member' }).where('id', '=', userId).execute();
+        // 這個 Email 其他人尚未使用的註冊連結都作廢（Email 已屬於完成者）
+        await tx
+          .updateTable('email_tokens')
+          .set({ used_at: now })
+          .where('purpose', '=', 'register')
+          .where('subject', '=', email)
+          .where('used_at', 'is', null)
+          .where('user_id', '!=', userId)
+          .execute();
+        return 'ok';
+      })
+      .catch(rethrowConflict);
+    if (outcome !== 'ok') throw new IdentityError(outcome);
+    return { userId, purpose: 'register', email };
+  }
+
+  /**
+   * 重寄驗證信：有仍有效的註冊申請時，以同一組 Email 與密碼雜湊發新的 `register` token、作廢舊的（ID-04r）；
+   * 有升級前留下的未驗證憑證時寄 `verify` 連結；都沒有回 nothing-to-verify。
+   */
+  async resendVerification(userId: string, opts: MailOptions = {}): Promise<void> {
+    if (!this.mailer) throw new IdentityError('email-disabled');
     const cred = await this.db.selectFrom('credentials').selectAll().where('user_id', '=', userId).where('type', '=', 'password').executeTakeFirst();
-    if (!cred || cred.verified_at !== null) throw new IdentityError('nothing-to-verify');
-    await this.sendToken(userId, 'verify', cred.subject);
+    if (cred) {
+      if (cred.verified_at !== null) throw new IdentityError('nothing-to-verify');
+      // 帳號信件上限（Decision 9，C5）
+      if (opts.mailGate && !opts.mailGate('verify', cred.subject)) return;
+      await this.sendToken(userId, 'verify', cred.subject);
+      return;
+    }
+    const pending = await this.pendingRegistration(this.db, userId);
+    if (!pending || !pending.secret_hash) throw new IdentityError('nothing-to-verify');
+    // 帳號信件上限（Decision 9，C5）：擋下時什麼都不做，舊連結仍有效
+    if (opts.mailGate && !opts.mailGate('verify', pending.subject)) return;
+    // 交易內重新讀出仍有效的申請（期間可能被並發的申請或重寄換掉），沿用它的 Email 與密碼雜湊
+    const t = await this.issueRegisterToken(userId, (p) => (p?.secret_hash ? { email: p.subject, secretHash: p.secret_hash } : null));
+    if (!t) throw new IdentityError('nothing-to-verify');
+    await this.mail('register', t.email, t.token);
   }
 
   /** 不論帳號是否存在都回應成功，避免列舉帳號 */

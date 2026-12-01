@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { seatViewer } from '@platform/game-sdk';
-import { ladderFor, settle, signedHeaders, silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
+import { FakeClock, ladderFor, settle, signedHeaders, silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
 import type { ServerMsg } from '@platform/protocol';
 import { sample } from '@sample/rules';
 import { sql } from 'kysely';
@@ -99,8 +99,8 @@ class Client {
 }
 
 /**
- * 建立「已驗證 Email 的會員」並回傳其 Client：目前走「訪客 session → 註冊 → 開啟驗證連結」。
- * 之後註冊改成先驗證才完成時，只需要改這一個 helper。
+ * 建立「已驗證 Email 的會員」並回傳其 Client：訪客 session → 申請註冊 → 在同一個瀏覽器開啟驗證連結（ID-04）。
+ * 註冊流程再變時只需要改這一個 helper。
  */
 async function verifiedEmailMember(
   base: string,
@@ -267,21 +267,110 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
     expect((await c.req('PATCH', '/api/me', { name: '範例牌局玩家' })).json.user.name).toBe('範例牌局玩家');
   });
 
-  it('註冊、驗證、登入會輪換 session；登出後 session 失效', async () => {
+  it('[ID-07] 申請註冊與完成驗證時各輪換一次 session，原本的 session 失效；登入也輪換；登出後 session 失效', async () => {
     const { base, mailer } = await boot();
     const c = new Client(base);
     const guest = (await c.req('POST', '/api/session', {})).json.user;
-    const before = c.cookie;
+    const beforeRegister = c.cookie;
     const reg = await c.req('POST', '/api/auth/register', { email: 'ann@example.com', password: 'correct horse' });
-    expect(reg.json.user).toMatchObject({ id: guest.id, kind: 'member', emailVerified: false });
-    expect(c.cookie).not.toBe(before);
-    expect((await c.req('POST', '/api/auth/verify', { token: mailer.token() })).status).toBe(200);
-    expect((await c.req('GET', '/api/me')).json.user.emailVerified).toBe(true);
+    expect(reg.status).toBe(200);
+    expect(reg.json.user).toMatchObject({ id: guest.id, kind: 'guest', emailVerified: false, pendingEmail: 'ann@example.com' });
+    expect(c.cookie).not.toBe(beforeRegister);
+    expect((await fetch(`${base}/api/me`, { headers: { cookie: beforeRegister } })).status).toBe(401);
+    const beforeVerify = c.cookie;
+    expect((await c.req('POST', '/api/auth/verify', { token: mailer.tokenFor('ann@example.com') })).status).toBe(200);
+    expect(c.cookie).not.toBe(beforeVerify);
+    expect((await fetch(`${base}/api/me`, { headers: { cookie: beforeVerify } })).status).toBe(401);
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ id: guest.id, kind: 'member', emailVerified: true, pendingEmail: null });
     await c.req('POST', '/api/auth/logout', {});
     expect((await c.req('GET', '/api/me')).status).toBe(401);
     const other = new Client(base);
+    await other.req('POST', '/api/session', {});
+    const beforeLogin = other.cookie;
     expect((await other.req('POST', '/api/auth/login', { email: 'ann@example.com', password: 'nope-nope' })).status).toBe(401);
-    expect((await other.req('POST', '/api/auth/login', { email: 'ann@example.com', password: 'correct horse' })).json.user.id).toBe(guest.id);
+    const login = await other.req('POST', '/api/auth/login', { email: 'ann@example.com', password: 'correct horse' });
+    expect(login.json.user).toMatchObject({ id: guest.id, pendingEmail: null });
+    expect(other.cookie).not.toBe(beforeLogin);
+    expect((await fetch(`${base}/api/me`, { headers: { cookie: beforeLogin } })).status).toBe(401);
+  });
+
+  it('[ID-04][ID-04q] 申請註冊後仍是訪客、沒有憑證，/api/me 與 /api/session 帶申請中的 Email；申請中的 Email 不能登入；在同一個瀏覽器開啟連結後升級為會員', async () => {
+    const { server, base, mailer } = await boot();
+    const c = new Client(base);
+    const guest = (await c.req('POST', '/api/session', {})).json.user;
+    const reg = await c.req('POST', '/api/auth/register', { email: 'A@Example.com', password: 'correct horse' });
+    expect(reg.json.user).toMatchObject({ id: guest.id, kind: 'guest', credentials: [], pendingEmail: 'a@example.com' });
+    expect(await countRows(server.ctx.db, 'credentials')).toBe(0);
+    expect(mailer.to('a@example.com')).toHaveLength(1);
+    expect((await c.req('GET', '/api/me')).json.user.pendingEmail).toBe('a@example.com');
+    expect((await c.req('POST', '/api/session', {})).json.user).toMatchObject({ id: guest.id, pendingEmail: 'a@example.com' });
+    const login = await new Client(base).req('POST', '/api/auth/login', { email: 'a@example.com', password: 'correct horse' });
+    expect(login.status).toBe(401);
+    expect(login.json.error).toBe('bad-credentials');
+    expect((await c.req('POST', '/api/auth/verify', { token: mailer.tokenFor('a@example.com') })).status).toBe(200);
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ id: guest.id, kind: 'member', emailVerified: true, credentials: ['password'], pendingEmail: null });
+    expect((await new Client(base).req('POST', '/api/auth/login', { email: 'a@example.com', password: 'correct horse' })).json.user.id).toBe(guest.id);
+  });
+
+  it('[ID-04r] 冷卻後由 /api/auth/resend 重寄：收到新的驗證信，舊的連結無效，新的連結可完成註冊', async () => {
+    const clock = new FakeClock();
+    const { base, mailer } = await boot('sqlite::memory:', {}, { clock });
+    const c = new Client(base);
+    await c.req('POST', '/api/session', {});
+    await c.req('POST', '/api/auth/register', { email: 'a@example.com', password: 'correct horse' });
+    const first = mailer.tokenFor('a@example.com');
+    await clock.advance(2 * 60_000);
+    expect((await c.req('POST', '/api/auth/resend', {})).status).toBe(200);
+    expect(mailer.to('a@example.com')).toHaveLength(2);
+    const second = mailer.tokenFor('a@example.com');
+    const stale = await c.req('POST', '/api/auth/verify', { token: first });
+    expect(stale.status).toBe(400);
+    expect(stale.json.error).toBe('bad-token');
+    expect((await c.req('POST', '/api/auth/verify', { token: second })).status).toBe(200);
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ kind: 'member', emailVerified: true });
+    // 沒有申請中的註冊、也沒有未驗證的憑證時沒有東西可以重寄
+    expect((await c.req('POST', '/api/auth/resend', {})).json.error).toBe('nothing-to-verify');
+  });
+
+  it('[ID-04b] 已有密碼憑證的會員以另一個 Email 申請：回 already-has-password，沒有寄出驗證信', async () => {
+    const { base, mailer } = await boot();
+    const { client } = await verifiedEmailMember(base, mailer, { email: 'a@example.com' });
+    const r = await client.req('POST', '/api/auth/register', { email: 'b@example.com', password: 'correct horse' });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toBe('already-has-password');
+    expect(mailer.to('b@example.com')).toEqual([]);
+    expect((await client.req('GET', '/api/me')).json.user).toMatchObject({ credentials: ['password'], emailVerified: true, pendingEmail: null });
+  });
+
+  it('寄信失敗時申請已輪換的 session 仍寫進 cookie：回應是錯誤，但新的 cookie 有效、舊的失效', async () => {
+    class FailingMailer extends Outbox {
+      override async send(): Promise<void> {
+        throw new Error('smtp down');
+      }
+    }
+    const { base } = await boot('sqlite::memory:', {}, { mailer: new FailingMailer() });
+    const c = new Client(base);
+    const guest = (await c.req('POST', '/api/session', {})).json.user;
+    const before = c.cookie;
+    const r = await c.req('POST', '/api/auth/register', { email: 'a@example.com', password: 'correct horse' });
+    expect(r.status).toBe(500);
+    expect(c.cookie).not.toBe(before);
+    expect((await fetch(`${base}/api/me`, { headers: { cookie: before } })).status).toBe(401);
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ id: guest.id, kind: 'guest' });
+  });
+
+  it('在其他身分的瀏覽器開啟註冊連結：憑證只建立在申請的使用者上，開啟者的 session 不會被換成申請者（B5 會改成 verify-wrong-user）', async () => {
+    const { base, mailer } = await boot();
+    const owner = new Client(base);
+    const ownerUser = (await owner.req('POST', '/api/session', {})).json.user;
+    await owner.req('POST', '/api/auth/register', { email: 'a@example.com', password: 'correct horse' });
+    const stranger = new Client(base);
+    const strangerUser = (await stranger.req('POST', '/api/session', {})).json.user;
+    const before = stranger.cookie;
+    await stranger.req('POST', '/api/auth/verify', { token: mailer.tokenFor('a@example.com') });
+    expect(stranger.cookie).toBe(before);
+    expect((await stranger.req('GET', '/api/me')).json.user).toMatchObject({ id: strangerUser.id, kind: 'guest', credentials: [] });
+    expect((await owner.req('GET', '/api/me')).json.user).toMatchObject({ id: ownerUser.id });
   });
 });
 
@@ -773,7 +862,9 @@ describe('玩家資料（ID-11 系列、REC-06、SDK-06）', () => {
     const guest = (await c.req('POST', '/api/session', {})).json.user;
     await c.req('PATCH', '/api/me', { attributes: { sample: { gender: 'female' } } });
     const { reg } = await verifiedEmailMember(base, mailer, { client: c });
-    expect(reg.json.user).toMatchObject({ id: guest.id, kind: 'member', attributes: { sample: { gender: 'female' } } });
+    // 申請時仍是訪客（ID-04），完成驗證後升級為會員，玩家資料保留
+    expect(reg.json.user).toMatchObject({ id: guest.id, kind: 'guest', attributes: { sample: { gender: 'female' } } });
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ id: guest.id, kind: 'member', attributes: { sample: { gender: 'female' } } });
 
     const profile = await c.req('GET', `/api/users/${guest.id}`);
     expect(profile.status).toBe(200);

@@ -282,6 +282,8 @@ export interface MeResponse {
     role: 'user' | 'admin';
     emailVerified: boolean;
     credentials: Array<'password' | 'google' | 'discord'>;
+    /** 申請中、仍有效的 Email 註冊（ID-04、ID-04r）；沒有申請中的註冊，或申請被帳號信件上限擋下且沒有先前的有效申請時是 null */
+    pendingEmail: string | null;
     /** 玩家資料 `{ [遊戲 id]: { [欄位鍵]: 選項 } }`，只含目前宣告的欄位；只有本人看得到，不出現在 UserPublic、公開個人頁、排行榜與房間座位（ID-11b） */
     attributes: Record<string, Record<string, string>>;
   };

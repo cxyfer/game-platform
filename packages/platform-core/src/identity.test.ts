@@ -3,8 +3,8 @@ import { sample } from '@sample/rules';
 import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { AttributeError, publicPlayerFields, publicStatKeys, type AttributesPatch } from './attributes';
-import { Identity, IdentityError, LoginThrottle, publicUser, validateNickname } from './identity';
-import { fakeHasher, member, verifiedEmailMember, world, type World } from './testkit';
+import { credentialConflict, Identity, IdentityError, LoginThrottle, publicUser, validateNickname } from './identity';
+import { fakeHasher, makeReport, member, settleNow, usersWithLadder, verifiedEmailMember, world, type World } from './testkit';
 import { sha256, uuid } from './util';
 
 /** 建立「升級前留下、未驗證 Email 憑證」的會員：直接寫資料庫，不走註冊流程（之後註冊改成先驗證才建立憑證，這個狀態仍然存在） */
@@ -25,6 +25,9 @@ async function dumpDatabase(w: World): Promise<string> {
   for (const t of tables.rows) out.push([t.name, (await sql.raw(`select * from "${t.name}"`).execute(w.db)).rows]);
   return JSON.stringify(out);
 }
+
+const userRow = (w: World, id: string) => w.db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+const passwordCreds = (w: World, userId: string) => w.db.selectFrom('credentials').selectAll().where('user_id', '=', userId).where('type', '=', 'password').execute();
 
 const code = async (p: Promise<unknown>) => {
   try {
@@ -111,8 +114,9 @@ describe('帳號與身分（P-ID）', () => {
     // 只改暱稱不會動到玩家資料
     await w.identity.rename(g.id, '範例牌局玩家');
     expect(await w.attributes.get(g.id)).toEqual({ sample: { gender: 'male' } });
-    // 訪客綁定憑證升級為會員，user id 不變，資料保留
+    // 訪客完成 Email 註冊驗證後升級為會員（ID-04），user id 不變，資料保留
     await w.identity.register(g, 'ann@example.com', 'correct horse');
+    await w.identity.verifyEmail(g.id, w.mailer.tokenFor('ann@example.com'));
     expect((await w.db.selectFrom('users').selectAll().where('id', '=', g.id).executeTakeFirstOrThrow()).kind).toBe('member');
     expect(await w.attributes.get(g.id)).toEqual({ sample: { gender: 'male' } });
     // null 清除；清除後回到未設定
@@ -184,18 +188,182 @@ describe('帳號與身分（P-ID）', () => {
     expect((await w.attributes.snapshot([], 'sample')).size).toBe(0);
   });
 
-  it('Email：註冊綁到目前的訪客、驗證後才算會員資格；登入錯誤不洩漏帳號是否存在（P-ID-04、P-ID-05）', async () => {
+  it('[ID-04][ID-04q] 申請註冊不建立憑證、仍是訪客；申請中的 Email 不能登入，超過 60 秒後他人也能申請；本人開啟連結後升級為會員', async () => {
     const w = await world();
     const g = await w.identity.createGuest();
-    await w.identity.register(g, 'Ann@Example.com', 'correct horse');
-    const user = await w.db.selectFrom('users').selectAll().where('id', '=', g.id).executeTakeFirstOrThrow();
-    expect(user.kind).toBe('member');
+    await w.identity.register(g, 'V@Example.com', 'correct horse');
+    // 申請之後：仍是訪客、沒有任何憑證（申請中的 Email 也沒有），驗證信已寄出
+    expect((await userRow(w, g.id)).kind).toBe('guest');
+    expect(await w.db.selectFrom('credentials').select('id').where('user_id', '=', g.id).execute()).toEqual([]);
+    expect(await w.db.selectFrom('credentials').select('id').where('subject', '=', 'v@example.com').execute()).toEqual([]);
+    expect(w.mailer.to('v@example.com')).toHaveLength(1);
+    const mine = w.mailer.tokenFor('v@example.com');
+    expect((await w.identity.me(await userRow(w, g.id))).user).toMatchObject({ kind: 'guest', pendingEmail: 'v@example.com', emailVerified: false, credentials: [] });
     expect(await w.identity.isVerifiedMember(g.id)).toBe(false);
-    await w.identity.verifyEmail(w.mailer.lastToken());
+    // ID-04q：申請中的 Email 以甲設定的密碼登入失敗
+    expect(await code(w.identity.login('v@example.com', 'correct horse'))).toBe('bad-credentials');
+    // ID-04q：超過 60 秒後乙也以同一個 Email 申請，成功並寄出驗證信
+    await w.clock.advance(61_000);
+    const other = await w.identity.createGuest();
+    expect(await code(w.identity.register(other, 'v@example.com', 'other password'))).toBe('ok');
+    expect(w.mailer.to('v@example.com')).toHaveLength(2);
+    expect((await w.identity.me(other)).user.pendingEmail).toBe('v@example.com');
+    // ID-04：甲開啟自己的連結後升級為會員，user id 不變，可以用這組 Email 與密碼登入
+    await w.identity.verifyEmail(g.id, mine);
+    const after = await userRow(w, g.id);
+    expect(after).toMatchObject({ id: g.id, kind: 'member' });
+    expect((await passwordCreds(w, g.id)).map((c) => [c.subject, c.verified_at !== null])).toEqual([['v@example.com', true]]);
+    expect((await w.identity.me(after)).user).toMatchObject({ pendingEmail: null, emailVerified: true, credentials: ['password'] });
     expect(await w.identity.isVerifiedMember(g.id)).toBe(true);
-    expect((await w.identity.login('ann@example.com', 'correct horse')).id).toBe(g.id);
-    expect(await code(w.identity.login('ann@example.com', 'wrong'))).toBe('bad-credentials');
+    expect((await w.identity.login('v@example.com', 'correct horse')).id).toBe(g.id);
+    expect(await code(w.identity.login('v@example.com', 'other password'))).toBe('bad-credentials');
     expect(await code(w.identity.login('nobody@example.com', 'wrong'))).toBe('bad-credentials');
+  });
+
+  it('[ID-04r] 改用另一個 Email 申請：先前的連結無效，新的連結註冊成功', async () => {
+    const w = await world();
+    const g = await w.identity.createGuest();
+    await w.identity.register(g, 'a@example.com', 'password-a');
+    await w.clock.advance(61_000);
+    await w.identity.register(g, 'b@example.com', 'password-b');
+    expect((await w.identity.me(g)).user.pendingEmail).toBe('b@example.com');
+    expect(await code(w.identity.verifyEmail(g.id, w.mailer.tokenFor('a@example.com')))).toBe('bad-token');
+    expect(await passwordCreds(w, g.id)).toEqual([]);
+    expect((await userRow(w, g.id)).kind).toBe('guest');
+    await w.identity.verifyEmail(g.id, w.mailer.tokenFor('b@example.com'));
+    expect((await passwordCreds(w, g.id)).map((c) => c.subject)).toEqual(['b@example.com']);
+    expect((await w.identity.login('b@example.com', 'password-b')).id).toBe(g.id);
+  });
+
+  it('[ID-04r] 冷卻後重寄：收到新的驗證信，舊的連結無效，新的連結以申請時的密碼完成註冊', async () => {
+    const w = await world();
+    const g = await w.identity.createGuest();
+    await w.identity.register(g, 'a@example.com', 'password-a');
+    const first = w.mailer.tokenFor('a@example.com');
+    await w.clock.advance(2 * 60_000);
+    await w.identity.resendVerification(g.id);
+    expect(w.mailer.to('a@example.com')).toHaveLength(2);
+    const second = w.mailer.tokenFor('a@example.com');
+    expect(second).not.toBe(first);
+    expect((await w.identity.me(g)).user.pendingEmail).toBe('a@example.com');
+    expect(await code(w.identity.verifyEmail(g.id, first))).toBe('bad-token');
+    await w.identity.verifyEmail(g.id, second);
+    expect((await userRow(w, g.id)).kind).toBe('member');
+    expect((await w.identity.login('a@example.com', 'password-a')).id).toBe(g.id);
+  });
+
+  it('寄信閘門擋下時（C5 的上限接在這裡）：再次申請與重寄都不寄信、不作廢舊連結，pendingEmail 仍是先前的申請，舊連結以先前的密碼完成', async () => {
+    const w = await world();
+    const g = await w.identity.createGuest();
+    await w.identity.register(g, 'a@example.com', 'password-a');
+    const blocked = { mailGate: () => false };
+    await w.identity.register(g, 'a@example.com', 'password-z', blocked);
+    await w.identity.register(g, 'b@example.com', 'password-b', blocked);
+    await w.identity.resendVerification(g.id, blocked);
+    expect(w.mailer.sent).toHaveLength(1);
+    expect((await w.identity.me(g)).user.pendingEmail).toBe('a@example.com');
+    await w.identity.verifyEmail(g.id, w.mailer.tokenFor('a@example.com'));
+    expect((await w.identity.login('a@example.com', 'password-a')).id).toBe(g.id);
+    expect(await code(w.identity.login('a@example.com', 'password-z'))).toBe('bad-credentials');
+    // 沒有申請中的註冊時被擋下：pendingEmail 是 null
+    const h = await w.identity.createGuest();
+    await w.identity.register(h, 'c@example.com', 'password-c', blocked);
+    expect(w.mailer.to('c@example.com')).toEqual([]);
+    expect((await w.identity.me(h)).user.pendingEmail).toBeNull();
+  });
+
+  it('申請時依序呼叫輪換 session 的 hook，再寄信；檢查失敗時不輪換', async () => {
+    const w = await world();
+    const g = await w.identity.createGuest();
+    const order: string[] = [];
+    const sentBefore = () => order.push(`rotate@${w.mailer.sent.length}`);
+    await w.identity.register(g, 'a@example.com', 'password-a', { rotateSession: async () => void sentBefore() });
+    expect(order).toEqual(['rotate@0']);
+    expect(w.mailer.sent).toHaveLength(1);
+    const { user } = await verifiedEmailMember(w, 'm@example.com', 'password-m');
+    expect(await code(w.identity.register(user, 'n@example.com', 'password-n', { rotateSession: async () => void order.push('bad') }))).toBe('already-has-password');
+    expect(order).toEqual(['rotate@0']);
+  });
+
+  it('[ID-04b] 已有密碼憑證的會員以另一個 Email 申請：回 already-has-password，沒有寄信，仍只有原本的憑證', async () => {
+    const w = await world();
+    const { user, email } = await verifiedEmailMember(w, 'a@example.com', 'password-a');
+    const sent = w.mailer.sent.length;
+    expect(await code(w.identity.register(user, 'b@example.com', 'password-b'))).toBe('already-has-password');
+    expect(w.mailer.sent).toHaveLength(sent);
+    expect(w.mailer.to('b@example.com')).toEqual([]);
+    expect((await passwordCreds(w, user.id)).map((c) => c.subject)).toEqual([email]);
+    expect((await w.identity.me(user)).user.pendingEmail).toBeNull();
+  });
+
+  it('[ID-04b] 同一位訪客同時開啟兩個有效的註冊驗證連結：恰好一個成功，他只有一個密碼憑證', async () => {
+    const w = await world();
+    const g = await w.identity.createGuest();
+    await w.identity.register(g, 'a@example.com', 'password-a');
+    const tokenA = w.mailer.tokenFor('a@example.com');
+    // 異常資料：直接寫入資料庫，讓 b@example.com 的註冊連結也還有效
+    const tokenB = 'b'.repeat(43);
+    await w.db
+      .insertInto('email_tokens')
+      .values({ token_hash: sha256(tokenB), user_id: g.id, purpose: 'register', subject: 'b@example.com', secret_hash: await fakeHasher.hash('password-b'), expires_at: w.clock.now() + 3600_000, used_at: null })
+      .execute();
+    const results = await Promise.allSettled([w.identity.verifyEmail(g.id, tokenA), w.identity.verifyEmail(g.id, tokenB)]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect((rejected.reason as IdentityError).code).toBe('already-has-password');
+    expect(await passwordCreds(w, g.id)).toHaveLength(1);
+    expect((await userRow(w, g.id)).kind).toBe('member');
+  });
+
+  it('申請已驗證的 Email 回 credential-taken，不寄信（ID-04c 的第三個情境由 B4 補上標籤測試）', async () => {
+    const w = await world();
+    await verifiedEmailMember(w, 'v@example.com', 'password-a');
+    const sent = w.mailer.sent.length;
+    const g = await w.identity.createGuest();
+    expect(await code(w.identity.register(g, 'v@example.com', 'password-b'))).toBe('credential-taken');
+    expect(w.mailer.sent).toHaveLength(sent);
+  });
+
+  it('[ID-05] 已有戰績與積分的訪客綁定 Google 或完成 Email 註冊驗證後成為會員，user id、戰績與積分不變', async () => {
+    const w = await world();
+    const [a, b] = await usersWithLadder(w, 2);
+    await settleNow(w, makeReport({ matchId: 'm1', users: [a!, b!], ranked: true }));
+    await settleNow(w, makeReport({ matchId: 'm2', users: [b!, a!] }));
+    const records = async (id: string) =>
+      JSON.stringify([
+        await w.db.selectFrom('ratings').selectAll().where('user_id', '=', id).orderBy('ladder_id').execute(),
+        await w.db.selectFrom('report_seats').selectAll().where('user_id', '=', id).orderBy('match_id').execute(),
+      ]);
+    const beforeA = await records(a!);
+    const beforeB = await records(b!);
+    expect(beforeA).toContain('m1');
+    expect((await w.db.selectFrom('ratings').select('user_id').where('user_id', '=', a!).execute()).length).toBeGreaterThan(0);
+    // 甲綁定 Google
+    await w.identity.oauthComplete(await userRow(w, a!), 'google', 'g-a', null, 'bind');
+    expect((await userRow(w, a!)).kind).toBe('member');
+    expect(await records(a!)).toBe(beforeA);
+    // 乙完成 Email 註冊驗證：申請時仍是訪客，完成後才是會員
+    await w.identity.register(await userRow(w, b!), 'b@example.com', 'password-b');
+    expect((await userRow(w, b!)).kind).toBe('guest');
+    await w.identity.verifyEmail(b!, w.mailer.tokenFor('b@example.com'));
+    expect(await userRow(w, b!)).toMatchObject({ id: b, kind: 'member' });
+    expect(await records(b!)).toBe(beforeB);
+  });
+
+  it('唯一約束錯誤依約束名稱轉換：SQLite 看訊息中的欄位，Postgres 看 constraint 欄位，其他錯誤不轉換', async () => {
+    const w = await world();
+    const u = await w.identity.createGuest();
+    const v = await w.identity.createGuest();
+    const insert = (id: string, userId: string, subject: string) =>
+      w.db.insertInto('credentials').values({ id, user_id: userId, type: 'password', subject, secret_hash: null, verified_at: null, created_at: 1 }).execute();
+    await insert('c1', u.id, 'a@example.com');
+    const caught = async (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e);
+    expect(credentialConflict(await caught(insert('c2', u.id, 'b@example.com')))).toBe('already-has-password');
+    expect(credentialConflict(await caught(insert('c3', v.id, 'a@example.com')))).toBe('credential-taken');
+    expect(credentialConflict({ code: '23505', constraint: 'credentials_user_password' })).toBe('already-has-password');
+    expect(credentialConflict({ code: '23505', constraint: 'credentials_type_subject' })).toBe('credential-taken');
+    expect(credentialConflict({ code: '23505', constraint: 'other_unique' })).toBeNull();
+    expect(credentialConflict(new Error('boom'))).toBeNull();
   });
 
   it('重設密碼用一次性 token，15 分鐘到期', async () => {
@@ -264,7 +432,7 @@ describe('帳號與身分（P-ID）', () => {
     const legacy = await legacyUnverifiedMember(w, 'legacy@example.com');
     expect(await w.identity.isVerifiedMember(legacy.id)).toBe(false);
     await w.identity.resendVerification(legacy.id);
-    await w.identity.verifyEmail(w.mailer.tokenFor('legacy@example.com'));
+    await w.identity.verifyEmail(legacy.id, w.mailer.tokenFor('legacy@example.com'));
     expect(await w.identity.isVerifiedMember(legacy.id)).toBe(true);
     // OAuth 憑證與已驗證 Email 都有資格；訪客沒有
     const oauth = await member(w, '小明');
@@ -296,7 +464,7 @@ describe('帳號與身分（P-ID）', () => {
     const afterRegister = await dumpDatabase(w);
     expect(afterRegister).toContain('a@example.com'); // 確認 dump 真的涵蓋申請資料
     expect(afterRegister).not.toContain(password);
-    await w.identity.verifyEmail(w.mailer.tokenFor('a@example.com'));
+    await w.identity.verifyEmail(g.id, w.mailer.tokenFor('a@example.com'));
     const afterVerify = await dumpDatabase(w);
     expect(afterVerify).toContain('a@example.com');
     expect(afterVerify).not.toContain(password);
