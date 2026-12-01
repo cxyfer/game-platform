@@ -5,11 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { AttributeError, publicPlayerFields, publicStatKeys, type AttributesPatch } from './attributes';
 import { credentialConflict, Identity, IdentityError, LoginThrottle, publicUser, validateNickname } from './identity';
 import { fakeHasher, makeReport, member, settleNow, usersWithLadder, verifiedEmailMember, world, type World } from './testkit';
+import type { UserRow } from './db/schema';
 import { sha256, uuid } from './util';
 
 /** 建立「升級前留下、未驗證 Email 憑證」的會員：直接寫資料庫，不走註冊流程（之後註冊改成先驗證才建立憑證，這個狀態仍然存在） */
-async function legacyUnverifiedMember(w: World, email: string) {
-  const user = await w.identity.createGuest();
+async function legacyUnverifiedMember(w: World, email: string, existingUserId?: string) {
+  const user = existingUserId ? ((await w.db.selectFrom('users').selectAll().where('id', '=', existingUserId).executeTakeFirstOrThrow()) as UserRow) : await w.identity.createGuest();
   await w.db
     .insertInto('credentials')
     .values({ id: uuid(), user_id: user.id, type: 'password', subject: email, secret_hash: await fakeHasher.hash('legacy-pass'), verified_at: null, created_at: w.clock.now() })
@@ -340,13 +341,16 @@ describe('帳號與身分（P-ID）', () => {
     expect(await passwordCreds(w, h.id)).toHaveLength(1);
   });
 
-  it('申請已驗證的 Email 回 credential-taken，不寄信（ID-04c 的第三個情境由 B4 補上標籤測試）', async () => {
+  it('[ID-04c] 申請已驗證的 Email 回 credential-taken，不寄信，原持有人的憑證不變', async () => {
     const w = await world();
-    await verifiedEmailMember(w, 'v@example.com', 'password-a');
+    const { user: owner } = await verifiedEmailMember(w, 'v@example.com', 'password-a');
+    const before = await passwordCreds(w, owner.id);
     const sent = w.mailer.sent.length;
     const g = await w.identity.createGuest();
     expect(await code(w.identity.register(g, 'v@example.com', 'password-b'))).toBe('credential-taken');
     expect(w.mailer.sent).toHaveLength(sent);
+    expect(await passwordCreds(w, owner.id)).toEqual(before);
+    expect((await w.identity.login('v@example.com', 'password-a')).id).toBe(owner.id);
   });
 
   it('[ID-05] 已有戰績與積分的訪客綁定 Google 或完成 Email 註冊驗證後成為會員，user id、戰績與積分不變', async () => {
@@ -559,5 +563,172 @@ describe('帳號與身分（P-ID）', () => {
     expect(await w.db.selectFrom('email_tokens').selectAll().execute()).toEqual([]);
     expect(await w.db.selectFrom('credentials').select('id').where('user_id', '=', g.id).execute()).toEqual([]);
     expect((await noMail.oauthComplete(g, 'google', 'g-1', '小明', 'login')).kind).toBe('member');
+  });
+});
+
+/** 可暫停的 hasher：verify 進入時通知 `entered`，等 `release()` 之後才回傳結果（用來製造「比對已通過、session 尚未發出」的時序） */
+function pausableHasher() {
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const enteredP = new Promise<void>((r) => (entered = r));
+  const hasher = {
+    hash: fakeHasher.hash,
+    verify: async (h: string, p: string) => {
+      const ok = await fakeHasher.verify(h, p);
+      entered();
+      await gate;
+      return ok;
+    },
+  };
+  return { hasher, entered: enteredP, release: () => release() };
+}
+
+describe('完成註冊驗證時取代他人未驗證的同 Email 憑證（ID-04c～04e，harden-login B4）', () => {
+  /** 乙申請 `email` 並在自己的瀏覽器開啟連結；回傳 verifyEmail 的結果 */
+  async function completeAs(w: World, email: string, password = 'password-b') {
+    const b = await w.identity.createGuest();
+    await w.identity.register(b, email, password);
+    const t = w.mailer.tokenFor(email);
+    return { b, result: await w.identity.verifyEmail(b.id, t) };
+  }
+  const sessionsOf = async (w: World, userId: string) => (await w.db.selectFrom('sessions').select('token_hash').where('user_id', '=', userId).execute()).length;
+
+  it('[ID-04c][ID-06] 乙完成 v@example.com 的註冊驗證：乙擁有已驗證的憑證，甲不再有這個憑證，也無法再以它登入；甲的其他資料不併入乙', async () => {
+    const w = await world();
+    const a = await legacyUnverifiedMember(w, 'v@example.com');
+    const { b, result } = await completeAs(w, 'v@example.com');
+    expect(result).toMatchObject({ userId: b.id, purpose: 'register', email: 'v@example.com', replacedUserId: a.id });
+    const owned = await w.db.selectFrom('credentials').selectAll().where('type', '=', 'password').where('subject', '=', 'v@example.com').execute();
+    expect(owned).toHaveLength(1);
+    expect(owned[0]).toMatchObject({ user_id: b.id });
+    expect(owned[0]!.verified_at).not.toBeNull();
+    expect(await passwordCreds(w, a.id)).toEqual([]);
+    expect(await code(w.identity.login('v@example.com', 'legacy-pass'))).toBe('bad-credentials');
+    expect((await w.identity.login('v@example.com', 'password-b')).id).toBe(b.id);
+    // 不自動合併：兩位使用者仍是不同的帳號
+    expect((await userRow(w, a.id)).id).not.toBe(b.id);
+    expect(await w.db.selectFrom('credentials').select('user_id').where('user_id', '=', b.id).execute()).toHaveLength(1);
+  });
+
+  it('[ID-04c] 驗證完成之前：乙已申請但還沒開啟連結，甲仍可用自己的密碼登入，憑證不變', async () => {
+    const w = await world();
+    const a = await legacyUnverifiedMember(w, 'v@example.com');
+    const before = await passwordCreds(w, a.id);
+    const b = await w.identity.createGuest();
+    await w.identity.register(b, 'v@example.com', 'password-b');
+    expect((await w.identity.login('v@example.com', 'legacy-pass')).id).toBe(a.id);
+    expect(await passwordCreds(w, a.id)).toEqual(before);
+    expect(await w.db.selectFrom('credentials').select('id').where('user_id', '=', b.id).execute()).toEqual([]);
+  });
+
+  it('[ID-04c] 這個 Email 在申請後才變成已驗證：完成時回 credential-taken 且連結已消耗，再開一次回 bad-token，甲的憑證不變', async () => {
+    const w = await world();
+    const a = await legacyUnverifiedMember(w, 'v@example.com');
+    const b = await w.identity.createGuest();
+    await w.identity.register(b, 'v@example.com', 'password-b');
+    const tb = w.mailer.tokenFor('v@example.com');
+    // 甲自己完成升級前留下的驗證
+    await w.identity.resendVerification(a.id);
+    const ta = w.mailer.tokenFor('v@example.com');
+    expect(ta).not.toBe(tb);
+    await w.identity.verifyEmail(a.id, ta);
+    const before = await passwordCreds(w, a.id);
+    expect(before[0]!.verified_at).not.toBeNull();
+    expect(await code(w.identity.verifyEmail(b.id, tb))).toBe('credential-taken');
+    expect(await code(w.identity.verifyEmail(b.id, tb))).toBe('bad-token');
+    expect(await passwordCreds(w, a.id)).toEqual(before);
+    expect((await userRow(w, b.id)).kind).toBe('guest');
+  });
+
+  it('[ID-04c] 原持有人進行中的舊密碼登入（比對已通過、session 尚未發出）在取代完成後回 bad-credentials，沒有留下 session', async () => {
+    // 對照組：沒有取代時，同樣暫停的登入會成功並發出 session
+    {
+      const w = await world();
+      const a = await legacyUnverifiedMember(w, 'v@example.com');
+      const p = pausableHasher();
+      const slow = new Identity(w.db, w.clock, p.hasher, w.mailer, 'http://localhost:5173');
+      const pending = slow.loginWithSession('v@example.com', 'legacy-pass', null, null);
+      await p.entered;
+      p.release();
+      expect((await pending).user.id).toBe(a.id);
+      expect(await sessionsOf(w, a.id)).toBe(1);
+    }
+    const w = await world();
+    const a = await legacyUnverifiedMember(w, 'v@example.com');
+    const p = pausableHasher();
+    const slow = new Identity(w.db, w.clock, p.hasher, w.mailer, 'http://localhost:5173');
+    const pending = code(slow.loginWithSession('v@example.com', 'legacy-pass', null, null));
+    await p.entered;
+    await completeAs(w, 'v@example.com');
+    p.release();
+    expect(await pending).toBe('bad-credentials');
+    expect(await sessionsOf(w, a.id)).toBe(0);
+  });
+
+  it('[ID-04d] 舊的驗證連結：甲在原本的瀏覽器（session 仍有效）開啟取代前收到的驗證連結，回傳連結無效，Email 仍屬於乙', async () => {
+    const w = await world();
+    const a = await legacyUnverifiedMember(w, 'v@example.com');
+    const sid = await w.identity.createSession(a.id, null);
+    await w.identity.resendVerification(a.id);
+    const ta = w.mailer.tokenFor('v@example.com');
+    await w.clock.advance(61_000);
+    const { b } = await completeAs(w, 'v@example.com');
+    // 連結還沒過期，失效是因為被取代
+    expect((await w.db.selectFrom('email_tokens').select('expires_at').where('token_hash', '=', sha256(ta)).executeTakeFirstOrThrow()).expires_at).toBeGreaterThan(w.clock.now());
+    expect((await w.identity.userBySession(sid))?.id).toBe(a.id);
+    expect(await code(w.identity.verifyEmail(a.id, ta))).toBe('bad-token');
+    const owned = await w.db.selectFrom('credentials').selectAll().where('type', '=', 'password').where('subject', '=', 'v@example.com').executeTakeFirstOrThrow();
+    expect(owned.user_id).toBe(b.id);
+    expect(owned.verified_at).not.toBeNull();
+    expect(await passwordCreds(w, a.id)).toEqual([]);
+  });
+
+  it('[ID-04d] 舊的重設連結：甲在取代之前申請的重設連結，取代後使用回傳連結無效，乙的密碼不變', async () => {
+    const w = await world();
+    const a = await legacyUnverifiedMember(w, 'v@example.com');
+    await w.identity.requestReset('v@example.com');
+    const tr = w.mailer.tokenFor('v@example.com');
+    const { b } = await completeAs(w, 'v@example.com', 'password-b');
+    const hashBefore = (await passwordCreds(w, b.id))[0]!.secret_hash;
+    expect((await w.db.selectFrom('email_tokens').select(['expires_at', 'user_id']).where('token_hash', '=', sha256(tr)).executeTakeFirstOrThrow())).toMatchObject({ user_id: a.id });
+    const bSession = await w.identity.createSession(b.id, null);
+    expect(await code(w.identity.resetPassword(tr, 'hijacked-password'))).toBe('bad-token');
+    expect((await passwordCreds(w, b.id))[0]!.secret_hash).toBe(hashBefore);
+    expect((await w.identity.login('v@example.com', 'password-b')).id).toBe(b.id);
+    expect(await code(w.identity.login('v@example.com', 'hijacked-password'))).toBe('bad-credentials');
+    expect((await w.identity.userBySession(bSession))?.id).toBe(b.id);
+  });
+
+  it('[ID-04e] 只有一個憑證：甲被取代後降回訪客，user id、暱稱、戰績與 session 都不變', async () => {
+    const w = await world();
+    const [aId, other] = await usersWithLadder(w, 2);
+    await settleNow(w, makeReport({ matchId: 'm1', users: [aId!, other!], ranked: true }));
+    await w.identity.rename(aId!, '小甲');
+    await legacyUnverifiedMember(w, 'v@example.com', aId);
+    const records = async () =>
+      JSON.stringify([
+        await w.db.selectFrom('ratings').selectAll().where('user_id', '=', aId!).orderBy('ladder_id').execute(),
+        await w.db.selectFrom('report_seats').selectAll().where('user_id', '=', aId!).orderBy('match_id').execute(),
+      ]);
+    const beforeRecords = await records();
+    expect(beforeRecords).toContain('m1');
+    const sid = await w.identity.createSession(aId!, null);
+    expect((await userRow(w, aId!)).kind).toBe('member');
+    await completeAs(w, 'v@example.com');
+    expect(await userRow(w, aId!)).toMatchObject({ id: aId, kind: 'guest', display_name: '小甲' });
+    expect(await records()).toBe(beforeRecords);
+    expect((await w.identity.userBySession(sid))?.id).toBe(aId);
+    expect(await w.db.selectFrom('credentials').select('id').where('user_id', '=', aId!).execute()).toEqual([]);
+  });
+
+  it('[ID-04e] 還有其他憑證：甲有未驗證的 v@example.com 與 Google，被取代後仍是會員，仍可用 Google 登入', async () => {
+    const w = await world();
+    const a = await legacyUnverifiedMember(w, 'v@example.com');
+    await w.identity.oauthComplete(await userRow(w, a.id) as UserRow, 'google', 'g-a', null, 'bind');
+    await completeAs(w, 'v@example.com');
+    expect((await userRow(w, a.id)).kind).toBe('member');
+    expect(await passwordCreds(w, a.id)).toEqual([]);
+    expect((await w.identity.oauthComplete(await w.identity.createGuest(), 'google', 'g-a', null, 'login')).id).toBe(a.id);
   });
 });

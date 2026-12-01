@@ -474,13 +474,15 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     if (delay > 0) await new Promise((r) => setTimeout(r, delay));
     let user: UserRow;
     try {
-      user = await identity.login(b.email, b.password);
+      // 檢查 auth_epoch 與輪換 session 在同一個交易內（design Decision 4a）：比對期間被重設或取代的登入不會留下 session
+      const r = await identity.loginWithSession(b.email, b.password, c.get('sid'), c.req.header('user-agent') ?? null);
+      user = r.user;
+      setSession(c, r.token);
       throttle.ok(key);
     } catch (e) {
       throttle.fail(key);
       throw e;
     }
-    await rotate(c, user.id);
     return c.json(await meOf(user));
   });
 
@@ -507,8 +509,11 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     if (r.purpose === 'register') {
       // 只輪換申請者自己的 session；其他身分的瀏覽器不會因此取得申請者的 session
       if (current?.id === r.userId) await rotate(c, r.userId);
-      const row = await db.selectFrom('users').selectAll().where('id', '=', r.userId).executeTakeFirstOrThrow();
-      hub.updateUser(publicUser(row));
+      // commit 之後更新完成者與被取代（可能降回訪客，ID-04e）的原持有人的即時連線身分
+      for (const id of r.replacedUserId ? [r.userId, r.replacedUserId] : [r.userId]) {
+        const row = await db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+        hub.updateUser(publicUser(row));
+      }
     }
     return c.json({ ok: true });
   });

@@ -656,6 +656,52 @@ describe('身分的既有行為（ID-01～ID-10，harden-login A1）', () => {
   });
 });
 
+describe('完成註冊驗證時取代他人未驗證的同 Email 憑證（ID-04c、ID-04e，harden-login B4）', () => {
+  it('[ID-04c][ID-04e] 乙完成驗證後甲降回訪客、無法再以舊密碼登入，session 保留；兩人已開啟的即時連線都換成新的身分', async () => {
+    const { server, base, port, mailer } = await boot();
+    const db = server.ctx.db;
+    // 甲：升級前留下、未驗證的 v@example.com（直接寫資料庫）
+    const a = new Client(base);
+    const aUser = (await a.req('POST', '/api/session', {})).json.user;
+    await db
+      .insertInto('credentials')
+      .values({ id: randomUUID(), user_id: aUser.id, type: 'password', subject: 'v@example.com', secret_hash: await fakeHasher.hash('legacy-pass'), verified_at: null, created_at: Date.now() })
+      .execute();
+    await db.updateTable('users').set({ kind: 'member' }).where('id', '=', aUser.id).execute();
+    expect((await a.req('GET', '/api/me')).json.user).toMatchObject({ kind: 'member', credentials: ['password'] });
+    // 乙申請註冊；兩人都在完成驗證之前開啟即時連線
+    const b = new Client(base);
+    const bUser = (await b.req('POST', '/api/session', {})).json.user;
+    await b.req('POST', '/api/auth/register', { email: 'v@example.com', password: 'password-b' });
+    const sa = await Socket.open(port, a.cookie);
+    expect((await sa.wait('welcome')).user.kind).toBe('member');
+    const sb = await Socket.open(port, b.cookie);
+    expect((await sb.wait('welcome')).user.kind).toBe('guest');
+    // 驗證完成之前，甲仍可登入
+    expect((await new Client(base).req('POST', '/api/auth/login', { email: 'v@example.com', password: 'legacy-pass' })).json.user.id).toBe(aUser.id);
+    expect((await b.req('POST', '/api/auth/verify', { token: mailer.tokenFor('v@example.com') })).status).toBe(200);
+
+    expect((await a.req('GET', '/api/me')).json.user).toMatchObject({ id: aUser.id, kind: 'guest', name: aUser.name, credentials: [] });
+    expect((await b.req('GET', '/api/me')).json.user).toMatchObject({ id: bUser.id, kind: 'member', emailVerified: true, credentials: ['password'] });
+    const login = await new Client(base).req('POST', '/api/auth/login', { email: 'v@example.com', password: 'legacy-pass' });
+    expect(login.status).toBe(401);
+    expect(login.json.error).toBe('bad-credentials');
+
+    // 第三人建房，兩條既有連線入房：座位上的身分是更新後的
+    const host = new Client(base);
+    await host.req('POST', '/api/session', {});
+    const room = (await host.req('POST', '/api/rooms', { settings })).json;
+    sa.send({ type: 'room.join', roomId: room.roomId });
+    const stA = await sa.wait('room.state', (m) => m.room.seats.some((x) => x.user?.id === aUser.id));
+    expect(stA.room.seats.find((x) => x.user?.id === aUser.id)!.user!.kind).toBe('guest');
+    sb.send({ type: 'room.join', roomId: room.roomId });
+    const stB = await sb.wait('room.state', (m) => m.room.seats.some((x) => x.user?.id === bUser.id));
+    expect(stB.room.seats.find((x) => x.user?.id === bUser.id)!.user!.kind).toBe('member');
+    sa.close();
+    sb.close();
+  });
+});
+
 describe('WebSocket 與對局', () => {
   it('[ID-08a] upgrade 要檢查 Origin 與 session', async () => {
     const { base, port } = await boot();

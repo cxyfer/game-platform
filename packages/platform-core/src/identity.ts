@@ -85,11 +85,15 @@ export interface MailOptions {
   mailGate?: (purpose: 'verify' | 'reset', email: string) => boolean;
 }
 
-/** 完成 Email 驗證的結果：`register` 是新建立憑證並升級（呼叫端要輪換 session），`verify` 是升級前留下的憑證變成已驗證 */
+/**
+ * 完成 Email 驗證的結果：`register` 是新建立憑證並升級（呼叫端要輪換 session），`verify` 是升級前留下的憑證變成已驗證。
+ * `replacedUserId`：被取代未驗證同 Email 憑證的原持有人（ID-04c），呼叫端要一併更新他的即時連線身分；沒有就是 null。
+ */
 export interface VerifyResult {
   userId: string;
   purpose: 'register' | 'verify';
   email: string;
+  replacedUserId: string | null;
 }
 
 export class Identity {
@@ -220,6 +224,8 @@ export class Identity {
     await this.db
       .transaction()
       .execute(async (tx) => {
+        // 先鎖住使用者列（design Decision 5 的鎖順序），與完成驗證的取代串行，`kind` 才會與憑證一致；auth_epoch 條件由 B3 補上
+        await this.lockUsers(tx, [userId]);
         await tx
           .insertInto('credentials')
           .values({ id: uuid(), user_id: userId, type, subject, secret_hash: secretHash, verified_at: verified ? now : null, created_at: now })
@@ -302,15 +308,62 @@ export class Identity {
     return n;
   }
 
+  /** 以 Email 與密碼登入，不發出 session（呼叫端自行處理）；與 loginWithSession 一樣檢查 auth_epoch */
   async login(emailRaw: string, password: string): Promise<UserRow> {
+    return (await this.passwordLogin(emailRaw, password, null)).user;
+  }
+
+  /** 以 Email 與密碼登入，並在檢查 auth_epoch 的同一個交易內輪換 session（ID-07、design Decision 4a） */
+  async loginWithSession(emailRaw: string, password: string, oldToken: string | null, userAgent: string | null): Promise<{ user: UserRow; token: string }> {
+    const r = await this.passwordLogin(emailRaw, password, { oldToken, userAgent });
+    return { user: r.user, token: r.token! };
+  }
+
+  /**
+   * 密碼登入（design Decision 4a）：讀憑證時一併讀 `auth_epoch`，密碼比對通過後在交易內以
+   * `UPDATE users SET auth_epoch = auth_epoch WHERE id = ? AND auth_epoch = ?` 確認期間沒有重設或取代（0 列回 bad-credentials），
+   * 再插入新 session、刪除舊 session。Postgres 上這個 UPDATE 會等待持有列鎖的交易結束，再以新值重新比對。
+   */
+  private async passwordLogin(
+    emailRaw: string,
+    password: string,
+    session: { oldToken: string | null; userAgent: string | null } | null,
+  ): Promise<{ user: UserRow; token: string | null }> {
     const email = emailRaw.trim().toLowerCase();
-    const cred = await this.db.selectFrom('credentials').selectAll().where('type', '=', 'password').where('subject', '=', email).executeTakeFirst();
+    const cred = await this.db
+      .selectFrom('credentials')
+      .innerJoin('users', 'users.id', 'credentials.user_id')
+      .select(['credentials.user_id', 'credentials.secret_hash', 'users.auth_epoch'])
+      .where('credentials.type', '=', 'password')
+      .where('credentials.subject', '=', email)
+      .executeTakeFirst();
     // 帳號不存在時也做一次雜湊，避免用回應時間猜出帳號是否存在
     const ok = cred?.secret_hash ? await this.hasher.verify(cred.secret_hash, password) : (await this.hasher.hash(password), false);
     if (!cred || !ok) throw new IdentityError('bad-credentials');
-    const user = (await this.db.selectFrom('users').selectAll().where('id', '=', cred.user_id).executeTakeFirstOrThrow()) as UserRow;
-    if (user.banned_at) throw new IdentityError('banned');
-    return user;
+    const epoch = Number(cred.auth_epoch);
+    const t = session ? token() : null;
+    const now = this.clock.now();
+    const user = await this.db.transaction().execute(async (tx) => {
+      const r = await tx
+        .updateTable('users')
+        .set((eb) => ({ auth_epoch: eb.ref('auth_epoch') }))
+        .where('id', '=', cred.user_id)
+        .where('auth_epoch', '=', epoch)
+        .executeTakeFirst();
+      // 比對之後帳號的密碼被重設、或憑證被取代（ID-04c、ID-04j）：這次登入不算數
+      if (Number(r.numUpdatedRows) === 0) throw new IdentityError('bad-credentials');
+      const row = (await tx.selectFrom('users').selectAll().where('id', '=', cred.user_id).executeTakeFirstOrThrow()) as UserRow;
+      if (row.banned_at) throw new IdentityError('banned');
+      if (session && t) {
+        if (session.oldToken) await tx.deleteFrom('sessions').where('token_hash', '=', sha256(session.oldToken)).execute();
+        await tx
+          .insertInto('sessions')
+          .values({ token_hash: sha256(t), user_id: row.id, created_at: now, last_seen_at: now, expires_at: now + SESSION_TTL_MS, user_agent: session.userAgent?.slice(0, 200) ?? null })
+          .execute();
+      }
+      return row;
+    });
+    return { user, token: t };
   }
 
   /** 建立 `verify` 或 `reset` token 並寄信（commit 之後才呼叫，design Decision 3） */
@@ -390,16 +443,27 @@ export class Identity {
           .executeTakeFirst();
         if (Number(r.numUpdatedRows) === 0) throw new IdentityError('bad-token');
       });
-      return { userId, purpose: 'verify', email };
+      return { userId, purpose: 'verify', email, replacedUserId: null };
     }
 
-    // register：B4（ID-04c～04e）在交易外先讀出這個 Email 是否有他人留下的未驗證密碼憑證（原持有人甲），
-    // 交易內與完成者一起依 id 順序上鎖，再取代它。在那之前，遇到他人的未驗證同 Email 憑證時，插入會撞上
-    // credentials_type_subject，回 credential-taken 並回滾（token 不消耗）。
+    // register（design Decision 5「完成驗證」）
+    // 0. 交易外先讀出這個 Email 是否有他人留下的未驗證密碼憑證，記下原持有人甲
+    const unverifiedOf = (db: Db | Tx) =>
+      db
+        .selectFrom('credentials')
+        .select(['id', 'user_id'])
+        .where('type', '=', 'password')
+        .where('subject', '=', email)
+        .where('verified_at', 'is', null)
+        .where('user_id', '!=', userId)
+        .execute();
+    const seen = await unverifiedOf(this.db);
+    const holderId = seen[0]?.user_id ?? null;
     const outcome = await this.db
       .transaction()
       .execute(async (tx): Promise<'ok' | 'credential-taken'> => {
-        await this.lockUsers(tx, [userId]);
+        // 1. 依 user id 由小到大鎖住完成者與甲，再條件式消耗 token
+        await this.lockUsers(tx, holderId ? [userId, holderId] : [userId]);
         if (!(await this.consume(tx, tokenHash, 'register'))) throw new IdentityError('bad-token');
         // 這個 Email 已有已驗證的密碼憑證：token 已消耗，commit（不回滾），再開一次回 bad-token
         const verified = await tx
@@ -410,7 +474,12 @@ export class Identity {
           .where('verified_at', 'is not', null)
           .executeTakeFirst();
         if (verified) return 'credential-taken';
-        // B4：在這裡取代甲的未驗證憑證（刪除、作廢他的 email token、auth_epoch 加 1、沒有憑證時降回訪客）
+        // 3. 持有甲的鎖後重新讀；與第 0 步不同（包含當時沒有、現在有，那位使用者沒被鎖住）就回滾，token 不消耗
+        // （credentials_type_subject 唯一，同一個 Email 最多一個密碼憑證，所以比對 id 即可）
+        const again = await unverifiedOf(tx);
+        if ((again[0]?.id ?? null) !== (seen[0]?.id ?? null)) throw new IdentityError('credential-taken');
+        if (holderId) await this.replaceUnverified(tx, seen[0]!.id, holderId);
+        // 4. 建立已驗證的密碼憑證並升級
         await tx
           .insertInto('credentials')
           .values({ id: uuid(), user_id: userId, type: 'password', subject: email, secret_hash: row.secret_hash, verified_at: now, created_at: now })
@@ -429,7 +498,26 @@ export class Identity {
       })
       .catch(rethrowConflict);
     if (outcome !== 'ok') throw new IdentityError(outcome);
-    return { userId, purpose: 'register', email };
+    return { userId, purpose: 'register', email, replacedUserId: holderId };
+  }
+
+  /**
+   * 取代原持有人甲的未驗證密碼憑證（ID-04c～04e，design Decision 5 第 3 步）；呼叫端已持有甲的列鎖。
+   * 刪除憑證、作廢他尚未使用的驗證與重設連結、auth_epoch 加 1（進行中的舊密碼登入失效），沒有憑證時降回訪客；session 保留。
+   */
+  private async replaceUnverified(tx: Tx, credentialId: string, holderId: string): Promise<void> {
+    const del = await tx.deleteFrom('credentials').where('id', '=', credentialId).where('verified_at', 'is', null).executeTakeFirst();
+    if (Number(del.numDeletedRows) !== 1) throw new IdentityError('credential-taken');
+    await tx
+      .updateTable('email_tokens')
+      .set({ used_at: this.clock.now() })
+      .where('user_id', '=', holderId)
+      .where('purpose', 'in', ['verify', 'reset'])
+      .where('used_at', 'is', null)
+      .execute();
+    await tx.updateTable('users').set((eb) => ({ auth_epoch: eb('auth_epoch', '+', 1) })).where('id', '=', holderId).execute();
+    const left = await tx.selectFrom('credentials').select('id').where('user_id', '=', holderId).executeTakeFirst();
+    if (!left) await tx.updateTable('users').set({ kind: 'guest' }).where('id', '=', holderId).execute();
   }
 
   /**
