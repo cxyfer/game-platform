@@ -1060,11 +1060,19 @@ describe('帳號信件上限與背景處理的重設請求（ID-09d～09f、ID-0
     expect(shape(blocked.json)).toEqual(shape(sent.json));
   });
 
-  it('[ID-09e] 24 小時內從 30 個不同位址各對已註冊的 a@example.com 送出一次重設請求：只收到 20 封重設信，每次回應都相同', async () => {
-    const { server, base, mailer } = await bootLimited();
+  it('[ID-09e] 24 小時內從 30 個不同位址各對已註冊的 a@example.com 送出一次重設請求：只收到 20 封重設信，每次回應都相同；上限維持到 24 小時之後', async () => {
+    const { server, base, mailer, clock } = await bootLimited();
     await verifiedEmailMember(base, mailer, { email: 'a@example.com', client: new ClientAt(base, Y) });
     for (let i = 1; i <= 30; i++) expect(await askReset(server, base, `203.0.113.${i}`, 'a@example.com')).toEqual({ status: 200, json: { ok: true } });
     expect(resetMails(mailer, 'a@example.com')).toHaveLength(20);
+    // 23 小時後仍在同一個 24 小時窗口內：新位址的請求也不寄
+    await clock.advance(23 * HOUR);
+    expect(await askReset(server, base, '203.0.113.31', 'a@example.com')).toEqual({ status: 200, json: { ok: true } });
+    expect(resetMails(mailer, 'a@example.com')).toHaveLength(20);
+    // 過了 24 小時才再寄出
+    await clock.advance(HOUR + MIN);
+    expect(await askReset(server, base, '203.0.113.32', 'a@example.com')).toEqual({ status: 200, json: { ok: true } });
+    expect(resetMails(mailer, 'a@example.com')).toHaveLength(21);
   });
 
   it('[ID-09f] 同一位址這一小時已讓 victim@gmail.com 收到 3 封驗證信：再以 Victim+1@gmail.com、v.ictim@gmail.com 申請註冊都沒有寄出驗證信，回應的狀態碼與格式相同', async () => {

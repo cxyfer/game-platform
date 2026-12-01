@@ -253,10 +253,11 @@ export const credentialsBody = z.strictObject({
 /**
  * 發起 OAuth（ID-08b）：`mode` 省略時是登入；`next` 是登入成功後要導回的路徑，callback 依 ID-04p 檢查。
  * 回應是 {@link OAuthStartResponse}，前端拿到網址後自行前往 provider。
+ * `next` 的上限放寬到 8192 只為了擋下異常的輸入：放不進交易 cookie 的站內路徑由伺服器改成首頁（ID-04p），不拒絕發起。
  */
 export const oauthStartBody = z.strictObject({
   mode: z.literal('bind').optional(),
-  next: z.string().max(2048).optional(),
+  next: z.string().max(8192).optional(),
 });
 
 export interface OAuthStartResponse {
