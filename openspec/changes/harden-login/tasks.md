@@ -29,8 +29,8 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
 ## D. 收尾
 
 - [x] D1 更新 README（`ADMIN_EMAILS` 與 `ADMIN_OAUTH` 是唯一來源、如何取得 OAuth 穩定 id、手動授予會失效、`ADMIN_EMAILS` 需要寄信設定；`TRUSTED_PROXY_HOPS` 的設定、代理要求與升級注意；註冊在驗證後才完成、驗證連結要在申請的瀏覽器開啟）、`.env.example`，以及 ADR／ROADMAP 中提到的地方
-- [ ] D2 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，全部通過
-- [ ] D3 PR 說明附上線前後的手動檢查，含可直接執行的 SQL：
+- [x] D2 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，全部通過
+- [x] D3 PR 說明附上線前後的手動檢查，含可直接執行的 SQL：
   - 執行這些 SQL 之前：
     - 下列 SQL 都已在 SQLite 與 Postgres 16 實際執行過；只有「唯一索引已建立」的檢查兩種資料庫寫法不同，各自標明。
     - `created_at`、`verified_at` 在兩種資料庫都是 Unix 毫秒整數（`bigint`），直接用數字比較。要看成時間：SQLite 用 `datetime(created_at / 1000, 'unixepoch')`，Postgres 用 `to_timestamp(created_at / 1000.0)`。
