@@ -1,8 +1,10 @@
 import type { MeResponse } from '@platform/protocol';
+import { safeNextPath } from '@platform/protocol/next';
 import { Button, DecoRule, Field, Panel, TextInput } from '@platform/ui-kit';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
+import { realtime } from '../lib/realtime';
 import { Link, navigate, useLocation } from '../lib/router';
 import { refreshMe, sessionChanged } from '../state/session';
 import { toast, useStore } from '../state/store';
@@ -64,18 +66,22 @@ function useForm(run: () => Promise<void>) {
   return { busy, error, setError, onSubmit: (e: FormEvent) => void onSubmit(e) };
 }
 
-/** 登入（P-ID-02、P-ID-03）；OAuth 失敗時伺服器導回 /login?error=… */
+/**
+ * 登入（P-ID-02、P-ID-03）；OAuth 失敗時伺服器導回 /login?error=…。
+ * `?next=` 指定登入後要回到的站內路徑（例如驗證頁），不是站內路徑時回首頁（ID-04p）
+ */
 export function Login() {
   const t = useT();
   const { search } = useLocation();
   const config = useStore((s) => s.config)!;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const next = safeNextPath(search.get('next'));
   const f = useForm(async () => {
     const me = await api<MeResponse>('POST', '/api/auth/login', { email, password });
     await sessionChanged(me);
     toast(t('auth.loggedIn'), 'ok');
-    navigate('/');
+    navigate(next);
   });
   const oauthErr = search.get('error');
 
@@ -102,18 +108,50 @@ export function Login() {
   );
 }
 
-/** 註冊：綁定到目前的訪客帳號，戰績保留（P-ID-02） */
+/**
+ * 註冊：綁定到目前的訪客帳號，戰績保留（P-ID-02）。申請後要在這個瀏覽器開啟驗證連結才完成（ID-04、ID-04f），
+ * 送出成功後切換成「等待驗證」：只提供重寄，不再顯示表單（design Decision 5 第 7 步）
+ */
 export function Register() {
   const t = useT();
   const config = useStore((s) => s.config)!;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  /** 送出成功後顯示的申請中 Email；null 表示還沒送出 */
+  const [pending, setPending] = useState<string | null>(null);
   const f = useForm(async () => {
     const me = await api<MeResponse>('POST', '/api/auth/register', { email, password });
     await sessionChanged(me);
+    // 申請被帳號信件上限擋下時，pendingEmail 是先前仍有效的申請（可能與剛輸入的不同）；沒有就顯示輸入的 Email
+    setPending(me.user.pendingEmail ?? email.trim());
+    setPassword('');
     toast(t('auth.registered'), 'ok');
-    navigate(`/u/${me.user.id}`);
   });
+  const [resending, setResending] = useState(false);
+  const resend = () => {
+    setResending(true);
+    api('POST', '/api/auth/resend', {})
+      .then(() => toast(t('profile.resent'), 'ok'))
+      .catch((e) => toast(t(errKey(e)), 'error'))
+      .finally(() => setResending(false));
+  };
+
+  if (pending !== null) {
+    return (
+      <AuthShell title={t('auth.register')}>
+        <div className="form" data-testid="register-pending">
+          <p>
+            <b>{t('auth.pendingSent', { email: pending })}</b>
+          </p>
+          <p>{t('auth.pendingHint')}</p>
+          <p className="muted small">{t('auth.pendingChange')}</p>
+          <Button variant="secondary" busy={resending} onClick={resend}>
+            {t('profile.resend')}
+          </Button>
+        </div>
+      </AuthShell>
+    );
+  }
 
   return (
     <AuthShell title={t('auth.register')}>
@@ -193,11 +231,16 @@ export function Reset() {
   );
 }
 
+/**
+ * 驗證頁（ID-04f）：只有申請的使用者本人能完成。其他身分（包含另一個瀏覽器的訪客）收到 verify-wrong-user，
+ * 提示改在申請的瀏覽器開啟，或先登入再回到這個連結（`/login?next=…`，ID-04p）。
+ * 註冊驗證完成時伺服器會輪換 session：先停止即時連線，再由 sessionChanged() 以新的 session 重連（design Decision 7）
+ */
 export function Verify() {
   const t = useT();
   const { search } = useLocation();
   const token = search.get('token') ?? '';
-  const [state, setState] = useState<'working' | 'ok' | string>('working');
+  const [state, setState] = useState<'working' | 'ok' | 'wrong-user' | string>('working');
   const once = useRef(false);
   useEffect(() => {
     if (once.current) return;
@@ -205,13 +248,36 @@ export function Verify() {
     api('POST', '/api/auth/verify', { token })
       .then(async () => {
         setState('ok');
-        await refreshMe().catch(() => undefined);
+        realtime.stop();
+        try {
+          await sessionChanged();
+        } catch {
+          // 驗證已完成；重新取得 session 失敗時仍以目前的 cookie 重連，不把結果顯示成錯誤
+          realtime.start();
+          await refreshMe().catch(() => undefined);
+        }
       })
-      .catch((e) => setState(errKey(e)));
+      .catch((e) => setState(e instanceof ApiError && e.code === 'verify-wrong-user' ? 'wrong-user' : errKey(e)));
   }, [token]);
+  const loginNext = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
   return (
     <AuthShell title={t('auth.verify')}>
-      {state === 'working' ? <p>{t('auth.verifying')}</p> : state === 'ok' ? <p>{t('auth.verified')}</p> : <p className="form-error">{t(state)}</p>}
+      {state === 'working' ? (
+        <p>{t('auth.verifying')}</p>
+      ) : state === 'ok' ? (
+        <p>{t('auth.verified')}</p>
+      ) : state === 'wrong-user' ? (
+        <>
+          <p className="form-error">{t('platform.err.verify-wrong-user')}</p>
+          <p>
+            <Link to={loginNext} className="link">
+              {t('auth.verifyLoginFirst')}
+            </Link>
+          </p>
+        </>
+      ) : (
+        <p className="form-error">{t(state)}</p>
+      )}
       <Link to="/" className="uk-btn uk-btn--primary uk-btn--md">
         {t('notfound.home')}
       </Link>

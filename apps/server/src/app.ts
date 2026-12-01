@@ -115,6 +115,7 @@ const STATUS: Record<string, number> = {
   forbidden: 403,
   'bad-origin': 403,
   'not-host': 403,
+  'verify-wrong-user': 403,
   'credential-taken': 409,
   'already-has-password': 409,
   'not-found': 404,
@@ -499,16 +500,17 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     return c.json({ ok: true, count: n });
   });
 
-  /** 完成 Email 驗證（ID-04、ID-05）：註冊驗證完成時建立憑證、升級為會員並輪換 session（ID-07） */
+  /**
+   * 完成 Email 驗證（ID-04、ID-05）：需要 session，只有連結所屬的使用者本人能完成（ID-04f），
+   * 其他身分回 403 verify-wrong-user 且連結不消耗。註冊驗證完成時建立憑證、升級為會員並輪換 session（ID-07）
+   */
   app.post('/api/auth/verify', async (c) => {
+    const u = need(c);
     const { token } = await body(c, z.strictObject({ token: z.string().min(10).max(200) }));
-    // B5（ID-04f）：改成需要 session，不是 token 的使用者時回 403 verify-wrong-user
-    const current = c.get('user');
-    const r = await identity.verifyEmail(current?.id ?? null, token);
+    const r = await identity.verifyEmail(u.id, token);
     await syncAdmins();
     if (r.purpose === 'register') {
-      // 只輪換申請者自己的 session；其他身分的瀏覽器不會因此取得申請者的 session
-      if (current?.id === r.userId) await rotate(c, r.userId);
+      await rotate(c, r.userId);
       // commit 之後更新完成者與被取代（可能降回訪客，ID-04e）的原持有人的即時連線身分
       for (const id of r.replacedUserId ? [r.userId, r.replacedUserId] : [r.userId]) {
         const row = await db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirstOrThrow();

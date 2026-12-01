@@ -732,3 +732,55 @@ describe('完成註冊驗證時取代他人未驗證的同 Email 憑證（ID-04c
     expect((await w.identity.oauthComplete(await w.identity.createGuest(), 'google', 'g-a', null, 'login')).id).toBe(a.id);
   });
 });
+
+describe('驗證連結只對所屬的使用者生效（ID-04f，harden-login B5）', () => {
+  const tokenRow = (w: World, t: string) => w.db.selectFrom('email_tokens').selectAll().where('token_hash', '=', sha256(t)).executeTakeFirstOrThrow();
+
+  it('[ID-04f] 註冊連結由其他訪客或使用者乙開啟：回 verify-wrong-user，甲仍沒有密碼憑證、連結未消耗；甲本人開啟才註冊成功', async () => {
+    const w = await world();
+    const a = await w.identity.createGuest();
+    await w.identity.register(a, 'a@example.com', 'correct horse');
+    const t = w.mailer.tokenFor('a@example.com');
+    const stranger = await w.identity.createGuest();
+    const { user: b } = await verifiedEmailMember(w, 'b@example.com');
+    for (const opener of [stranger.id, b.id]) {
+      expect(await code(w.identity.verifyEmail(opener, t))).toBe('verify-wrong-user');
+      expect((await tokenRow(w, t)).used_at).toBeNull();
+      expect(await passwordCreds(w, a.id)).toEqual([]);
+      expect((await userRow(w, a.id)).kind).toBe('guest');
+    }
+    // 開啟者沒有因此取得任何東西
+    expect(await passwordCreds(w, stranger.id)).toEqual([]);
+    expect((await userRow(w, stranger.id)).kind).toBe('guest');
+    expect((await passwordCreds(w, b.id)).map((c) => c.subject)).toEqual(['b@example.com']);
+    await w.identity.verifyEmail(a.id, t);
+    expect((await passwordCreds(w, a.id)).map((c) => [c.subject, c.verified_at !== null])).toEqual([['a@example.com', true]]);
+    expect((await userRow(w, a.id)).kind).toBe('member');
+  });
+
+  it('[ID-04f] 無效的連結仍回 bad-token（先檢查連結本身，再比對身分）', async () => {
+    const w = await world();
+    const a = await w.identity.createGuest();
+    await w.identity.register(a, 'a@example.com', 'correct horse');
+    const t = w.mailer.tokenFor('a@example.com');
+    const other = await w.identity.createGuest();
+    expect(await code(w.identity.verifyEmail(other.id, 'not-a-real-token-xyz'))).toBe('bad-token');
+    await w.clock.advance(24 * 3600_000 + 1);
+    expect(await code(w.identity.verifyEmail(other.id, t))).toBe('bad-token');
+  });
+
+  it('[ID-04f] 升級前留下的驗證連結由使用者乙開啟：回 verify-wrong-user，Email 仍未驗證、連結未消耗；甲開啟同一個連結就驗證成功', async () => {
+    const w = await world();
+    const a = await legacyUnverifiedMember(w, 'a@example.com');
+    await w.identity.resendVerification(a.id);
+    const t = w.mailer.tokenFor('a@example.com');
+    expect((await tokenRow(w, t)).purpose).toBe('verify');
+    const { user: b } = await verifiedEmailMember(w, 'b@example.com');
+    expect(await code(w.identity.verifyEmail(b.id, t))).toBe('verify-wrong-user');
+    expect((await tokenRow(w, t)).used_at).toBeNull();
+    expect((await passwordCreds(w, a.id))[0]!.verified_at).toBeNull();
+    expect(await w.identity.isVerifiedMember(a.id)).toBe(false);
+    await w.identity.verifyEmail(a.id, t);
+    expect(await w.identity.isVerifiedMember(a.id)).toBe(true);
+  });
+});

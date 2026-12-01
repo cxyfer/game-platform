@@ -247,6 +247,21 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
                 </Button>
               </>
             )
+          ) : me.pendingEmail ? (
+            // 申請中的註冊（ID-04）：完成驗證前還沒有憑證；只能重寄，連結要在申請的瀏覽器開啟（ID-04f）
+            <>
+              <Badge>{t('profile.emailPending', { email: me.pendingEmail })}</Badge>
+              <Button
+                size="sm"
+                onClick={() =>
+                  api('POST', '/api/auth/resend', {})
+                    .then(() => toast(t('profile.resent'), 'ok'))
+                    .catch(fail)
+                }
+              >
+                {t('profile.resend')}
+              </Button>
+            </>
           ) : config.email ? (
             <Link to="/register" className="uk-btn uk-btn--sm">
               {t('profile.bindEmail')}

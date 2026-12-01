@@ -412,18 +412,17 @@ export class Identity {
 
   /**
    * 完成 Email 驗證（design Decision 5、6）。`register`：建立已驗證的密碼憑證並升級為會員（ID-04、ID-05）；
-   * `verify`：升級前留下的未驗證憑證變成已驗證。憑證一律綁在 token 所屬（申請）的使用者。
+   * `verify`：升級前留下的未驗證憑證變成已驗證。只有 token 所屬（申請）的使用者本人能完成（ID-04f）。
    * 呼叫端在 `register` 完成後輪換 session（ID-07）。
    */
-  async verifyEmail(currentUserId: string | null, t: string): Promise<VerifyResult> {
+  async verifyEmail(currentUserId: string, t: string): Promise<VerifyResult> {
     // 先查 token，不消耗
     const row = await this.db.selectFrom('email_tokens').selectAll().where('token_hash', '=', sha256(t)).executeTakeFirst();
     if (!row || (row.purpose !== 'register' && row.purpose !== 'verify') || row.used_at !== null || Number(row.expires_at) < this.clock.now()) {
       throw new IdentityError('bad-token');
     }
-    // B5（ID-04f）：在這裡比對 currentUserId 與 row.user_id，不符時回 verify-wrong-user 且不消耗。
-    // 在那之前，完成驗證一律只作用在 token 的使用者（row.user_id），不會作用在開啟連結的人身上。
-    void currentUserId;
+    // 先確認連結本身有效，再比對身分：不是 token 的使用者時回 verify-wrong-user，不消耗（ID-04f；register 與 verify 都一樣）
+    if (row.user_id !== currentUserId) throw new IdentityError('verify-wrong-user');
     const tokenHash = row.token_hash;
     const email = row.subject;
     const userId = row.user_id;

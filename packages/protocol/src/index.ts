@@ -221,6 +221,7 @@ export { QUICK_PHRASES } from './phrases';
 export { PLATFORM_PATHS } from './routes';
 export * from './report';
 export * from './external';
+export * from './next';
 
 // ─── HTTP ───────────────────────────────────────────────
 
