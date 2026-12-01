@@ -203,6 +203,84 @@ describe('即時連線與 session 重新取得', () => {
     expect(FakeWS.all.length).toBeGreaterThanOrEqual(4);
   });
 
+  describe('登入與進行中的 4001 重新取得 session 重疊', () => {
+    // 模擬瀏覽器的 cookie：回應產生時就寫入 Set-Cookie，和前端是否採用回應無關
+    let cookie: string;
+    let loginOk: boolean;
+    let loginMs: number;
+    beforeEach(() => {
+      cookie = 'revoked';
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string, init?: { method?: string }) => {
+          const method = init?.method ?? 'GET';
+          calls.push({ method, path });
+          if (method === 'GET' && path === '/api/me') {
+            return cookie === 'revoked'
+              ? new Response(JSON.stringify({ error: 'unauthorized', messageKey: 'platform.err.unauthorized' }), { status: 401 })
+              : new Response(JSON.stringify({ user: user(cookie) }), { status: 200 });
+          }
+          if (method === 'POST' && path === '/api/session') {
+            await new Promise((r) => setTimeout(r, 20));
+            // 伺服器收到失效的 cookie：建立新訪客
+            cookie = `guest${++sessionSeq}`;
+            return new Response(JSON.stringify({ user: user(cookie) }), { status: 200 });
+          }
+          if (method === 'POST' && path === '/api/auth/login') {
+            await new Promise((r) => setTimeout(r, loginMs));
+            if (!loginOk) {
+              return new Response(JSON.stringify({ error: 'bad-credentials', messageKey: 'platform.err.bad-credentials' }), { status: 401 });
+            }
+            cookie = 'member';
+            return new Response(JSON.stringify({ user: { ...user('member'), kind: 'member' } }), { status: 200 });
+          }
+          return new Response('{}', { status: 200 });
+        }),
+      );
+    });
+
+    async function overlap() {
+      const s = await load();
+      const { api } = await import('../lib/http');
+      s.setState({ me: { ...user('oldMember'), kind: 'member', credentials: ['password'] } as never });
+      s.realtime.start();
+      FakeWS.all[0]!.open();
+      // 別的裝置按了登出其他裝置：等 250ms 後 GET /api/me 回 401，開始 POST /api/session
+      FakeWS.all[0]!.serverClose(4001);
+      await vi.advanceTimersByTimeAsync(255);
+      expect(posts()).toBe(1);
+      const p = s.changeSession(() => api('POST', '/api/auth/login', { email: 'a@example.com', password: 'p' }));
+      return { s, p };
+    }
+
+    it('[ID-07c] 登入失敗：畫面上的使用者與 cookie 都是重新取得的訪客', async () => {
+      loginOk = false;
+      loginMs = 50;
+      const { s, p } = await overlap();
+      const failed = p.then(
+        () => null,
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await failed).toBeInstanceOf(Error);
+      expect(cookie).toBe('guest1');
+      expect(s.getState().me?.id).toBe(cookie);
+      expect(s.getState().me?.kind).toBe('guest');
+      expect(s.realtime.isStopped).toBe(false);
+    });
+
+    it('[ID-07c] 登入成功且回應比 POST /api/session 早到：cookie 與畫面上的使用者都是登入的會員', async () => {
+      loginOk = true;
+      loginMs = 1;
+      const { s, p } = await overlap();
+      await vi.advanceTimersByTimeAsync(1000);
+      await p;
+      expect(cookie).toBe('member');
+      expect(s.getState().me?.id).toBe(cookie);
+      expect(posts()).toBe(1);
+    });
+  });
+
   it('[ID-07c] 曾經開啟過的連線被關閉不計入連續失敗', async () => {
     const { realtime } = await load();
     realtime.start();

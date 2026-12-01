@@ -249,6 +249,7 @@ SQLite 只有一條連線，交易期間所有查詢都在排隊；Postgres 則�
 - 會改變自己 session 的操作之前先 `realtime.stop()`，完成後由 `sessionChanged()` 重新連線。這些操作包括登入、申請註冊、完成註冊驗證（驗證頁成功後）、登出、重設密碼，以及發起 OAuth 前的跳轉。
   - 已停止的連線收到的 close 事件一律忽略，所以自己發出的登出不會觸發 4001 處理。
 - 「重新取得 session」做成 single-flight：4001 處理與 `sessionChanged()` 共用同一個進行中的 promise，同一時間只會有一個 `POST /api/session`。
+  - 登入、申請註冊、登出、重設密碼在 `realtime.stop()` 之後、送出請求之前，先等進行中的重新取得結束，並採用它取得的身分。已送出的 `POST /api/session` 無法取消，它的 `Set-Cookie` 照樣會寫入；先等它結束，操作回應的 cookie 才一定寫在它之後。操作失敗時，畫面上的使用者也和 cookie 一致（都是那位新訪客）。
 - 收到非自己造成的 4001（例如別的裝置按了登出其他裝置）時，走 single-flight 重新取得 session，變成新的訪客後重連。
 - 連線還沒開啟就關閉，且連續發生 3 次時，呼叫 `GET /api/me`；回 401 就走同一個 single-flight 流程。這處理離線期間 session 失效、重連時 upgrade 回 401 的情形，瀏覽器只看得到 1006。
 - 跨分頁：single-flight 只在單一分頁內有效。同一瀏覽器的另一個分頁收到 4001 時：

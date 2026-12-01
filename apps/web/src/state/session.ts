@@ -53,9 +53,19 @@ export async function sessionChanged(me?: MeResponse): Promise<void> {
   realtime.restart();
 }
 
-/** 先停止即時連線再執行操作；操作失敗就恢復連線 */
+/**
+ * 先停止即時連線再執行操作；操作失敗就恢復連線。
+ * 進行中的重新取得 session（例如 4001 處理）會寫入新的訪客 cookie：先等它結束並採用它的身分，
+ * 讓 cookie 的寫入有先後，操作的回應（例如登入）一定寫在它之後；操作失敗時畫面也和 cookie 一致。
+ */
 async function stopAround<T>(op: () => Promise<T>): Promise<T> {
   realtime.stop();
+  if (inflight) {
+    const prior = await inflight.catch(() => null);
+    if (prior) resetIdentityState(prior);
+    // 等待期間別的流程（例如先前登出的 sessionChanged()）可能已重連：再停一次，操作期間保持停止
+    realtime.stop();
+  }
   try {
     return await op();
   } catch (e) {
