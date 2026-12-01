@@ -21,6 +21,7 @@ import {
   LobbyError,
   PlayerAttributes,
   LoginThrottle,
+  MailLimiter,
   MatchManager,
   migrate,
   nextSeason,
@@ -94,6 +95,8 @@ export interface PlatformServer {
   close(): Promise<void>;
   /** 給測試與管理用 */
   ctx: { db: Db; identity: Identity; lobby: Lobby; matches: MatchManager; hub: Hub };
+  /** 只給測試用：等目前所有背景工作（重設請求，ID-04l）結束，之後才檢查 Outbox 或推進時間 */
+  drain(): Promise<void>;
 }
 
 type HonoEnv = { Bindings: HttpBindings; Variables: { user: UserRow | null; sid: string | null } };
@@ -334,6 +337,19 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const reportLimit = new RateLimiter(scaled(5), 10 * 60_000, clock);
   const wsLimit = new RateLimiter(scaled(30), 60_000, clock);
   const throttle = new LoginThrottle(clock);
+  /** 帳號信件上限（ID-09d～09f，design Decision 9）：申請者層與信箱層，額度同樣乘上 RATE_LIMIT_SCALE */
+  const mailLimit = new MailLimiter({ clock, log, scale: env.RATE_LIMIT_SCALE });
+  /** 寄信閘門：以用戶端位址的限流鍵（ID-09g）加上信箱與用途計算；同步地先查再記錄 */
+  const mailGateFor = (ipKey: string) => (purpose: 'verify' | 'reset', email: string) => mailLimit.allow(ipKey, email, purpose);
+
+  /** 背景工作（重設請求，design Decision 4 第 4 步）：伺服器追蹤，失敗只記 log；close 不等待（寄信服務可能不回應） */
+  const background = new Set<Promise<void>>();
+  function runInBackground(what: string, work: () => Promise<void>): void {
+    const p = work()
+      .catch((e) => log.error('background task failed', { what, error: String((e as Error)?.stack ?? e) }))
+      .finally(() => background.delete(p));
+    background.add(p);
+  }
 
   const wsOrigin = env.PUBLIC_ORIGIN.replace(/^http/, 'ws');
   // 外接遊戲的玩家頁面以 iframe 嵌入（EXT-13）：只放行描述資料宣告的來源
@@ -543,8 +559,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     const u = need(c);
     limit(authLimit, ipKeyOf(c));
     const b = await body(c, credentialsBody);
-    // C5（design Decision 9）：在這裡傳入 mailGate，依用戶端位址與信箱套用帳號信件上限
-    await identity.register(u, b.email, b.password, { rotateSession: () => rotate(c, u.id) });
+    // 帳號信件上限（ID-09d～09f）：被抑制時回應的狀態碼與格式不變，pendingEmail 是仍有效的申請或 null
+    await identity.register(u, b.email, b.password, { rotateSession: () => rotate(c, u.id), mailGate: mailGateFor(ipKeyOf(c)) });
     const row = await db.selectFrom('users').selectAll().where('id', '=', u.id).executeTakeFirstOrThrow();
     return c.json(await meOf(row));
   });
@@ -612,16 +628,24 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   /** 重寄驗證信：申請中的註冊（ID-04r）或升級前留下的未驗證憑證 */
   app.post('/api/auth/resend', async (c) => {
     const u = need(c);
-    limit(authLimit, ipKeyOf(c));
-    // C5（design Decision 9）：在這裡傳入 mailGate
-    await identity.resendVerification(u.id);
+    const ipKey = ipKeyOf(c);
+    limit(authLimit, ipKey);
+    // 帳號信件上限（ID-09d～09f）：被抑制時什麼都不做，回應照常，舊連結仍有效（ID-04r）
+    await identity.resendVerification(u.id, { mailGate: mailGateFor(ipKey) });
     return c.json({ ok: true });
   });
 
+  /**
+   * 請求重設密碼（ID-04l，design Decision 4）：依序檢查 Email 功能、用戶端位址限流與輸入格式，之後立即回 { ok: true }；
+   * 帳號查詢、ID-04o 的檢查、帳號信件上限（ID-09d～09f）與寄信都在背景執行，不論結果回應都相同
+   */
   app.post('/api/auth/reset-request', async (c) => {
-    limit(authLimit, ipKeyOf(c));
+    if (!identity.emailEnabled) throw new IdentityError('email-disabled');
+    const ipKey = ipKeyOf(c);
+    limit(authLimit, ipKey);
     const { email } = await body(c, z.strictObject({ email: z.email().max(254) }));
-    await identity.requestReset(email);
+    const mailGate = mailGateFor(ipKey);
+    runInBackground('reset-request', () => identity.requestReset(email, { mailGate }));
     return c.json({ ok: true });
   });
 
@@ -1058,6 +1082,9 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     http,
     app,
     ctx: { db, identity, lobby, matches, hub },
+    async drain() {
+      while (background.size) await Promise.allSettled([...background]);
+    },
     listen(port = env.PORT, host = env.HOST) {
       return new Promise((res, rej) => {
         http.once('error', rej);
@@ -1075,6 +1102,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       clearInterval(purgeTimer);
       clearTimeout(firstPurge);
       sessionTimer?.cancel();
+      mailLimit.close();
       const closed = new Promise<void>((r) => http.close(() => r()));
       await matches.shutdown();
       for (const ws of wss.clients) ws.close(1012, 'restarting');

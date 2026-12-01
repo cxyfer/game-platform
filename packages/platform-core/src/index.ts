@@ -15,6 +15,7 @@ export * from './external';
 export * from './external-matches';
 export * from './report';
 export * from './identity';
+export * from './mail-limit';
 export * from './attributes';
 export { MatchActor, type MatchSeat, type MatchSettings, type Subscriber, type MatchDeps, type CommandSource } from './match/actor';
 export { MatchManager } from './match/manager';

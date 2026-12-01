@@ -99,6 +99,19 @@ class Client {
   }
 }
 
+/** 每個請求都帶自帶的 X-Forwarded-For：TRUST_PROXY=true、一層代理時它就是用戶端位址（ID-09b）；改 ip 就換位址，cookie 不變 */
+class ClientAt extends Client {
+  constructor(
+    base: string,
+    public ip: string,
+  ) {
+    super(base);
+  }
+  override req(method: string, path: string, body?: unknown, origin: string | null = ORIGIN, extraHeaders: Record<string, string> = {}) {
+    return super.req(method, path, body, origin, { 'x-forwarded-for': this.ip, ...extraHeaders });
+  }
+}
+
 /**
  * 建立「已驗證 Email 的會員」並回傳其 Client：訪客 session → 申請註冊 → 在同一個瀏覽器開啟驗證連結（ID-04）。
  * 註冊流程再變時只需要改這一個 helper。
@@ -857,6 +870,8 @@ describe('重設密碼（ID-04o、ID-04t，harden-login B3）', () => {
     await verifiedEmailMember(base, mailer, { email: 'normal@example.com' });
     const ask = async (email: string) => {
       const r = await new Client(base).req('POST', '/api/auth/reset-request', { email });
+      // 重設請求在背景處理（ID-04l）：等它結束再檢查 Outbox
+      await server.drain();
       return { status: r.status, json: r.json };
     };
     const typo = await ask('typo@example.com');
@@ -877,6 +892,7 @@ describe('重設密碼（ID-04o、ID-04t，harden-login B3）', () => {
     const aUser = (await a.req('POST', '/api/session', {})).json.user;
     await addLegacyEmail(server.ctx.db, aUser.id, 'v@example.com');
     expect((await new Client(base).req('POST', '/api/auth/reset-request', { email: 'v@example.com' })).status).toBe(200);
+    await server.drain();
     const t = mailer.tokenFor('v@example.com');
     const { state } = await startOAuth(a);
     const bound = await a.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
@@ -914,6 +930,7 @@ describe('重設密碼（ID-04o、ID-04t，harden-login B3）', () => {
     const aUser = (await a.req('POST', '/api/session', {})).json.user;
     await addLegacyEmail(server.ctx.db, aUser.id, 'v@example.com');
     await new Client(base).req('POST', '/api/auth/reset-request', { email: 'v@example.com' });
+    await server.drain();
     const t = mailer.tokenFor('v@example.com');
     const { state } = await startOAuth(a);
     const callback = a.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
@@ -927,6 +944,193 @@ describe('重設密碼（ID-04o、ID-04t，harden-login B3）', () => {
     const creds = await server.ctx.db.selectFrom('credentials').select('type').where('user_id', '=', aUser.id).execute();
     expect(creds).toEqual([{ type: 'password' }]);
     expect((await new Client(base).req('POST', '/api/auth/login', { email: 'v@example.com', password: 'owner-password' })).json.user.id).toBe(aUser.id);
+  });
+});
+
+describe('帳號信件上限與背景處理的重設請求（ID-09d～09f、ID-04l、ID-04r，harden-login C5）', () => {
+  // 以自帶的 X-Forwarded-For 模擬不同的用戶端位址（TRUST_PROXY=true、一層代理時最右邊一個就是用戶端）
+  const X = '198.51.100.7';
+  const Y = '198.51.100.8';
+  const MIN = 60_000;
+  const HOUR = 3600_000;
+
+  /** 預設 RATE_LIMIT_SCALE、注入 FakeClock、信任一層代理 */
+  async function bootLimited(serverOpts: Partial<Parameters<typeof createPlatformServer>[0]> = {}) {
+    const clock = new FakeClock();
+    const r = await boot('sqlite::memory:', { TRUST_PROXY: 'true' }, { clock, ...serverOpts });
+    return { ...r, clock };
+  }
+  const resetMails = (m: Outbox, email: string) => m.to(email).filter((x) => x.text.includes('/reset?token='));
+  const verifyMails = (m: Outbox, email: string) => m.to(email).filter((x) => x.text.includes('/verify?token='));
+  /** 從某個位址送出重設請求，等背景處理結束再回傳回應 */
+  async function askReset(server: PlatformServer, base: string, ip: string, email: string) {
+    const r = await new ClientAt(base, ip).req('POST', '/api/auth/reset-request', { email });
+    await server.drain();
+    return { status: r.status, json: r.json };
+  }
+  /** 從某個位址建立訪客並以 email 申請註冊 */
+  async function registerFrom(base: string, ip: string, email: string, password = 'correct horse') {
+    const c = new ClientAt(base, ip);
+    await c.req('POST', '/api/session', {});
+    const r = await c.req('POST', '/api/auth/register', { email, password });
+    return { client: c, status: r.status, json: r.json };
+  }
+  /** 回應的格式：頂層與 user 的欄位名稱 */
+  const shape = (json: { user: Record<string, unknown> }) => ({ top: Object.keys(json).sort(), user: Object.keys(json.user).sort() });
+
+  it('[ID-09d] 同一位址在一小時內每隔 2 分鐘對 a@example.com 送出重設請求共 10 次：只收到 3 封重設信，每次回應的狀態碼與格式都相同', async () => {
+    const { server, base, mailer, clock } = await bootLimited();
+    await verifiedEmailMember(base, mailer, { email: 'a@example.com', client: new ClientAt(base, Y) });
+    const out: Array<{ status: number; json: unknown }> = [];
+    for (let i = 0; i < 10; i++) {
+      out.push(await askReset(server, base, X, 'a@example.com'));
+      await clock.advance(2 * MIN);
+    }
+    expect(resetMails(mailer, 'a@example.com')).toHaveLength(3);
+    for (const r of out) expect(r).toEqual({ status: 200, json: { ok: true } });
+  });
+
+  it('[ID-09d] 同一位址在 24 小時內每隔 2 小時對 a@example.com 送出重設請求共 10 次：只收到 5 封重設信', async () => {
+    const { server, base, mailer, clock } = await bootLimited();
+    await verifiedEmailMember(base, mailer, { email: 'a@example.com', client: new ClientAt(base, Y) });
+    for (let i = 0; i < 10; i++) {
+      expect(await askReset(server, base, X, 'a@example.com')).toEqual({ status: 200, json: { ok: true } });
+      await clock.advance(2 * HOUR);
+    }
+    expect(resetMails(mailer, 'a@example.com')).toHaveLength(5);
+  }, 60_000);
+
+  it('[ID-09d] 冷卻時間：同一位址剛讓 a@example.com 收到重設信，10 秒後再送一次，沒有寄出新的重設信', async () => {
+    const { server, base, mailer, clock } = await bootLimited();
+    await verifiedEmailMember(base, mailer, { email: 'a@example.com', client: new ClientAt(base, Y) });
+    await askReset(server, base, X, 'a@example.com');
+    expect(resetMails(mailer, 'a@example.com')).toHaveLength(1);
+    await clock.advance(10_000);
+    expect(await askReset(server, base, X, 'a@example.com')).toEqual({ status: 200, json: { ok: true } });
+    expect(resetMails(mailer, 'a@example.com')).toHaveLength(1);
+  });
+
+  it('[ID-09d] 不同位址分開計算：位址甲這一小時已讓 a@example.com 收到 3 封驗證信，帳號主人從位址乙要求寄驗證信時收到', async () => {
+    const { server, base, mailer, clock } = await bootLimited();
+    const owner = new ClientAt(base, X);
+    const ownerUser = (await owner.req('POST', '/api/session', {})).json.user;
+    await addLegacyEmail(server.ctx.db, ownerUser.id, 'a@example.com');
+    for (let i = 0; i < 4; i++) {
+      expect(await owner.req('POST', '/api/auth/resend', {})).toMatchObject({ status: 200, json: { ok: true } });
+      await clock.advance(2 * MIN);
+    }
+    // 第 4 次在同一位址被一小時 3 封擋下
+    expect(verifyMails(mailer, 'a@example.com')).toHaveLength(3);
+    owner.ip = Y;
+    expect((await owner.req('POST', '/api/auth/resend', {})).status).toBe(200);
+    expect(verifyMails(mailer, 'a@example.com')).toHaveLength(4);
+  });
+
+  it('[ID-09d] 不同種類分開計算：同一位址這一小時寄給未驗證 a@example.com 的重設信已達上限，他從同一位址要求重寄驗證信時收到', async () => {
+    const { server, base, mailer, clock } = await bootLimited();
+    const owner = new ClientAt(base, X);
+    const ownerUser = (await owner.req('POST', '/api/session', {})).json.user;
+    await addLegacyEmail(server.ctx.db, ownerUser.id, 'a@example.com');
+    for (let i = 0; i < 4; i++) {
+      await askReset(server, base, X, 'a@example.com');
+      await clock.advance(2 * MIN);
+    }
+    expect(resetMails(mailer, 'a@example.com')).toHaveLength(3);
+    expect((await owner.req('POST', '/api/auth/resend', {})).status).toBe(200);
+    expect(verifyMails(mailer, 'a@example.com')).toHaveLength(1);
+  });
+
+  it('[ID-09d] 註冊驗證信與升級前的驗證信共用額度：甲從位址 X 重寄驗證信後 10 秒內，另一位訪客從 X 以同一個 Email 申請註冊，沒有寄出驗證信、回應格式相同、申請中的 Email 是空的', async () => {
+    const { server, base, mailer, clock } = await bootLimited();
+    const a = new ClientAt(base, X);
+    const aUser = (await a.req('POST', '/api/session', {})).json.user;
+    await addLegacyEmail(server.ctx.db, aUser.id, 'a@example.com');
+    expect((await a.req('POST', '/api/auth/resend', {})).status).toBe(200);
+    expect(mailer.to('a@example.com')).toHaveLength(1);
+    await clock.advance(5_000);
+    const blocked = await registerFrom(base, X, 'a@example.com');
+    expect(blocked.status).toBe(200);
+    expect(blocked.json.user).toMatchObject({ kind: 'guest', pendingEmail: null });
+    expect(mailer.sent).toHaveLength(1);
+    // 對照：從其他位址申請時寄出驗證信，回應的狀態碼與格式相同
+    const sent = await registerFrom(base, Y, 'a@example.com');
+    expect(sent.status).toBe(200);
+    expect(sent.json.user.pendingEmail).toBe('a@example.com');
+    expect(mailer.sent).toHaveLength(2);
+    expect(shape(blocked.json)).toEqual(shape(sent.json));
+  });
+
+  it('[ID-09e] 24 小時內從 30 個不同位址各對已註冊的 a@example.com 送出一次重設請求：只收到 20 封重設信，每次回應都相同', async () => {
+    const { server, base, mailer } = await bootLimited();
+    await verifiedEmailMember(base, mailer, { email: 'a@example.com', client: new ClientAt(base, Y) });
+    for (let i = 1; i <= 30; i++) expect(await askReset(server, base, `203.0.113.${i}`, 'a@example.com')).toEqual({ status: 200, json: { ok: true } });
+    expect(resetMails(mailer, 'a@example.com')).toHaveLength(20);
+  });
+
+  it('[ID-09f] 同一位址這一小時已讓 victim@gmail.com 收到 3 封驗證信：再以 Victim+1@gmail.com、v.ictim@gmail.com 申請註冊都沒有寄出驗證信，回應的狀態碼與格式相同', async () => {
+    const { base, mailer, clock } = await bootLimited();
+    const sent: Array<{ status: number; json: { user: Record<string, unknown> } }> = [];
+    for (let i = 0; i < 3; i++) {
+      sent.push(await registerFrom(base, X, 'victim@gmail.com'));
+      await clock.advance(2 * MIN);
+    }
+    expect(mailer.to('victim@gmail.com')).toHaveLength(3);
+    for (const variant of ['Victim+1@gmail.com', 'v.ictim@gmail.com']) {
+      const r = await registerFrom(base, X, variant);
+      expect(r.status).toBe(200);
+      expect(r.json.user.pendingEmail).toBeNull();
+      expect(shape(r.json)).toEqual(shape(sent[0]!.json));
+      await clock.advance(2 * MIN);
+    }
+    expect(mailer.sent).toHaveLength(3);
+  });
+
+  it('[ID-04r] 冷卻中重寄或再次申請：10 秒後重寄、再以同一個 Email 申請都沒有寄出新信，原本的連結在同一個瀏覽器仍可完成註冊（以申請時的密碼）', async () => {
+    const { base, mailer, clock } = await bootLimited();
+    const { client: c } = await registerFrom(base, X, 'a@example.com', 'password-a');
+    expect(mailer.to('a@example.com')).toHaveLength(1);
+    const first = mailer.tokenFor('a@example.com');
+    await clock.advance(10_000);
+    expect(await c.req('POST', '/api/auth/resend', {})).toMatchObject({ status: 200, json: { ok: true } });
+    const again = await c.req('POST', '/api/auth/register', { email: 'a@example.com', password: 'password-z' });
+    expect(again.status).toBe(200);
+    expect(again.json.user.pendingEmail).toBe('a@example.com');
+    expect(mailer.sent).toHaveLength(1);
+    expect((await c.req('POST', '/api/auth/verify', { token: first })).status).toBe(200);
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ kind: 'member', emailVerified: true });
+    expect((await new ClientAt(base, Y).req('POST', '/api/auth/login', { email: 'a@example.com', password: 'password-a' })).status).toBe(200);
+    expect((await new ClientAt(base, Y).req('POST', '/api/auth/login', { email: 'a@example.com', password: 'password-z' })).status).toBe(401);
+  });
+
+  it('[ID-04l] 寄信服務不會回應、a@example.com 已註冊：對它與不存在的 z@example.com 送出重設請求都立即得到相同的成功回應', async () => {
+    const hang = new HangingMailer();
+    const { server, base } = await boot('sqlite::memory:', {}, { mailer: hang });
+    const u = await server.ctx.identity.createGuest();
+    // 寄信服務不會回應，不能走註冊流程：直接寫入已驗證的憑證
+    await server.ctx.db
+      .insertInto('credentials')
+      .values({ id: randomUUID(), user_id: u.id, type: 'password', subject: 'a@example.com', secret_hash: await fakeHasher.hash('correct horse'), verified_at: Date.now(), created_at: Date.now() })
+      .execute();
+    const ask = async (email: string) => {
+      const r = new Client(base).req('POST', '/api/auth/reset-request', { email }).then((x) => ({ status: x.status, json: x.json }));
+      return Promise.race([r, new Promise<'timeout'>((ok) => setTimeout(() => ok('timeout'), 1_000))]);
+    };
+    const existing = await ask('a@example.com');
+    const ghost = await ask('z@example.com');
+    expect(existing).toEqual({ status: 200, json: { ok: true } });
+    expect(ghost).toEqual(existing);
+    // 背景處理仍照常進行：已向寄信服務送出 a@example.com 的重設信（它不會回應），沒有寄給 z@example.com
+    await expect.poll(() => hang.to('a@example.com').length).toBe(1);
+    expect(hang.to('z@example.com')).toEqual([]);
+  }, 10_000);
+
+  it('重設請求依序檢查 Email 功能、位址限流、輸入格式（design Decision 4）', async () => {
+    const off = await boot('sqlite::memory:', { MAIL_TO_LOG: 'false', RATE_LIMIT_SCALE: '0.05' }, { mailer: null });
+    // 額度 1：第二次仍回 email-disabled，而不是 429
+    for (let i = 0; i < 2; i++) expect((await new Client(off.base).req('POST', '/api/auth/reset-request', { email: 'bad' })).json.error).toBe('email-disabled');
+    const on = await boot('sqlite::memory:', { RATE_LIMIT_SCALE: '0.05' });
+    expect((await new Client(on.base).req('POST', '/api/auth/reset-request', { email: 'bad' })).json.error).toBe('bad-request');
+    expect((await new Client(on.base).req('POST', '/api/auth/reset-request', { email: 'bad' })).status).toBe(429);
   });
 });
 
@@ -1135,6 +1339,7 @@ describe('管理員同步（ID-12、ID-12a、ID-12b，harden-login B6）', () =>
     expect((await before.req('POST', '/api/auth/login', { email: 'admin@example.com', password: 'legacy-pass' })).json.user.id).toBe(aUser.id);
     expect(await adminStatus(before)).toBe(403);
     expect((await new Client(base).req('POST', '/api/auth/reset-request', { email: 'admin@example.com' })).status).toBe(200);
+    await server.drain();
     expect((await new Client(base).req('POST', '/api/auth/reset', { token: mailer.tokenFor('admin@example.com'), password: 'new password' })).status).toBe(200);
     const after = new Client(base);
     expect((await after.req('POST', '/api/auth/login', { email: 'admin@example.com', password: 'new password' })).json.user.id).toBe(aUser.id);
@@ -1383,7 +1588,7 @@ describe('session 失效時關閉即時連線（ID-07c、ID-07d，harden-login C
   });
 
   it('[ID-07c] 重設密碼：他所有的即時連線都以 4001 關閉，其他使用者的連線不受影響', async () => {
-    const { base, port, mailer } = await boot();
+    const { server, base, port, mailer } = await boot();
     const { client, email, password } = await verifiedEmailMember(base, mailer, { email: 'reset@example.com' });
     const second = new Client(base);
     expect((await second.req('POST', '/api/auth/login', { email, password })).status).toBe(200);
@@ -1393,6 +1598,7 @@ describe('session 失效時關閉即時連線（ID-07c、ID-07d，harden-login C
     const s2 = await Socket.open(port, second.cookie);
     const s3 = await Socket.open(port, stranger.cookie);
     expect((await new Client(base).req('POST', '/api/auth/reset-request', { email })).status).toBe(200);
+    await server.drain();
     expect((await new Client(base).req('POST', '/api/auth/reset', { token: mailer.tokenFor(email), password: 'brand new password' })).status).toBe(200);
     expect(await s1.closed).toEqual(SESSION_ENDED);
     expect(await s2.closed).toEqual(SESSION_ENDED);

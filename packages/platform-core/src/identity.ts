@@ -78,7 +78,7 @@ function rethrowConflict(e: unknown): never {
 /**
  * 申請註冊與重寄的選項（由 HTTP 層提供）：
  * - `rotateSession`：通過檢查、算好雜湊後輪換 session（ID-07，design Decision 5 第 4 步），不論之後是否寄信。
- * - `mailGate`：帳號信件上限（design Decision 9，C5 接上）；回 false 時不作廢舊連結、不建立新的、不寄信。預設放行。
+ * - `mailGate`：帳號信件上限（design Decision 9，由 HTTP 層以 MailLimiter 提供）；回 false 時不作廢舊連結、不建立新的、不寄信。預設放行。
  */
 export interface MailOptions {
   rotateSession?: () => Promise<void>;
@@ -292,7 +292,7 @@ export class Identity {
     const secretHash = await this.hasher.hash(password);
     // 4. 輪換 session，不論之後是否寄信（ID-07）
     await opts.rotateSession?.();
-    // 5. 帳號信件上限（Decision 9，C5）：擋下時不作廢舊的申請、不建立新的，pendingEmail 維持仍有效的那個或 null
+    // 5. 帳號信件上限（Decision 9）：擋下時不作廢舊的申請、不建立新的，pendingEmail 維持仍有效的那個或 null
     if (opts.mailGate && !opts.mailGate('verify', email)) return;
     const t = await this.issueRegisterToken(current.id, () => ({ email, secretHash }));
     // 6. commit 之後寄信
@@ -552,14 +552,14 @@ export class Identity {
     const cred = await this.db.selectFrom('credentials').selectAll().where('user_id', '=', userId).where('type', '=', 'password').executeTakeFirst();
     if (cred) {
       if (cred.verified_at !== null) throw new IdentityError('nothing-to-verify');
-      // 帳號信件上限（Decision 9，C5）
+      // 帳號信件上限（Decision 9）
       if (opts.mailGate && !opts.mailGate('verify', cred.subject)) return;
       await this.sendToken(userId, 'verify', cred.subject);
       return;
     }
     const pending = await this.pendingRegistration(this.db, userId);
     if (!pending || !pending.secret_hash) throw new IdentityError('nothing-to-verify');
-    // 帳號信件上限（Decision 9，C5）：擋下時什麼都不做，舊連結仍有效
+    // 帳號信件上限（Decision 9）：擋下時什麼都不做，舊連結仍有效
     if (opts.mailGate && !opts.mailGate('verify', pending.subject)) return;
     // 交易內重新讀出仍有效的申請（期間可能被並發的申請或重寄換掉），沿用它的 Email 與密碼雜湊
     const t = await this.issueRegisterToken(userId, (p) => (p?.secret_hash ? { email: p.subject, secretHash: p.secret_hash } : null));
@@ -569,7 +569,7 @@ export class Identity {
 
   /**
    * 請求重設密碼（design Decision 4「請求重設」）：不論帳號是否存在、是否寄信都回應成功，避免列舉帳號。
-   * 未驗證、且所屬帳號還有其他憑證的 Email 不寄（ID-04o）。C5 會把這段移到背景執行。
+   * 未驗證、且所屬帳號還有其他憑證的 Email 不寄（ID-04o）。HTTP 層在背景執行這段，先回應再處理（ID-04l）。
    */
   async requestReset(emailRaw: string, opts: Pick<MailOptions, 'mailGate'> = {}): Promise<void> {
     if (!this.mailer) throw new IdentityError('email-disabled');
@@ -582,7 +582,7 @@ export class Identity {
       const other = await this.db.selectFrom('credentials').select('id').where('user_id', '=', cred.user_id).where('id', '!=', cred.id).executeTakeFirst();
       if (other) return;
     }
-    // 3. 帳號信件上限（Decision 9，C5 接上），通過才建立 token 並寄信
+    // 3. 帳號信件上限（Decision 9），通過才建立 token 並寄信
     if (opts.mailGate && !opts.mailGate('reset', email)) return;
     await this.sendToken(cred.user_id, 'reset', email);
   }
