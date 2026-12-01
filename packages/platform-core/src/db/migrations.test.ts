@@ -323,7 +323,7 @@ describe('migration 0008_harden_login（ID-04b）', () => {
     ).rejects.toThrow();
   });
 
-  it('[ID-04b] 新增 users.auth_epoch（既有使用者為 0）與 email_tokens.secret_hash（既有連結為空）', async () => {
+  it('新增 users.auth_epoch（既有使用者為 0）與 email_tokens.secret_hash（既有連結為空）', async () => {
     const db = fresh();
     await seed(db);
     await migrate(db);
