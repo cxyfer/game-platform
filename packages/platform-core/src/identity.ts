@@ -216,7 +216,12 @@ export class Identity {
 
   // ─── 綁定（P-ID-05、P-ID-06） ───
 
-  private async bind(userId: string, type: 'password' | 'google' | 'discord', subject: string, secretHash: string | null, verified: boolean) {
+  /**
+   * 把新的 OAuth 憑證綁到使用者。`epoch` 是 callback 一開始（向 provider 換取身分之前）讀到的 `auth_epoch`（design Decision 4a）：
+   * 交易內以 `UPDATE users SET auth_epoch = auth_epoch WHERE id = ? AND auth_epoch = ?` 取得使用者列鎖，
+   * 0 列表示期間被重設或取代，回 `oauth-failed`（ID-04t 的競態）。
+   */
+  private async bind(userId: string, type: 'google' | 'discord', subject: string, epoch: number) {
     const owner = await this.db.selectFrom('credentials').select('user_id').where('type', '=', type).where('subject', '=', subject).executeTakeFirst();
     if (owner && owner.user_id !== userId) throw new IdentityError('credential-taken');
     if (owner) return;
@@ -224,11 +229,17 @@ export class Identity {
     await this.db
       .transaction()
       .execute(async (tx) => {
-        // 先鎖住使用者列（design Decision 5 的鎖順序），與完成驗證的取代串行，`kind` 才會與憑證一致；auth_epoch 條件由 B3 補上
-        await this.lockUsers(tx, [userId]);
+        // 鎖住使用者列（design Decision 5 的鎖順序），與重設、完成驗證的取代串行，`kind` 才會與憑證一致
+        const r = await tx
+          .updateTable('users')
+          .set((eb) => ({ auth_epoch: eb.ref('auth_epoch') }))
+          .where('id', '=', userId)
+          .where('auth_epoch', '=', epoch)
+          .executeTakeFirst();
+        if (Number(r.numUpdatedRows) === 0) throw new IdentityError('oauth-failed');
         await tx
           .insertInto('credentials')
-          .values({ id: uuid(), user_id: userId, type, subject, secret_hash: secretHash, verified_at: verified ? now : null, created_at: now })
+          .values({ id: uuid(), user_id: userId, type, subject, secret_hash: null, verified_at: now, created_at: now })
           .execute();
         // 訪客綁定任一憑證就升級為會員，user id 不變（ID-05）
         await tx.updateTable('users').set({ kind: 'member' }).where('id', '=', userId).execute();
@@ -389,13 +400,6 @@ export class Identity {
     await this.mailer.send(email, subject, body);
   }
 
-  private async useToken(t: string, purpose: 'verify' | 'reset') {
-    const row = await this.db.selectFrom('email_tokens').selectAll().where('token_hash', '=', sha256(t)).executeTakeFirst();
-    if (!row || row.purpose !== purpose || row.used_at !== null || Number(row.expires_at) < this.clock.now()) throw new IdentityError('bad-token');
-    await this.db.updateTable('email_tokens').set({ used_at: this.clock.now() }).where('token_hash', '=', row.token_hash).execute();
-    return row;
-  }
-
   /** 以條件式更新消耗 token：未使用、未過期、用途相符才更新，依受影響列數判斷（並發時只有一個成功） */
   private async consume(tx: Tx, tokenHash: string, purpose: 'verify' | 'register' | 'reset'): Promise<boolean> {
     const now = this.clock.now();
@@ -543,25 +547,74 @@ export class Identity {
     await this.mail('register', t.email, t.token);
   }
 
-  /** 不論帳號是否存在都回應成功，避免列舉帳號 */
-  async requestReset(emailRaw: string): Promise<void> {
+  /**
+   * 請求重設密碼（design Decision 4「請求重設」）：不論帳號是否存在、是否寄信都回應成功，避免列舉帳號。
+   * 未驗證、且所屬帳號還有其他憑證的 Email 不寄（ID-04o）。C5 會把這段移到背景執行。
+   */
+  async requestReset(emailRaw: string, opts: Pick<MailOptions, 'mailGate'> = {}): Promise<void> {
     if (!this.mailer) throw new IdentityError('email-disabled');
     const email = emailRaw.trim().toLowerCase();
-    const cred = await this.db.selectFrom('credentials').selectAll().where('type', '=', 'password').where('subject', '=', email).executeTakeFirst();
-    if (cred) await this.sendToken(cred.user_id, 'reset', email);
+    // 1. 找出 (password, email) 憑證，沒有就結束
+    const cred = await this.db.selectFrom('credentials').select(['id', 'user_id', 'verified_at']).where('type', '=', 'password').where('subject', '=', email).executeTakeFirst();
+    if (!cred) return;
+    // 2. 未驗證，且同一位使用者還有其他憑證：不寄（ID-04o）
+    if (cred.verified_at === null) {
+      const other = await this.db.selectFrom('credentials').select('id').where('user_id', '=', cred.user_id).where('id', '!=', cred.id).executeTakeFirst();
+      if (other) return;
+    }
+    // 3. 帳號信件上限（Decision 9，C5 接上），通過才建立 token 並寄信
+    if (opts.mailGate && !opts.mailGate('reset', email)) return;
+    await this.sendToken(cred.user_id, 'reset', email);
   }
 
-  /** 重設密碼用一次性 token，15 分鐘到期；重設後登出所有裝置 */
+  /**
+   * 使用重設連結（design Decision 4「使用重設連結」第 1～6 步）；回傳被重設的 user id。
+   * 呼叫端在成功後關閉該使用者所有的即時連線（Decision 7），並執行管理員的單向授予（Decision 10）。
+   */
   async resetPassword(t: string, password: string): Promise<string> {
-    const row = await this.useToken(t, 'reset');
-    await this.db
-      .updateTable('credentials')
-      .set({ secret_hash: await this.hasher.hash(password), verified_at: this.clock.now() })
-      .where('user_id', '=', row.user_id)
-      .where('type', '=', 'password')
-      .execute();
-    await this.db.deleteFrom('sessions').where('user_id', '=', row.user_id).execute();
-    return row.user_id;
+    // 交易前算好雜湊（Decision 3）
+    const secretHash = await this.hasher.hash(password);
+    const tokenHash = sha256(t);
+    // 只為了知道要鎖哪位使用者而先讀，不消耗；有效性由第 2 步的條件式更新判斷
+    const row = await this.db.selectFrom('email_tokens').select(['user_id', 'subject', 'purpose']).where('token_hash', '=', tokenHash).executeTakeFirst();
+    if (!row || row.purpose !== 'reset') throw new IdentityError('bad-token');
+    const { user_id: userId, subject: email } = row;
+    const now = this.clock.now();
+    // 交易內任何一步丟出 bad-token 都整個回滾：auth_epoch、token、憑證與 session 都不變
+    await this.db.transaction().execute(async (tx) => {
+      // 1. auth_epoch 加 1，同時鎖住使用者列（Decision 4a）：進行中的舊密碼登入與 OAuth 綁定之後都會失敗
+      const bumped = await tx.updateTable('users').set((eb) => ({ auth_epoch: eb('auth_epoch', '+', 1) })).where('id', '=', userId).executeTakeFirst();
+      if (Number(bumped.numUpdatedRows) === 0) throw new IdentityError('bad-token');
+      // 2. 條件式消耗 token：未使用、未過期、用途相符；並發時只有一個成功（ID-04g）
+      if (!(await this.consume(tx, tokenHash, 'reset'))) throw new IdentityError('bad-token');
+      // 3. 讀出 (user_id, password, token 的 email) 憑證；Email 已不在帳號上就無效，不刪 session（ID-04h）
+      const cred = await tx
+        .selectFrom('credentials')
+        .select(['id', 'verified_at'])
+        .where('user_id', '=', userId)
+        .where('type', '=', 'password')
+        .where('subject', '=', email)
+        .executeTakeFirst();
+      if (!cred) throw new IdentityError('bad-token');
+      // 4. 未驗證，且帳號此刻有其他憑證（寄信之後才綁上的）：無效（ID-04t）；第 1 步的列鎖讓這個檢查不會與綁定交錯
+      if (cred.verified_at === null) {
+        const other = await tx.selectFrom('credentials').select('id').where('user_id', '=', userId).where('id', '!=', cred.id).executeTakeFirst();
+        if (other) throw new IdentityError('bad-token');
+      }
+      // 5. 以 user_id、type 加上 token 的 email 為條件更新；只動連結對應的憑證（ID-04h）
+      const updated = await tx
+        .updateTable('credentials')
+        .set({ secret_hash: secretHash, verified_at: now })
+        .where('user_id', '=', userId)
+        .where('type', '=', 'password')
+        .where('subject', '=', email)
+        .executeTakeFirst();
+      if (Number(updated.numUpdatedRows) !== 1) throw new IdentityError('bad-token');
+      // 6. 其他尚未使用的 email token 作廢，並刪除他所有的 session（ID-04i）
+      await tx.updateTable('email_tokens').set({ used_at: now }).where('user_id', '=', userId).where('used_at', 'is', null).execute();
+      await tx.deleteFrom('sessions').where('user_id', '=', userId).execute();
+    });
+    return userId;
   }
 
   // ─── OAuth（P-ID-03） ───
@@ -569,6 +622,8 @@ export class Identity {
   /**
    * provider 回來之後：憑證已存在就登入該使用者；不存在就綁到目前的使用者（訪客升級）。
    * mode='bind' 時（在個人頁按「綁定」）憑證屬於別人就拒絕，不自動合併（P-ID-06）。
+   * `current` 必須是 callback 一開始（向 provider 換取身分之前）讀到的使用者列：綁定新憑證時以它的 `auth_epoch`
+   * 確認期間沒有重設或取代，否則回 `oauth-failed`（design Decision 4a）。以 OAuth 登入既有憑證不受影響。
    */
   async oauthComplete(current: UserRow, provider: 'google' | 'discord', subject: string, displayName: string | null, mode: 'login' | 'bind'): Promise<UserRow> {
     const cred = await this.db.selectFrom('credentials').selectAll().where('type', '=', provider).where('subject', '=', subject).executeTakeFirst();
@@ -578,7 +633,7 @@ export class Identity {
       if (user.banned_at) throw new IdentityError('banned');
       return user;
     }
-    await this.bind(current.id, provider, subject, null, true);
+    await this.bind(current.id, provider, subject, Number(current.auth_epoch));
     if (current.kind === 'guest' && displayName) {
       const v = validateNickname(displayName.slice(0, 16), this.reservedNames);
       if (v.ok) await this.db.updateTable('users').set({ display_name: v.name }).where('id', '=', current.id).execute();

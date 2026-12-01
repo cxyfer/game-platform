@@ -774,6 +774,100 @@ describe('完成註冊驗證時取代他人未驗證的同 Email 憑證（ID-04c
   });
 });
 
+describe('重設密碼（ID-04o、ID-04t，harden-login B3）', () => {
+  /** 以 Client 目前的 session 使用者寫入升級前留下、未驗證的密碼憑證（直接寫資料庫） */
+  async function addLegacyEmail(db: PlatformServer['ctx']['db'], userId: string, email: string) {
+    await db
+      .insertInto('credentials')
+      .values({ id: randomUUID(), user_id: userId, type: 'password', subject: email, secret_hash: await fakeHasher.hash('legacy-pass'), verified_at: null, created_at: Date.now() })
+      .execute();
+    await db.updateTable('users').set({ kind: 'member' }).where('id', '=', userId).execute();
+  }
+
+  it('[ID-04o] 帳號已有 Google 的未驗證 typo@example.com：重設請求的回應與一般 Email、不存在的 Email 相同，但沒有寄出重設信', async () => {
+    const google = fakeOAuth({ subject: 'g-a', displayName: null });
+    const { server, base, mailer } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const a = new Client(base);
+    const aUser = (await a.req('POST', '/api/session', {})).json.user;
+    const { state } = await startOAuth(a);
+    await a.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    await addLegacyEmail(server.ctx.db, aUser.id, 'typo@example.com');
+    await verifiedEmailMember(base, mailer, { email: 'normal@example.com' });
+    const ask = async (email: string) => {
+      const r = await new Client(base).req('POST', '/api/auth/reset-request', { email });
+      return { status: r.status, json: r.json };
+    };
+    const typo = await ask('typo@example.com');
+    const normal = await ask('normal@example.com');
+    const ghost = await ask('ghost@example.com');
+    expect(normal).toEqual({ status: 200, json: { ok: true } });
+    expect(typo).toEqual(normal);
+    expect(ghost).toEqual(normal);
+    expect(mailer.to('normal@example.com').at(-1)!.text).toContain('/reset?token=');
+    expect(mailer.to('typo@example.com')).toEqual([]);
+    expect((await a.req('GET', '/api/me')).json.user.credentials.sort()).toEqual(['google', 'password']);
+  });
+
+  it('[ID-04t] 寄出重設信後甲才綁上 Google：持有人使用連結回 bad-token，v@example.com 仍未驗證，甲的密碼與角色（v 在 ADMIN_EMAILS 內）都不變', async () => {
+    const google = fakeOAuth({ subject: 'g-a', displayName: null });
+    const { server, base, mailer } = await boot('sqlite::memory:', { ADMIN_EMAILS: 'v@example.com' }, { oauth: { google: google.provider } });
+    const a = new Client(base);
+    const aUser = (await a.req('POST', '/api/session', {})).json.user;
+    await addLegacyEmail(server.ctx.db, aUser.id, 'v@example.com');
+    expect((await new Client(base).req('POST', '/api/auth/reset-request', { email: 'v@example.com' })).status).toBe(200);
+    const t = mailer.tokenFor('v@example.com');
+    const { state } = await startOAuth(a);
+    const bound = await a.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    expect(bound.headers.get('location')).not.toContain('error=');
+    const holder = new Client(base);
+    const used = await holder.req('POST', '/api/auth/reset', { token: t, password: 'hijacked-password' });
+    expect(used.status).toBe(400);
+    expect(used.json.error).toBe('bad-token');
+    const me = (await a.req('GET', '/api/me')).json.user;
+    expect(me).toMatchObject({ id: aUser.id, role: 'user', emailVerified: false });
+    expect(me.credentials.sort()).toEqual(['google', 'password']);
+    expect((await new Client(base).req('POST', '/api/auth/login', { email: 'v@example.com', password: 'legacy-pass' })).json.user.id).toBe(aUser.id);
+    expect((await new Client(base).req('POST', '/api/auth/login', { email: 'v@example.com', password: 'hijacked-password' })).status).toBe(401);
+  });
+
+  it('[ID-04t] 與重設交錯的 OAuth 綁定：callback 向 provider 換取身分期間持有人完成重設，callback 導回 oauth-failed，甲沒有 Google 憑證', async () => {
+    let entered!: () => void;
+    let release!: () => void;
+    const inComplete = new Promise<void>((r) => (entered = r));
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: OAuthProvider = {
+      authorizationURL(state) {
+        const u = new URL('https://accounts.example/authorize');
+        u.searchParams.set('state', state);
+        return u;
+      },
+      async complete() {
+        entered();
+        await gate;
+        return { subject: 'g-a', displayName: null };
+      },
+    };
+    const { server, base, mailer } = await boot('sqlite::memory:', {}, { oauth: { google: slow } });
+    const a = new Client(base);
+    const aUser = (await a.req('POST', '/api/session', {})).json.user;
+    await addLegacyEmail(server.ctx.db, aUser.id, 'v@example.com');
+    await new Client(base).req('POST', '/api/auth/reset-request', { email: 'v@example.com' });
+    const t = mailer.tokenFor('v@example.com');
+    const { state } = await startOAuth(a);
+    const callback = a.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    await inComplete;
+    // 甲還沒有其他憑證，持有人的重設成功
+    expect((await new Client(base).req('POST', '/api/auth/reset', { token: t, password: 'owner-password' })).status).toBe(200);
+    release();
+    const done = await callback;
+    expect(done.status).toBe(302);
+    expect(done.headers.get('location')).toBe(`${ORIGIN}/login?error=oauth-failed`);
+    const creds = await server.ctx.db.selectFrom('credentials').select('type').where('user_id', '=', aUser.id).execute();
+    expect(creds).toEqual([{ type: 'password' }]);
+    expect((await new Client(base).req('POST', '/api/auth/login', { email: 'v@example.com', password: 'owner-password' })).json.user.id).toBe(aUser.id);
+  });
+});
+
 describe('WebSocket 與對局', () => {
   it('[ID-08a] upgrade 要檢查 Origin 與 session', async () => {
     const { base, port } = await boot();

@@ -235,6 +235,14 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   }
   await syncAdmins();
 
+  /**
+   * 使用者所有的 session 已被主動撤銷（重設密碼，design Decision 4 第 7 步）：關閉他所有的即時連線。
+   * C1（Decision 7，ID-07c）在這裡以 4001 `session-ended` 關閉；目前是空的掛鉤。
+   */
+  function sessionsRevoked(_userId: string): void {
+    // C1 實作
+  }
+
   // ─── HTTP ───
 
   const SID = config.secureCookies ? '__Host-fp_sid' : 'fp_sid';
@@ -539,7 +547,10 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.post('/api/auth/reset', async (c) => {
     limit(authLimit, ipOf(c));
     const b = await body(c, z.strictObject({ token: z.string().min(10).max(200), password: credentialsBody.shape.password }));
-    await identity.resetPassword(b.token, b.password);
+    const userId = await identity.resetPassword(b.token, b.password);
+    // commit 之後（design Decision 4 第 7 步）：關閉他所有的即時連線，並執行管理員的單向授予（重設也證明了信箱，Decision 10；B6 改成單向授予）
+    sessionsRevoked(userId);
+    await syncAdmins();
     return c.json({ ok: true });
   });
 
@@ -584,6 +595,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     }
     const code = c.req.query('code');
     if (!saved || !code || saved.p !== p || saved.state !== c.req.query('state')) return back('/login?error=oauth-state');
+    // `current` 是這次請求開始時（向 provider 換取身分之前）讀到的使用者列，帶著當時的 auth_epoch；
+    // 綁定新憑證時以它確認期間沒有重設或取代，否則回 oauth-failed（design Decision 4a，ID-04t）
     let current = c.get('user');
     if (!current) {
       // session 在跳轉期間過期：建立新訪客承接
