@@ -91,6 +91,7 @@ docker run -d -p 3000:3000 -v platform-data:/data -v "$PWD/dist/games:/app/games
   - 前面有 CDN 或多層代理時，把 `TRUSTED_PROXY_HOPS` 設成代理（含 CDN）的層數。設太小會讓許多使用者共用同一個限流額度，設太大會取到用戶端自帶的偽造值。
   - **升級注意：** 舊版取最左邊的值，現在改取由右數來第 N 個；有多層代理的部署升級時務必設定。
   - IPv6 以 /64 前綴計算限流，同一個 /64 共用額度；`::ffff:1.2.3.4` 與 `1.2.3.4` 視為同一位址。
+  - 代理附加的值可以帶連接埠（`1.2.3.4:41234`、`[2001:db8::1]:443`，例如 Azure Application Gateway），系統會先去掉連接埠。
 - OAuth callback：`<PUBLIC_ORIGIN>/api/auth/oauth/google/callback`、`<PUBLIC_ORIGIN>/api/auth/oauth/discord/callback`。沒設定的提供者不會顯示。OAuth 只能由平台頁面以 POST 發起（`POST /api/auth/oauth/:provider`，回傳授權網址並設定交易 cookie）；直接開舊的 GET 網址或跨站 POST 會被拒絕。
 - production 沒有 SMTP 時停用 Email 註冊與重設密碼（仍可用 OAuth）。
 - Email 註冊在驗證後才完成：申請註冊只會寄出驗證信，不建立憑證；要在申請註冊的那個瀏覽器開啟驗證連結才會完成（其他瀏覽器或身分開啟會看到說明，連結不會被消耗）。沒收到信可以在冷卻後重寄，新的連結會讓舊的失效。

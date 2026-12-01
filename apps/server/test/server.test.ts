@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { seatViewer } from '@platform/game-sdk';
-import { FakeClock, ladderFor, settle, signedHeaders, silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
+import { FakeClock, ladderFor, rateLimitKey, settle, signedHeaders, silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
 import type { ServerMsg } from '@platform/protocol';
 import { sample } from '@sample/rules';
 import { sql } from 'kysely';
@@ -1548,6 +1548,29 @@ describe('反向代理後的用戶端位址與限流鍵（ID-09b、ID-09g，hard
     expect(clientIp(h(undefined), '127.0.0.1', trusted(1))).toBe('127.0.0.1');
     expect(clientIp(h('1.1.1.1'), '127.0.0.1', { trustProxy: false, hops: 1 })).toBe('127.0.0.1');
     expect(clientIp(h(undefined), undefined, trusted(1))).toBe('unknown');
+  });
+
+  it('[ID-09b][ID-09g] 代理附加的值帶連接埠（IPv4:埠、[IPv6]:埠）：去掉連接埠再計算，換來源埠不會得到新的限流鍵', () => {
+    const h = (xff: string) => ({ 'x-forwarded-for': xff });
+    const one = { trustProxy: true, hops: 1 };
+    const key = (xff: string) => rateLimitKey(clientIp(h(xff), '127.0.0.1', one));
+    expect(clientIp(h('1.1.1.1, 203.0.113.5:41234'), '127.0.0.1', one)).toBe('203.0.113.5');
+    expect(key('203.0.113.5:41234')).toBe(key('203.0.113.5:41235'));
+    expect(key('203.0.113.5:41234')).toBe('203.0.113.5');
+    expect(clientIp(h('[2001:db8:1:2::1]:443'), '127.0.0.1', one)).toBe('2001:db8:1:2::1');
+    expect(clientIp(h('[2001:db8:1:2::1]'), '127.0.0.1', one)).toBe('2001:db8:1:2::1');
+    expect(key('[2001:db8:1:2::1]:443')).toBe('2001:db8:1:2::/64');
+    expect(key('[2001:db8:1:2::ffff]:8443')).toBe(key('2001:db8:1:2::1'));
+    // 不帶埠的 IPv6（含多個冒號）與 IPv4-mapped 不動
+    expect(clientIp(h('2001:db8:1:2::1'), '127.0.0.1', one)).toBe('2001:db8:1:2::1');
+    expect(clientIp(h('::ffff:1.2.3.4'), '127.0.0.1', one)).toBe('::ffff:1.2.3.4');
+  });
+
+  it('[ID-09b] 信任一層反向代理、代理附加「位址:埠」：同一位址每次換來源埠也無法重置額度', async () => {
+    const { base } = await boot('sqlite::memory:', { TRUST_PROXY: 'true' });
+    await exhaust(base, (i) => `203.0.113.5:${40000 + i}`);
+    expect(await loginFrom(base, '203.0.113.5:49999')).toBe(429);
+    expect(await loginFrom(base, '203.0.113.6:40000')).toBe(401);
   });
 });
 
