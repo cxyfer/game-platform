@@ -18,13 +18,39 @@ const ORIGIN = 'http://localhost:5173';
 const fastPacing = { botWindow: [0, 0] as [number, number], botDecision: [0, 0] as [number, number], allBotStep: 0 };
 const fakeHasher: PasswordHasher = { hash: async (p) => `x:${p}`, verify: async (h, p) => h === `x:${p}` };
 
+/** 記錄每封信的收件人、主旨與內文；比照 core testkit 的 OutboxMailer */
 class Outbox implements Mailer {
-  sent: string[] = [];
-  async send(_to: string, _s: string, text: string) {
-    this.sent.push(text);
+  sent: Array<{ to: string; subject: string; text: string }> = [];
+  async send(to: string, subject: string, text: string) {
+    this.sent.push({ to, subject, text });
   }
+  /** 最後一封信的 token */
   token() {
-    return decodeURIComponent(this.sent.at(-1)!.match(/token=([^\s]+)/)![1]!);
+    return Outbox.tokenOf(this.sent.at(-1)!.text);
+  }
+  /** 寄給某個收件人的信（Email 不分大小寫，依寄出順序） */
+  to(email: string) {
+    const e = email.trim().toLowerCase();
+    return this.sent.filter((m) => m.to.toLowerCase() === e);
+  }
+  /** 某個收件人最後一封信的 token；沒收到信就丟錯 */
+  tokenFor(email: string) {
+    const mails = this.to(email);
+    if (!mails.length) throw new Error(`no mail sent to ${email}`);
+    return Outbox.tokenOf(mails.at(-1)!.text);
+  }
+  private static tokenOf(text: string) {
+    const m = text.match(/token=([^\s]+)/);
+    if (!m) throw new Error('no token in mail');
+    return decodeURIComponent(m[1]!);
+  }
+}
+
+/** 記錄寄信請求，但 send 永遠不 resolve：模擬寄信服務不回應（ID-04l）。用 `boot(..., { mailer: new HangingMailer() })` 注入 */
+class HangingMailer extends Outbox {
+  override send(to: string, subject: string, text: string): Promise<void> {
+    this.sent.push({ to, subject, text });
+    return new Promise<void>(() => {});
   }
 }
 
@@ -38,8 +64,9 @@ afterEach(async () => {
 async function boot(dbUrl = 'sqlite::memory:', extra: Record<string, string> = {}, serverOpts: Partial<Parameters<typeof createPlatformServer>[0]> = {}) {
   const rawEnv = { NODE_ENV: 'test', DATABASE_URL: dbUrl, PUBLIC_ORIGIN: ORIGIN, BOT_WORKERS: '0', ...extra };
   const config = loadConfig(rawEnv);
-  const mailer = new Outbox();
-  const server = await createPlatformServer({ config, log: silentLogger, hasher: fakeHasher, mailer, pacing: fastPacing, env: rawEnv, ...serverOpts });
+  // serverOpts 可注入自己的 Outbox 子類（如 HangingMailer）；沒給就用一般的 Outbox
+  const mailer = (serverOpts.mailer === undefined ? new Outbox() : serverOpts.mailer) as Outbox;
+  const server = await createPlatformServer({ config, log: silentLogger, hasher: fakeHasher, pacing: fastPacing, env: rawEnv, ...serverOpts, mailer });
   servers.push(server);
   const port = await server.listen(0, '127.0.0.1');
   return { server, port, base: `http://127.0.0.1:${port}`, mailer };
@@ -66,6 +93,25 @@ class Client {
     const text = await res.text();
     return { status: res.status, json: text ? JSON.parse(text) : null };
   }
+}
+
+/**
+ * 建立「已驗證 Email 的會員」並回傳其 Client：目前走「訪客 session → 註冊 → 開啟驗證連結」。
+ * 之後註冊改成先驗證才完成時，只需要改這一個 helper。
+ */
+async function verifiedEmailMember(
+  base: string,
+  mailer: Outbox,
+  opts: { email?: string; password?: string; client?: Client } = {},
+) {
+  const email = (opts.email ?? 'ann@example.com').trim().toLowerCase();
+  const password = opts.password ?? 'correct horse';
+  const client = opts.client ?? new Client(base);
+  // client 已有 session 時沿用（呼叫端可先對訪客做設定）；否則建立新的訪客 session
+  const guest = client.cookie ? (await client.req('GET', '/api/me')).json.user : (await client.req('POST', '/api/session', {})).json.user;
+  const reg = await client.req('POST', '/api/auth/register', { email, password });
+  const verify = await client.req('POST', '/api/auth/verify', { token: mailer.tokenFor(email) });
+  return { client, guest, email, password, reg, verify };
 }
 
 class Socket {
@@ -138,6 +184,23 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
     expect((await c.req('POST', '/api/session', {})).json.user.id).toBe(s.json.user.id);
     const cfg = (await c.req('GET', '/api/config')).json;
     expect(cfg.games[0].rulesets.map((r: { id: string }) => r.id)).toEqual(['sample/solo@1', 'sample/teams@1']);
+  });
+
+  it('測試設施：Outbox 依收件人取信與 token；HangingMailer 記錄寄信但永不回應', async () => {
+    const { base, mailer } = await boot();
+    const { client, email } = await verifiedEmailMember(base, mailer, { email: 'Zed@Example.com' });
+    expect(email).toBe('zed@example.com');
+    expect(mailer.to('ZED@example.com')).toHaveLength(1);
+    expect(mailer.to('ZED@example.com')[0]).toMatchObject({ to: 'zed@example.com', subject: expect.any(String), text: expect.stringContaining('token=') });
+    expect(mailer.to('nobody@example.com')).toEqual([]);
+    expect(() => mailer.tokenFor('nobody@example.com')).toThrow();
+    expect((await client.req('GET', '/api/me')).json.user.emailVerified).toBe(true);
+    const hang = new HangingMailer();
+    let settled = false;
+    void hang.send('a@example.com', 's', 'token=x').then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false);
+    expect(hang.tokenFor('a@example.com')).toBe('x');
   });
 
   it('訪客建立依 IP 限流：預設每分鐘 20 次；RATE_LIMIT_SCALE 調整額度（端到端測試用它避免被 429）', async () => {
@@ -424,9 +487,8 @@ describe('玩家資料（ID-11 系列、REC-06、SDK-06）', () => {
     const c = new Client(base);
     const guest = (await c.req('POST', '/api/session', {})).json.user;
     await c.req('PATCH', '/api/me', { attributes: { sample: { gender: 'female' } } });
-    const reg = await c.req('POST', '/api/auth/register', { email: 'ann@example.com', password: 'correct horse' });
+    const { reg } = await verifiedEmailMember(base, mailer, { client: c });
     expect(reg.json.user).toMatchObject({ id: guest.id, kind: 'member', attributes: { sample: { gender: 'female' } } });
-    await c.req('POST', '/api/auth/verify', { token: mailer.token() });
 
     const profile = await c.req('GET', `/api/users/${guest.id}`);
     expect(profile.status).toBe(200);

@@ -3,7 +3,7 @@ import { sample } from '@sample/rules';
 import { describe, expect, it } from 'vitest';
 import { AttributeError, publicPlayerFields, publicStatKeys, type AttributesPatch } from './attributes';
 import { IdentityError, publicUser, validateNickname } from './identity';
-import { world } from './testkit';
+import { verifiedEmailMember, world } from './testkit';
 import { sha256 } from './util';
 
 const code = async (p: Promise<unknown>) => {
@@ -149,8 +149,7 @@ describe('帳號與身分（P-ID）', () => {
 
   it('重設密碼用一次性 token，15 分鐘到期', async () => {
     const w = await world();
-    const g = await w.identity.createGuest();
-    await w.identity.register(g, 'b@example.com', 'password-1');
+    const { user: g } = await verifiedEmailMember(w, 'b@example.com', 'password-1');
     await w.identity.requestReset('b@example.com');
     const t1 = w.mailer.lastToken();
     await w.clock.advance(15 * 60_000 + 1);

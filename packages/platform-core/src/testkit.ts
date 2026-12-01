@@ -9,7 +9,7 @@ import { loadExternalGames } from './external';
 import { ExternalMatches } from './external-matches';
 import { InlineBotRunner } from './bots';
 import { migrate } from './db/migrations';
-import type { DB, Db } from './db/schema';
+import type { DB, Db, UserRow } from './db/schema';
 import { PlayerAttributes } from './attributes';
 import { Identity, type Mailer, type PasswordHasher } from './identity';
 import { Lobby } from './lobby';
@@ -47,9 +47,25 @@ export class OutboxMailer implements Mailer {
     this.sent.push({ to, subject, text });
   }
   lastToken(): string {
-    const m = this.sent[this.sent.length - 1]!.text.match(/token=([^\s]+)/);
-    return decodeURIComponent(m![1]!);
+    return tokenOf(this.sent[this.sent.length - 1]!.text);
   }
+  /** 寄給某個收件人的信（Email 不分大小寫，依寄出順序） */
+  to(email: string) {
+    const e = email.trim().toLowerCase();
+    return this.sent.filter((m) => m.to.toLowerCase() === e);
+  }
+  /** 某個收件人最後一封信裡的 token；沒收到信就丟錯 */
+  tokenFor(email: string): string {
+    const mails = this.to(email);
+    if (!mails.length) throw new Error(`no mail sent to ${email}`);
+    return tokenOf(mails[mails.length - 1]!.text);
+  }
+}
+
+function tokenOf(text: string): string {
+  const m = text.match(/token=([^\s]+)/);
+  if (!m) throw new Error('no token in mail');
+  return decodeURIComponent(m[1]!);
 }
 
 export class Recorder implements Subscriber {
@@ -177,6 +193,17 @@ export async function member(w: World, name: string): Promise<UserPublic> {
   await w.identity.oauthComplete(u, 'google', `g-${u.id}`, name, 'login');
   const row = await w.db.selectFrom('users').selectAll().where('id', '=', u.id).executeTakeFirstOrThrow();
   return { id: row.id, name: row.display_name, kind: row.kind };
+}
+
+/**
+ * 建立「已驗證 Email 的會員」：目前走「訪客 → 註冊 → 開啟驗證連結」。
+ * 之後註冊改成先驗證才完成時，只需要改這一個 helper，依賴已驗證會員的測試不用動。
+ */
+export async function verifiedEmailMember(w: World, email = 'ann@example.com', password = 'correct horse'): Promise<{ user: UserRow; email: string; password: string }> {
+  const user = await w.identity.createGuest();
+  await w.identity.register(user, email, password);
+  await w.identity.verifyEmail(w.mailer.tokenFor(email));
+  return { user, email: email.trim().toLowerCase(), password };
 }
 
 // ─── 結算報告的測試輔助 ───
