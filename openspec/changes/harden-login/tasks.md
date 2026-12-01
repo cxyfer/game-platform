@@ -5,7 +5,7 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
 ## A. 舊章節遷移、既有行為與測試設施
 
 - [x] A0 測試設施：`apps/server/test/server.test.ts` 的 Outbox 記錄 `{ to, subject, text }`，提供依收件人取信與取 token 的方法（比照 core testkit 的 OutboxMailer）；可注入「不會回應」的 mailer；限流相關測試以 `RATE_LIMIT_SCALE` 調低額度，或每次用不同 Email，避開 ID-09a 的延遲
-- [ ] A1 遷移 ID-01～10 中屬於既有行為的需求：把現有測試加上編號，缺的補測試。涵蓋 [ID-01][ID-01a][ID-01b][ID-02][ID-02a][ID-02b][ID-03][ID-03a][ID-03c][ID-03d][ID-04a][ID-04i][ID-04k][ID-04m][ID-04n][ID-06][ID-06a][ID-07a][ID-07b][ID-08][ID-08a][ID-09][ID-09a][ID-10]
+- [x] A1 遷移 ID-01～10 中屬於既有行為的需求：把現有測試加上編號，缺的補測試。涵蓋 [ID-01][ID-01a][ID-01b][ID-02][ID-02a][ID-02b][ID-03][ID-03a][ID-03c][ID-03d][ID-04a][ID-04i][ID-04k][ID-04m][ID-04n][ID-06][ID-06a][ID-07a][ID-07b][ID-08][ID-08a][ID-09][ID-09a][ID-10]
 - [ ] A2 舊文件標註已遷移：`platform/SPEC.md` §3（P-ID-01～10）、`DECISIONS.md` D-PLAT-20、`platform/API.md` §2「身分」；更新 `docs/legacy/fogport/README.md` 的遷移狀態表；直接改寫主 spec `openspec/specs/id/spec.md` 的 Purpose
 
 ## B. 憑證與帳號生命週期

@@ -3,16 +3,19 @@ import { get as httpGet } from 'node:http';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { seatViewer } from '@platform/game-sdk';
 import { ladderFor, settle, signedHeaders, silentLogger, type Mailer, type PasswordHasher } from '@platform/core';
 import type { ServerMsg } from '@platform/protocol';
 import { sample } from '@sample/rules';
+import { sql } from 'kysely';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createPlatformServer, type PlatformServer } from '../src/app';
 import { WorkerBotPool } from '../src/bot-pool';
 import { loadConfig } from '../src/config';
+import { createOAuthProviders, type OAuthProvider } from '../src/oauth';
+import { createMailer } from '../src/services';
 
 const ORIGIN = 'http://localhost:5173';
 const fastPacing = { botWindow: [0, 0] as [number, number], botDecision: [0, 0] as [number, number], allBotStep: 0 };
@@ -91,7 +94,7 @@ class Client {
       this.cookie = [...jar].map(([a, b]) => `${a}=${b}`).join('; ');
     }
     const text = await res.text();
-    return { status: res.status, json: text ? JSON.parse(text) : null };
+    return { status: res.status, json: text ? JSON.parse(text) : null, headers: res.headers };
   }
 }
 
@@ -203,7 +206,7 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
     expect(hang.tokenFor('a@example.com')).toBe('x');
   });
 
-  it('訪客建立依 IP 限流：預設每分鐘 20 次；RATE_LIMIT_SCALE 調整額度（端到端測試用它避免被 429）', async () => {
+  it('[ID-09] 訪客建立依 IP 限流：預設每分鐘 20 次；RATE_LIMIT_SCALE 調整額度（端到端測試用它避免被 429）', async () => {
     const created = async (base: string, n: number) => {
       const out: number[] = [];
       for (let i = 0; i < n; i++) out.push((await new Client(base).req('POST', '/api/session', {})).status);
@@ -282,8 +285,290 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
   });
 });
 
+/** 假的 OAuth provider：記錄 complete 收到的授權碼與 verifier，授權碼 `bad` 代表 provider 拒絕 */
+function fakeOAuth(who: { subject: string; displayName: string | null } = { subject: 'g-1', displayName: '小明' }) {
+  const calls: Array<{ code: string; verifier: string }> = [];
+  const provider: OAuthProvider = {
+    authorizationURL(state) {
+      const u = new URL('https://accounts.example/authorize');
+      u.searchParams.set('state', state);
+      return u;
+    },
+    async complete(code, verifier) {
+      calls.push({ code, verifier });
+      if (code === 'bad') throw new Error('invalid_grant');
+      return who;
+    },
+  };
+  return { provider, calls };
+}
+
+/** 發起 OAuth，回傳 provider 授權網址上的 state（OAuth 交易 cookie 由 Client 的 cookie 罐保存） */
+async function startOAuth(client: Client, provider = 'google') {
+  const r = await client.req('GET', `/api/auth/oauth/${provider}`);
+  const url = new URL(r.headers.get('location')!);
+  return { res: r, url, state: url.searchParams.get('state')! };
+}
+
+const countRows = async (db: PlatformServer['ctx']['db'], table: 'users' | 'credentials' | 'sessions') =>
+  Number((await db.selectFrom(table).select(sql<number>`count(*)`.as('n')).executeTakeFirstOrThrow()).n);
+
+describe('身分的既有行為（ID-01～ID-10，harden-login A1）', () => {
+  it('[ID-01] 首次造訪自動建立訪客與 session；再次造訪沿用同一位使用者，不建立新使用者', async () => {
+    const { server, base } = await boot();
+    const c = new Client(base);
+    expect(c.cookie).toBe('');
+    const first = await c.req('POST', '/api/session', {});
+    expect(first.status).toBe(200);
+    expect(first.json.user.kind).toBe('guest');
+    expect(first.headers.getSetCookie().some((x) => x.startsWith('fp_sid='))).toBe(true);
+    expect(await countRows(server.ctx.db, 'users')).toBe(1);
+    const again = await c.req('POST', '/api/session', {});
+    expect(again.json.user.id).toBe(first.json.user.id);
+    expect(again.headers.getSetCookie()).toEqual([]);
+    expect(await countRows(server.ctx.db, 'users')).toBe(1);
+    expect(await countRows(server.ctx.db, 'sessions')).toBe(1);
+  });
+
+  it('[ID-02] session cookie 在 HTTPS 對外網址時帶 HttpOnly、SameSite=Lax、Secure，值是隨機 token 且與使用者 id 無關；HTTP 時不帶 Secure', async () => {
+    const https = 'https://platform.example';
+    const { server, base } = await boot('sqlite::memory:', { PUBLIC_ORIGIN: https });
+    const res = await fetch(`${base}/api/session`, { method: 'POST', headers: { origin: https, 'content-type': 'application/json' }, body: '{}' });
+    expect(res.status).toBe(200);
+    const user = (await res.json()).user;
+    const cookie = res.headers.getSetCookie().find((x) => x.startsWith('__Host-fp_sid='))!;
+    expect(cookie).toBeTruthy();
+    expect(cookie).toMatch(/;\s*HttpOnly/i);
+    expect(cookie).toMatch(/;\s*SameSite=Lax/i);
+    expect(cookie).toMatch(/;\s*Secure/i);
+    const value = decodeURIComponent(cookie.split(';')[0]!.split('=')[1]!);
+    expect(value).not.toContain(user.id);
+    expect(value.length).toBeGreaterThanOrEqual(32);
+    const row = await server.ctx.db.selectFrom('sessions').selectAll().executeTakeFirstOrThrow();
+    expect(row.token_hash).toBe(createHash('sha256').update(value).digest('hex'));
+
+    const plain = await boot();
+    const r2 = await new Client(plain.base).req('POST', '/api/session', {});
+    const c2 = r2.headers.getSetCookie().find((x) => x.startsWith('fp_sid='))!;
+    expect(c2).toMatch(/;\s*HttpOnly/i);
+    expect(c2).toMatch(/;\s*SameSite=Lax/i);
+    expect(c2).not.toMatch(/Secure/i);
+  });
+
+  it('[ID-03] 只提供已設定的 OAuth：公開設定中 Google 啟用、Discord 停用，Discord 的發起回傳找不到', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const c = new Client(base);
+    expect((await c.req('GET', '/api/config')).json.oauth).toEqual({ google: true, discord: false });
+    expect((await c.req('GET', '/api/auth/oauth/discord')).status).toBe(404);
+    const started = await c.req('GET', '/api/auth/oauth/google');
+    expect(started.status).toBe(302);
+    expect(started.headers.get('location')).toContain('https://accounts.example/authorize');
+  });
+
+  it('[ID-03a] OAuth 登入只取穩定 id 與顯示名稱：訪客升級為會員並採用顯示名稱，之後以同一個 id 登入回到同一位使用者', async () => {
+    const google = fakeOAuth({ subject: 'g-1', displayName: '小明' });
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const a = new Client(base);
+    const guest = (await a.req('POST', '/api/session', {})).json.user;
+    const { state } = await startOAuth(a);
+    const done = await a.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    expect(done.status).toBe(302);
+    const me = (await a.req('GET', '/api/me')).json.user;
+    expect(me).toMatchObject({ id: guest.id, kind: 'member', name: '小明', credentials: ['google'] });
+    // 另一個沒有 session 的瀏覽器以同一個 provider id 登入，回到同一位使用者
+    const b = new Client(base);
+    const { state: s2 } = await startOAuth(b);
+    await b.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${s2}`);
+    expect((await b.req('GET', '/api/me')).json.user).toMatchObject({ id: guest.id, name: '小明' });
+  });
+
+  it('[ID-03c] callback 的 state 與發起時不符：導回登入頁並顯示 state 錯誤，沒有向 provider 換取授權碼，也沒有建立使用者、憑證或 session', async () => {
+    const google = fakeOAuth();
+    const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const c = new Client(base);
+    await startOAuth(c);
+    const db = server.ctx.db;
+    const before = [await countRows(db, 'users'), await countRows(db, 'credentials'), await countRows(db, 'sessions')];
+    const r = await c.req('GET', '/api/auth/oauth/google/callback?code=ok&state=not-the-state');
+    expect(r.status).toBe(302);
+    expect(r.headers.get('location')).toBe(`${ORIGIN}/login?error=oauth-state`);
+    expect(google.calls).toEqual([]);
+    expect([await countRows(db, 'users'), await countRows(db, 'credentials'), await countRows(db, 'sessions')]).toEqual(before);
+    expect(r.headers.getSetCookie().some((x) => x.startsWith('fp_sid=') && !/max-age=0/i.test(x))).toBe(false);
+    // 交易 cookie 用過就清掉：同一個 state 再來一次也不行
+    const replay = await c.req('GET', '/api/auth/oauth/google/callback?code=ok&state=whatever');
+    expect(replay.headers.get('location')).toBe(`${ORIGIN}/login?error=oauth-state`);
+    expect(google.calls).toEqual([]);
+    // 完全沒有發起過（沒有交易 cookie）一樣不改變任何身分
+    const fresh = await new Client(base).req('GET', '/api/auth/oauth/google/callback?code=ok&state=x');
+    expect(fresh.headers.get('location')).toBe(`${ORIGIN}/login?error=oauth-state`);
+    expect(google.calls).toEqual([]);
+    expect([await countRows(db, 'users'), await countRows(db, 'credentials'), await countRows(db, 'sessions')]).toEqual(before);
+  });
+
+  it('[ID-03d] OAuth 使用 PKCE：授權網址帶 S256 的 code challenge，換取授權碼時的 verifier 與它相符', async () => {
+    const real = createOAuthProviders(loadConfig({ NODE_ENV: 'test', PUBLIC_ORIGIN: ORIGIN, OAUTH_GOOGLE_CLIENT_ID: 'cid', OAUTH_GOOGLE_CLIENT_SECRET: 'secret' })).google!;
+    expect(real).toBeTruthy();
+    const verifiers: string[] = [];
+    // 授權網址用真的 provider 產生；只把向 Google 換取授權碼的網路請求換掉，並記下它收到的 verifier
+    const wrapped: OAuthProvider = {
+      authorizationURL: (state, verifier) => real.authorizationURL(state, verifier),
+      async complete(_code, verifier) {
+        verifiers.push(verifier);
+        return { subject: 'g-1', displayName: null };
+      },
+    };
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: wrapped } });
+    const c = new Client(base);
+    const { url, state } = await startOAuth(c);
+    expect(url.origin).toBe('https://accounts.google.com');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    const challenge = url.searchParams.get('code_challenge')!;
+    expect(challenge).toBeTruthy();
+    const done = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    expect(done.status).toBe(302);
+    expect(verifiers).toHaveLength(1);
+    expect(createHash('sha256').update(verifiers[0]!).digest('base64url')).toBe(challenge);
+  });
+
+  it('[ID-04k] 登入錯誤不洩漏帳號是否存在：錯誤密碼與不存在的 Email 回應的狀態碼與內容相同', async () => {
+    const { base, mailer } = await boot();
+    await verifiedEmailMember(base, mailer, { email: 'a@example.com', password: 'correct horse' });
+    const wrongPassword = await new Client(base).req('POST', '/api/auth/login', { email: 'a@example.com', password: 'wrong password' });
+    const noAccount = await new Client(base).req('POST', '/api/auth/login', { email: 'z@example.com', password: 'wrong password' });
+    expect(wrongPassword.status).toBe(401);
+    expect(noAccount.status).toBe(wrongPassword.status);
+    expect(noAccount.json).toEqual(wrongPassword.json);
+    expect(wrongPassword.json.error).toBe('bad-credentials');
+  });
+
+  it('[ID-04m] 密碼只接受 8 到 128 個字元：7 與 129 個字元回傳 bad-request 且沒有寄出驗證信，8 與 128 個字元可以申請', async () => {
+    const { base, mailer } = await boot();
+    for (const [n, ok] of [[7, false], [129, false], [8, true], [128, true]] as const) {
+      const c = new Client(base);
+      await c.req('POST', '/api/session', {});
+      const email = `pw${n}@example.com`;
+      const r = await c.req('POST', '/api/auth/register', { email, password: 'p'.repeat(n) });
+      if (ok) {
+        expect(r.status).toBe(200);
+        expect(mailer.to(email)).toHaveLength(1);
+      } else {
+        expect(r.status).toBe(400);
+        expect(r.json.error).toBe('bad-request');
+        expect(mailer.to(email)).toEqual([]);
+      }
+    }
+  });
+
+  it('[ID-07a] 登出其他裝置：他在甲選擇後乙的 session 失效，甲的 session 仍有效', async () => {
+    const { base, mailer } = await boot();
+    const { client: a, email, password } = await verifiedEmailMember(base, mailer, { email: 'dev@example.com' });
+    const b = new Client(base);
+    expect((await b.req('POST', '/api/auth/login', { email, password })).status).toBe(200);
+    expect((await a.req('GET', '/api/me')).status).toBe(200);
+    expect((await b.req('GET', '/api/me')).status).toBe(200);
+    const r = await a.req('POST', '/api/auth/logout-others', {});
+    expect(r.status).toBe(200);
+    expect((await b.req('GET', '/api/me')).status).toBe(401);
+    expect((await a.req('GET', '/api/me')).status).toBe(200);
+  });
+
+  it('[ID-07b] 登出：回應清除 session cookie，帶著原本 cookie 取得自己的帳號資料回傳 401', async () => {
+    const { base, mailer } = await boot();
+    const { client } = await verifiedEmailMember(base, mailer, { email: 'out@example.com' });
+    const oldCookie = client.cookie;
+    expect((await client.req('GET', '/api/me')).status).toBe(200);
+    const out = await client.req('POST', '/api/auth/logout', {});
+    expect(out.status).toBe(200);
+    const cleared = out.headers.getSetCookie().find((x) => x.startsWith('fp_sid='))!;
+    expect(cleared).toMatch(/^fp_sid=;/);
+    expect(cleared).toMatch(/max-age=0/i);
+    const replay = await fetch(`${base}/api/me`, { headers: { cookie: oldCookie } });
+    expect(replay.status).toBe(401);
+  });
+
+  it('[ID-08] 會改變狀態的請求檢查 Origin：其他網站或沒有 Origin 的 POST／PATCH 被拒絕，帶著 cookie 也沒有任何狀態改變', async () => {
+    const { base, mailer } = await boot();
+    const { client, guest } = await verifiedEmailMember(base, mailer, { email: 'me@example.com' });
+    const name = async () => (await client.req('GET', '/api/me')).json.user.name;
+    const before = await name();
+    for (const origin of ['https://evil.example', null]) {
+      const patch = await client.req('PATCH', '/api/me', { name: '被改掉了' }, origin);
+      expect(patch.status).toBe(403);
+      expect(patch.json.error).toBe('bad-origin');
+      expect((await client.req('POST', '/api/auth/logout-others', {}, origin)).status).toBe(403);
+      expect((await client.req('POST', '/api/auth/logout', {}, origin)).status).toBe(403);
+    }
+    // session 沒有被登出、暱稱沒有被改
+    const me = await client.req('GET', '/api/me');
+    expect(me.status).toBe(200);
+    expect(me.json.user.id).toBe(guest.id);
+    expect(await name()).toBe(before);
+    // 允許的 Origin 照常運作
+    expect((await client.req('PATCH', '/api/me', { name: '範例牌局玩家' })).status).toBe(200);
+  });
+
+  it('[ID-09] 認證端點依用戶端位址限流：同一位址用不同 Email 用完登入額度後，再送一次回傳 429（重設請求同樣被擋）', async () => {
+    const { base } = await boot();
+    const statuses: number[] = [];
+    for (let i = 0; i < 20; i++) statuses.push((await new Client(base).req('POST', '/api/auth/login', { email: `u${i}@example.com`, password: 'wrong password' })).status);
+    expect(statuses.every((s) => s === 401)).toBe(true);
+    const over = await new Client(base).req('POST', '/api/auth/login', { email: 'u99@example.com', password: 'wrong password' });
+    expect(over.status).toBe(429);
+    expect(over.json.error).toBe('rate-limited');
+    expect((await new Client(base).req('POST', '/api/auth/reset-request', { email: 'u1@example.com' })).status).toBe(429);
+  });
+
+  it('[ID-09a] 同一位址對同一 Email 連續登入失敗逐步延遲；成功登入後重置', async () => {
+    const { base, mailer } = await boot();
+    await verifiedEmailMember(base, mailer, { email: 'a@example.com', password: 'correct horse' });
+    const timed = async (password: string) => {
+      const t0 = Date.now();
+      const r = await new Client(base).req('POST', '/api/auth/login', { email: 'a@example.com', password });
+      return { ms: Date.now() - t0, status: r.status };
+    };
+    const first = await timed('wrong password');
+    await timed('wrong password');
+    await timed('wrong password');
+    const fourth = await timed('wrong password');
+    expect(first.status).toBe(401);
+    expect(fourth.status).toBe(401);
+    expect(fourth.ms).toBeGreaterThanOrEqual(first.ms + 300);
+    // 成功登入一次後重置，再以錯誤密碼登入沒有額外延遲
+    expect((await timed('correct horse')).status).toBe(200);
+    const afterReset = await timed('wrong password');
+    expect(afterReset.status).toBe(401);
+    expect(afterReset.ms).toBeLessThan(fourth.ms / 2);
+  });
+
+  it('[ID-10] 沒有寄信設定時停用 Email 註冊與重設，公開設定中 Email 為停用，訪客與 OAuth 照常可用', async () => {
+    // 沒有 SMTP、也沒有開啟把信件印到 log：由設定建立的寄信服務是 null
+    const config = loadConfig({ NODE_ENV: 'test', MAIL_TO_LOG: 'false', PUBLIC_ORIGIN: ORIGIN });
+    expect(createMailer(config, silentLogger)).toBeNull();
+    const google = fakeOAuth();
+    const { server, base } = await boot('sqlite::memory:', { MAIL_TO_LOG: 'false' }, { mailer: null, oauth: { google: google.provider } });
+    const c = new Client(base);
+    const guest = (await c.req('POST', '/api/session', {})).json.user;
+    expect(guest.kind).toBe('guest');
+    expect((await c.req('GET', '/api/config')).json.email).toBe(false);
+    const reg = await c.req('POST', '/api/auth/register', { email: 'a@example.com', password: 'correct horse' });
+    expect(reg.status).toBe(503);
+    expect(reg.json.error).toBe('email-disabled');
+    const reset = await c.req('POST', '/api/auth/reset-request', { email: 'a@example.com' });
+    expect(reset.status).toBe(503);
+    expect(reset.json.error).toBe('email-disabled');
+    // 訪客仍是訪客、沒有留下憑證；OAuth 照常可用
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ id: guest.id, kind: 'guest' });
+    expect(await countRows(server.ctx.db, 'credentials')).toBe(0);
+    const { state } = await startOAuth(c);
+    await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ id: guest.id, kind: 'member' });
+  });
+});
+
 describe('WebSocket 與對局', () => {
-  it('upgrade 要檢查 Origin 與 session', async () => {
+  it('[ID-08a] upgrade 要檢查 Origin 與 session', async () => {
     const { base, port } = await boot();
     const c = new Client(base);
     await expect(Socket.open(port, '')).rejects.toThrow('ws 401');
