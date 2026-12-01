@@ -1239,6 +1239,25 @@ describe('OAuth callback 的順序與 cookie 檢查（ID-03b、ID-09c、ID-04p�
     expect(decodeURIComponent(r.headers.get('location')!)).toBe(`${ORIGIN}/u/小明`);
   });
 
+  it('[ID-04p] 發起時的站內 next 超過 2048 個字元：發起照常成功；放得進交易 cookie 就導回那個路徑，放不進就回到首頁', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    // 2100 個 ASCII 字元：仍放得進交易 cookie（上限 3500），導回原路徑
+    const fits = `/rooms?x=${'a'.repeat(2100 - 9)}`;
+    // 5000 個 ASCII 字元：超過交易 cookie 的上限，導回首頁
+    const tooLong = `/rooms?x=${'a'.repeat(5000 - 9)}`;
+    for (const [next, back] of [
+      [fits, fits],
+      [tooLong, '/'],
+    ] as const) {
+      const c = new Client(base);
+      const { res, state } = await startOAuth(c, 'google', { next });
+      expect(setsOAuthCookie(res.headers)).toBe(true);
+      const r = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+      expect(r.headers.get('location'), `${next.length}`).toBe(`${ORIGIN}${back}`);
+    }
+  });
+
   it('交易 cookie 的格式不合法（state 或 verifier 不是非空字串、mode 不是 login／bind、不是物件）時導回 state 錯誤，不向 provider 換取', async () => {
     const google = fakeOAuth();
     const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });

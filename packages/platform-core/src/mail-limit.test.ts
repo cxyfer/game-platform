@@ -67,14 +67,17 @@ describe('帳號信件上限的元件（design Decision 9）', () => {
     expect(rl.allow('1.1.1.1', 'victim@gmail.com', 'reset')).toBe(true);
   });
 
-  it('信箱層：不論位址，每 24 小時 20 封', () => {
+  it('[ID-09e] 信箱層：不論位址，每 24 小時 20 封；窗口結束前一分鐘仍擋下', () => {
     const { clock, rl } = limiter();
     const out: boolean[] = [];
     for (let i = 0; i < 30; i++) out.push(rl.allow(`10.0.0.${i}`, 'a@example.com', 'reset'));
     expect(out.filter(Boolean)).toHaveLength(20);
     expect(out.slice(0, 20).every(Boolean)).toBe(true);
     expect(rl.allow('10.0.1.1', 'a@example.com', 'verify')).toBe(true);
-    clock.t += DAY;
+    // 窗口短於 24 小時時這裡會放行
+    clock.t += DAY - MIN;
+    expect(rl.allow('10.0.1.3', 'a@example.com', 'reset')).toBe(false);
+    clock.t += MIN;
     expect(rl.allow('10.0.1.2', 'a@example.com', 'reset')).toBe(true);
   });
 
