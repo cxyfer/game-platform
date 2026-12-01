@@ -250,6 +250,19 @@ export const credentialsBody = z.strictObject({
   password: z.string().min(8).max(128),
 });
 
+/**
+ * 發起 OAuth（ID-08b）：`mode` 省略時是登入；`next` 是登入成功後要導回的路徑，callback 依 ID-04p 檢查。
+ * 回應是 {@link OAuthStartResponse}，前端拿到網址後自行前往 provider。
+ */
+export const oauthStartBody = z.strictObject({
+  mode: z.literal('bind').optional(),
+  next: z.string().max(2048).optional(),
+});
+
+export interface OAuthStartResponse {
+  url: string;
+}
+
 export const createRoomBody = z.strictObject({ settings: roomSettings });
 
 export const reportBody = z.strictObject({

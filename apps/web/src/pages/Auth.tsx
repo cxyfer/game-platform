@@ -4,6 +4,7 @@ import { Button, DecoRule, Field, Panel, TextInput } from '@platform/ui-kit';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
+import { useOAuthStart, type OAuthProviderId } from '../lib/oauth';
 import { realtime } from '../lib/realtime';
 import { Link, navigate, useLocation } from '../lib/router';
 import { refreshMe, sessionChanged } from '../state/session';
@@ -21,22 +22,25 @@ function AuthShell({ title, children }: { title: string; children: ReactNode }) 
   );
 }
 
-function OAuthButtons() {
+/** Google／Discord 登入按鈕；`next` 隨發起的 POST 送出，OAuth 登入成功後導回（ID-04p） */
+function OAuthButtons({ next }: { next?: string }) {
   const t = useT();
   const config = useStore((s) => s.config)!;
+  const { busy, start } = useOAuthStart((e) => toast(t(errKey(e)), 'error'));
   if (!config.oauth.google && !config.oauth.discord) return null;
+  const go = (p: OAuthProviderId) => start(p, { next });
   return (
     <>
       <div className="auth__oauth">
         {config.oauth.google && (
-          <a className="uk-btn uk-btn--secondary uk-btn--md" href="/api/auth/oauth/google">
+          <Button variant="secondary" busy={busy === 'google'} disabled={busy !== null} onClick={() => void go('google')}>
             {t('auth.google')}
-          </a>
+          </Button>
         )}
         {config.oauth.discord && (
-          <a className="uk-btn uk-btn--secondary uk-btn--md" href="/api/auth/oauth/discord">
+          <Button variant="secondary" busy={busy === 'discord'} disabled={busy !== null} onClick={() => void go('discord')}>
             {t('auth.discord')}
-          </a>
+          </Button>
         )}
       </div>
       <div className="auth__or">
@@ -88,7 +92,7 @@ export function Login() {
   return (
     <AuthShell title={t('auth.login')}>
       {oauthErr && <p className="form-error">{t(`platform.err.${oauthErr}`)}</p>}
-      <OAuthButtons />
+      <OAuthButtons next={next} />
       {/* 沒設定寄信時仍可用既有的 Email＋密碼登入 */}
       <form onSubmit={f.onSubmit} className="form">
         <Field label={t('auth.email')}>{(id) => <TextInput id={id} type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>

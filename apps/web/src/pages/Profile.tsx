@@ -5,6 +5,7 @@ import { PlayerFieldsForm } from '../components/PlayerFieldsForm';
 import { formatGameStat } from '../games';
 import { useLocale, useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
+import { useOAuthStart, type OAuthProviderId } from '../lib/oauth';
 import { Link, navigate, useLocation } from '../lib/router';
 import { setState, toast, useStore } from '../state/store';
 
@@ -174,6 +175,9 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
   const [err, setErr] = useState<string | null>(null);
   const fail = (e: unknown) => toast(t(e instanceof ApiError ? e.messageKey : 'platform.err.internal'), 'error');
   const has = (c: 'password' | 'google' | 'discord') => me.credentials.includes(c);
+  // 綁定 Google／Discord：以 POST 發起 OAuth 後前往 provider（ID-08b）
+  const { busy: binding, start } = useOAuthStart(fail);
+  const bind = (p: OAuthProviderId) => start(p, { mode: 'bind' });
 
   const rename = async () => {
     setErr(null);
@@ -209,9 +213,9 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
             {has('google') ? (
               <Badge tone="ok">{t('profile.bound')}</Badge>
             ) : (
-              <a className="uk-btn uk-btn--sm" href="/api/auth/oauth/google?mode=bind">
+              <Button size="sm" busy={binding === 'google'} disabled={binding !== null} onClick={() => void bind('google')}>
                 {t('profile.bindGoogle')}
-              </a>
+              </Button>
             )}
           </li>
         )}
@@ -221,9 +225,9 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
             {has('discord') ? (
               <Badge tone="ok">{t('profile.bound')}</Badge>
             ) : (
-              <a className="uk-btn uk-btn--sm" href="/api/auth/oauth/discord?mode=bind">
+              <Button size="sm" busy={binding === 'discord'} disabled={binding !== null} onClick={() => void bind('discord')}>
                 {t('profile.bindDiscord')}
-              </a>
+              </Button>
             )}
           </li>
         )}

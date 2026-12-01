@@ -467,12 +467,19 @@ function fakeOAuth(who: { subject: string; displayName: string | null } = { subj
   return { provider, calls };
 }
 
-/** 發起 OAuth，回傳 provider 授權網址上的 state（OAuth 交易 cookie 由 Client 的 cookie 罐保存） */
-async function startOAuth(client: Client, provider = 'google') {
-  const r = await client.req('GET', `/api/auth/oauth/${provider}`);
-  const url = new URL(r.headers.get('location')!);
+/**
+ * 發起 OAuth（ID-08b：POST，回傳 `{ url }`），回傳 provider 授權網址上的 state（OAuth 交易 cookie 由 Client 的 cookie 罐保存）。
+ * `body` 是發起的參數 `{ mode?: 'bind', next?: string }`
+ */
+async function startOAuth(client: Client, provider = 'google', body: { mode?: 'bind'; next?: string } = {}) {
+  const r = await client.req('POST', `/api/auth/oauth/${provider}`, body);
+  if (r.status !== 200) throw new Error(`oauth start ${r.status} ${JSON.stringify(r.json)}`);
+  const url = new URL(r.json.url);
   return { res: r, url, state: url.searchParams.get('state')! };
 }
+
+/** 回應是否設定了（非清除的）OAuth 交易 cookie */
+const setsOAuthCookie = (headers: Headers) => headers.getSetCookie().some((x) => x.startsWith('fp_oauth=') && !/max-age=0/i.test(x));
 
 const countRows = async (db: PlatformServer['ctx']['db'], table: 'users' | 'credentials' | 'sessions') =>
   Number((await db.selectFrom(table).select(sql<number>`count(*)`.as('n')).executeTakeFirstOrThrow()).n);
@@ -533,10 +540,10 @@ describe('身分的既有行為（ID-01～ID-10，harden-login A1）', () => {
     const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
     const c = new Client(base);
     expect((await c.req('GET', '/api/config')).json.oauth).toEqual({ google: true, discord: false });
-    expect((await c.req('GET', '/api/auth/oauth/discord')).status).toBe(404);
-    const started = await c.req('GET', '/api/auth/oauth/google');
-    expect(started.status).toBe(302);
-    expect(started.headers.get('location')).toContain('https://accounts.example/authorize');
+    expect((await c.req('POST', '/api/auth/oauth/discord', {})).status).toBe(404);
+    const started = await c.req('POST', '/api/auth/oauth/google', {});
+    expect(started.status).toBe(200);
+    expect(started.json.url).toContain('https://accounts.example/authorize');
   });
 
   it('[ID-03a] OAuth 登入只取穩定 id 與顯示名稱：訪客升級為會員並採用顯示名稱，之後以同一個 id 登入回到同一位使用者', async () => {
@@ -680,6 +687,57 @@ describe('身分的既有行為（ID-01～ID-10，harden-login A1）', () => {
     expect(await name()).toBe(before);
     // 允許的 Origin 照常運作
     expect((await client.req('PATCH', '/api/me', { name: '範例牌局玩家' })).status).toBe(200);
+  });
+
+  it('[ID-08b] 跨站發起 OAuth：其他網站或沒有 Origin 的 POST、以及舊的 GET 都被拒絕，沒有授權網址、沒有 OAuth 交易 cookie，也沒有建立使用者', async () => {
+    const google = fakeOAuth();
+    const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    for (const origin of ['https://evil.example', null]) {
+      const c = new Client(base);
+      const r = await c.req('POST', '/api/auth/oauth/google', {}, origin);
+      expect(r.status).toBe(403);
+      expect(r.json.error).toBe('bad-origin');
+      expect(r.json.url).toBeUndefined();
+      expect(r.headers.get('location')).toBeNull();
+      expect(setsOAuthCookie(r.headers)).toBe(false);
+    }
+    for (const path of ['/api/auth/oauth/google', '/api/auth/oauth/google?mode=bind']) {
+      const r = await new Client(base).req('GET', path);
+      expect(r.status).toBe(404);
+      expect(r.headers.get('location')).toBeNull();
+      expect(r.json.url).toBeUndefined();
+      expect(setsOAuthCookie(r.headers)).toBe(false);
+    }
+    expect(await countRows(server.ctx.db, 'users')).toBe(0);
+  });
+
+  it('[ID-08b] 平台頁面發起 OAuth：允許的 Origin 的 POST 回傳 provider 授權網址，並設定 OAuth 交易 cookie', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const c = new Client(base);
+    await c.req('POST', '/api/session', {});
+    const r = await c.req('POST', '/api/auth/oauth/google', {});
+    expect(r.status).toBe(200);
+    expect(r.headers.get('location')).toBeNull();
+    const url = new URL(r.json.url);
+    expect(url.origin + url.pathname).toBe('https://accounts.example/authorize');
+    expect(url.searchParams.get('state')).toBeTruthy();
+    const cookie = r.headers.getSetCookie().find((x) => x.startsWith('fp_oauth='))!;
+    expect(cookie).toMatch(/;\s*HttpOnly/i);
+    expect(cookie).toMatch(/;\s*SameSite=Lax/i);
+    // 綁定模式一樣以 POST 發起
+    const bind = await c.req('POST', '/api/auth/oauth/google', { mode: 'bind' });
+    expect(bind.status).toBe(200);
+    expect(setsOAuthCookie(bind.headers)).toBe(true);
+  });
+
+  it('OAuth 發起的參數不合法（未知的 mode）時回 bad-request，不建立使用者也不設定 OAuth 交易 cookie', async () => {
+    const google = fakeOAuth();
+    const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const r = await new Client(base).req('POST', '/api/auth/oauth/google', { mode: 'steal' });
+    expect(r.status).toBe(400);
+    expect(setsOAuthCookie(r.headers)).toBe(false);
+    expect(await countRows(server.ctx.db, 'users')).toBe(0);
   });
 
   it('[ID-09] 認證端點依用戶端位址限流：同一位址用不同 Email 用完登入額度後，再送一次回傳 429（重設請求同樣被擋）', async () => {

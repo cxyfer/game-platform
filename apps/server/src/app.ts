@@ -53,7 +53,8 @@ import {
   type PasswordHasher,
   type UserRow,
 } from '@platform/core';
-import { createRoomBody, credentialsBody, id as idSchema, patchMeBody, reportBody, type PublicConfig, type ServerMsg } from '@platform/protocol';
+import { createRoomBody, credentialsBody, id as idSchema, oauthStartBody, patchMeBody, reportBody, type OAuthStartResponse, type PublicConfig, type ServerMsg } from '@platform/protocol';
+import { safeNextPath } from '@platform/protocol/next';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -321,6 +322,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   const SID = config.secureCookies ? '__Host-fp_sid' : 'fp_sid';
   const OAUTH_COOKIE = config.secureCookies ? '__Host-fp_oauth' : 'fp_oauth';
+  /** OAuth 交易 cookie 裡 next 的長度上限：URI 編碼後最多約 3 倍，加上 state、verifier 仍在瀏覽器的 4 KB 上限內 */
+  const OAUTH_NEXT_MAX = 1024;
   const scaled = (n: number) => Math.max(1, Math.round(n * env.RATE_LIMIT_SCALE));
   const authLimit = new RateLimiter(scaled(20), 60_000, clock);
   const guestLimit = new RateLimiter(scaled(20), 60_000, clock);
@@ -640,9 +643,18 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     return p;
   };
 
-  app.get('/api/auth/oauth/:provider', async (c) => {
+  /**
+   * 發起 OAuth（ID-08b，design Decision 8）：會改變狀態的 POST，經過上面的 Origin 檢查（ID-08）；舊的 GET 不再提供，落到 404。
+   * 回傳 provider 的授權網址，由前端以 window.location 前往（不用表單，避免 CSP form-action 擋下轉往 provider 的轉址）。
+   * 順序：provider → body → 建立訪客 → 交易 cookie；任何一步被拒都不會留下 cookie。
+   */
+  app.post('/api/auth/oauth/:provider', async (c) => {
     const p = providerOf(c);
-    const mode = c.req.query('mode') === 'bind' ? 'bind' : 'login';
+    const b = await body(c, oauthStartBody);
+    const mode = b.mode === 'bind' ? 'bind' : 'login';
+    // next 先依 ID-04p 檢查再存進 cookie（callback 會再檢查一次）；過長時當成首頁，避免 cookie 超過瀏覽器上限被丟掉
+    const nextPath = safeNextPath(b.next);
+    const next = nextPath.length <= OAUTH_NEXT_MAX ? nextPath : '/';
     if (!c.get('user')) {
       limit(guestLimit, ipOf(c));
       const g = await identity.createGuest();
@@ -650,14 +662,15 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     }
     const state = generateState();
     const verifier = generateCodeVerifier();
-    setCookie(c, OAUTH_COOKIE, JSON.stringify({ state, verifier, p, mode }), {
+    setCookie(c, OAUTH_COOKIE, JSON.stringify({ state, verifier, p, mode, next }), {
       httpOnly: true,
       secure: config.secureCookies,
       sameSite: 'Lax',
       path: '/',
       maxAge: 600,
     });
-    return c.redirect(oauth[p]!.authorizationURL(state, verifier).toString());
+    const res: OAuthStartResponse = { url: oauth[p]!.authorizationURL(state, verifier).toString() };
+    return c.json(res);
   });
 
   app.get('/api/auth/oauth/:provider/callback', async (c) => {
