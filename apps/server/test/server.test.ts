@@ -1656,6 +1656,58 @@ describe('session 失效時關閉即時連線（ID-07c、ID-07d，harden-login C
     s3.close();
   });
 
+  /** 等 promise 完成，超過 ms 毫秒就回 'timeout' */
+  const within = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))]);
+
+  it('[ID-07c] 不回送 close frame 的用戶端：撤銷後從同一條連線送出的 room.join 不被處理，連線在數秒內被強制關閉', async () => {
+    const { base, port, mailer } = await boot();
+    const { client: victim, guest, email, password } = await verifiedEmailMember(base, mailer, { email: 'stolen@example.com' });
+    const attacker = new Client(base);
+    expect((await attacker.req('POST', '/api/auth/login', { email, password })).status).toBe(200);
+    // 第三者開房並觀察房間狀態
+    const host = new Client(base);
+    await host.req('POST', '/api/session', {});
+    const room = (await host.req('POST', '/api/rooms', { settings })).json;
+    const hs = await Socket.open(port, host.cookie);
+    await hs.wait('welcome');
+    hs.send({ type: 'room.join', roomId: room.roomId });
+    await hs.wait('room.state');
+    const as = await Socket.open(port, attacker.cookie);
+    await as.wait('welcome');
+    // 不合作的用戶端：收到 close frame 時不回送，連線在它這一端維持 OPEN
+    let gotClose = false;
+    as.ws.close = () => void (gotClose = true);
+    expect((await victim.req('POST', '/api/auth/logout-others', {})).status).toBe(200);
+    for (let i = 0; i < 50 && !gotClose; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(gotClose).toBe(true);
+    // 寬限期內送出指令：伺服器不再轉給 hub，房主看不到受害者的身分加入
+    const before = hs.msgs.length;
+    as.send({ type: 'room.join', roomId: room.roomId, as: 'player' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(hs.msgs.slice(before).filter((m) => m.type === 'room.state' && JSON.stringify(m).includes(guest.id))).toEqual([]);
+    // 不等 30 秒的 closeTimeout：伺服器在寬限期後強制關閉
+    expect(await within(as.closed, 3000)).not.toBe('timeout');
+    hs.close();
+  });
+
+  it('[ID-07c] upgrade 查完 session、登記連線之前 session 被撤銷：連線建立後立即以 4001 關閉，不等定期檢查', async () => {
+    const { server, base, port } = await boot();
+    const c = new Client(base);
+    await c.req('POST', '/api/session', {});
+    const sid = decodeURIComponent(c.cookie.match(/fp_sid=([^;]+)/)![1]!);
+    const identity = server.ctx.identity;
+    const original = identity.userBySession.bind(identity);
+    // 只攔截下一次查詢（upgrade 的那一次）：查到有效使用者之後、回傳之前把 session 刪掉，模擬撤銷剛好落在這段期間
+    identity.userBySession = async (t) => {
+      identity.userBySession = original;
+      const u = await original(t);
+      if (t === sid) await identity.logout(sid);
+      return u;
+    };
+    const s = await Socket.open(port, c.cookie);
+    expect(await within(s.closed, 3000)).toEqual(SESSION_ENDED);
+  });
+
   it('[ID-07d] session 到期：時間再經過 60 秒後，以它建立的即時連線已以 4001 關閉', async () => {
     const clock = new FakeClock();
     const { server, base, port } = await boot('sqlite::memory:', {}, { clock });

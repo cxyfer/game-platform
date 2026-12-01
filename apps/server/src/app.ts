@@ -163,6 +163,8 @@ const SESSION_CHECK_MS = 30_000;
 /** session 失效時關閉即時連線的代碼與原因（ID-07c、ID-07d） */
 const SESSION_ENDED_CODE = 4001;
 const SESSION_ENDED_REASON = 'session-ended';
+/** 以 4001 關閉後等用戶端回送 close frame 的寬限期；過了就強制中斷（ID-07c） */
+const SESSION_ENDED_GRACE_MS = 1000;
 const MAX_BUFFERED = 4 * 1024 * 1024;
 
 function readJsonFile(path: string, log: Logger): unknown {
@@ -271,6 +273,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   // ─── 即時連線與 session 的對照（design Decision 7）───
 
+  /** session 已被撤銷、以 4001 關閉中的連線：之後收到或排在佇列裡的訊息都不轉給 hub（ID-07c） */
+  const revoked = new WeakSet<WebSocket>();
   /** 每條即時連線建立時的 session 雜湊與使用者 */
   const wsSession = new Map<WebSocket, { hash: string; userId: string }>();
   /** session 雜湊 → 以它建立的連線（同一瀏覽器的多個分頁共用一個 session） */
@@ -300,11 +304,21 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     removeFrom(bySession, info.hash, ws);
     removeFrom(byUser, info.userId, ws);
   }
-  /** 以 4001 `session-ended` 關閉；先移出對照，同一條連線不會被關兩次 */
+  /**
+   * 以 4001 `session-ended` 關閉；先移出對照，同一條連線不會被關兩次。移出對照後 message handler 就不再把訊息轉給 hub。
+   * close() 只送出 close frame、等對方回送（預設最多 30 秒）；持有被撤銷 session 的用戶端不一定配合，
+   * 所以寬限期過後仍未關閉就強制 terminate（ID-07c）。計時器用真實時間並 unref，不擋住行程結束。
+   */
   function endSession(sockets: Iterable<WebSocket>) {
     for (const ws of [...sockets]) {
       untrackSession(ws);
-      if (ws.readyState === ws.CONNECTING || ws.readyState === ws.OPEN) ws.close(SESSION_ENDED_CODE, SESSION_ENDED_REASON);
+      revoked.add(ws);
+      if (ws.readyState === ws.CONNECTING || ws.readyState === ws.OPEN) {
+        ws.close(SESSION_ENDED_CODE, SESSION_ENDED_REASON);
+        setTimeout(() => {
+          if (ws.readyState !== ws.CLOSED) ws.terminate();
+        }, SESSION_ENDED_GRACE_MS).unref();
+      }
     }
   }
   /** 登出（ID-07c）：這個 session 的所有連線，包含同一瀏覽器的其他分頁 */
@@ -983,7 +997,18 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       const sid = parseCookies(req.headers.cookie)[SID];
       const user = await identity.userBySession(sid);
       if (!user || user.banned_at) return refuse(socket, 401);
-      wss.handleUpgrade(req, socket, head, (ws) => attach(ws, user, sha256(sid!)));
+      const hash = sha256(sid!);
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        attach(ws, user, hash);
+        // 登記之後再查一次 session（ID-07c）：撤銷若落在上面的查詢與登記之間，sessionEnded 等找不到這條連線。
+        // 撤銷的 DELETE 一定在 endSession 之前提交：endSession 先執行時這次複查看得到刪除；後執行時連線已在對照裡，由它關閉
+        void identity
+          .liveSessionHashes([hash])
+          .then((live) => {
+            if (!stopping && !live.has(hash) && wsSession.has(ws)) endSession([ws]);
+          })
+          .catch((e) => log.error('ws session recheck failed', { error: String(e) }));
+      });
     })().catch((e) => {
       log.error('ws upgrade failed', { error: String(e) });
       refuse(socket, 500);
@@ -1011,10 +1036,13 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     let chain: Promise<void> = hub.open(conn).catch((e) => log.error('ws open failed', { error: String(e) }));
     ws.on('pong', () => alive.set(ws, clock.now()));
     ws.on('message', (data, isBinary) => {
+      // 已撤銷（移出對照）或關閉中的連線不再轉給 hub（ID-07c）：不配合關閉的用戶端在寬限期內送的指令一律丟掉
+      if (ws.readyState !== ws.OPEN || !wsSession.has(ws)) return;
       alive.set(ws, clock.now());
       if (isBinary) return void ws.close(1003, 'text only');
       const raw = data.toString();
-      chain = chain.then(() => hub.message(conn, raw)).catch((e) => log.error('ws message failed', { error: String(e) }));
+      // 撤銷前排進佇列、撤銷後才輪到的訊息也丟掉（一般的關閉不影響，已排入的訊息照常處理）
+      chain = chain.then(() => (revoked.has(ws) ? undefined : hub.message(conn, raw))).catch((e) => log.error('ws message failed', { error: String(e) }));
     });
     ws.on('close', () => {
       alive.delete(ws);
