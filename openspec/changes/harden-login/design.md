@@ -144,13 +144,13 @@ SQLite 只有一條連線，交易期間所有查詢都在排隊；Postgres 則�
    - 複製了申請前 cookie 的人因此失去 session，重新申請時回 401（ID-04f 的第二個情境）。他的請求即使已通過 session 檢查、正在雜湊（例如壓住 body 等受害者先申請），輪換時也刪不到舊 session，同樣回 401。
    - token 綁的是使用者，不是 session：輪換不會讓已寄出的連結失效。上一版曾綁 session，複審發現冷卻中再按一次申請就會讓連結永遠無法使用，所以改回綁使用者。
    - 只綁使用者仍擋得住複製 cookie 的攻擊：攻擊者若在申請後才複製到 cookie 並重新申請，那次申請會輪換 session，受害者的瀏覽器失去該使用者，之後開啟任何連結都是 `verify-wrong-user`。
-5. 套用帳號信件上限（Decision 9 的兩層：申請者層與信箱層；用途：驗證信，`register` 與 `verify` 共用額度）：
-   - **超過時：** 不作廢舊的申請、不建立新的。被抑制的再次申請沿用先前申請的 Email 與密碼。回應的狀態碼與格式照常，`pendingEmail` 是仍有效的申請，沒有就是 `null`；這個差異列在 Risks。
-   - **通過時：** 在交易內依序執行：
-     1. 以 `UPDATE users SET auth_epoch = auth_epoch WHERE id = ?` 鎖住使用者列，重查第 1、2 步，再做第 4 步的條件式輪換。
-     2. 套用上限（擋下時只輪換，交易照常 commit）。
-     3. 把這位使用者先前尚未使用的 `register` token 標成已使用（ID-04r）。
-     4. 寫入新的 `register` token，內容是 Email 與密碼雜湊，24 小時到期。
+5. 在一個交易內依序執行（不論上限是否擋下）：
+   1. 以 `UPDATE users SET auth_epoch = auth_epoch WHERE id = ?` 鎖住使用者列，重查第 1、2 步，再做第 4 步的條件式輪換。
+   2. 套用帳號信件上限（Decision 9 的兩層：申請者層與信箱層；用途：驗證信，`register` 與 `verify` 共用額度）。
+      - **超過時：** 只輪換，交易照常 commit；不作廢舊的申請、不建立新的。被抑制的再次申請沿用先前申請的 Email 與密碼。回應的狀態碼與格式照常，`pendingEmail` 是仍有效的申請，沒有就是 `null`；這個差異列在 Risks。
+      - **通過時：** 繼續下面兩步。
+   3. 把這位使用者先前尚未使用的 `register` token 標成已使用（ID-04r）。
+   4. 寫入新的 `register` token，內容是 Email 與密碼雜湊，24 小時到期。
    - **鎖的順序：** 所有寫入 `register` token、完成驗證、重設與 OAuth 綁定的路徑，都先依 user id 由小到大鎖住所有會被修改的使用者列，再碰 `email_tokens` 與 `credentials`；交易只修改已鎖住的使用者自己的 token 與憑證列，不碰其他使用者的。這讓並發的申請與重寄串行，也避免 Postgres 因取鎖順序相反而死結。
 6. commit 之後寄驗證信。
 7. 使用者的種類不變。註冊頁送出成功後切換成「等待驗證」狀態，顯示「請到信箱開啟驗證連結；若沒收到，稍後可以重寄」：
