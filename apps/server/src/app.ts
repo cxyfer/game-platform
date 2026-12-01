@@ -37,6 +37,7 @@ import {
   publicUser,
   purgeOldMatches,
   RateLimiter,
+  rateLimitKey,
   realClock,
   replayOf,
   SeedCipher,
@@ -62,6 +63,7 @@ import { sql } from 'kysely';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { z, type ZodType } from 'zod';
 import { WorkerBotPool } from './bot-pool';
+import { clientIp } from './client-ip';
 import type { Config } from './config';
 import { openDb } from './db';
 import { buildRegistry, loadGames, type LoadedGame } from './games';
@@ -259,6 +261,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     const q = db.updateTable('users').set({ role: 'user' }).where('role', '=', 'admin');
     await (hasAdminSettings ? q.where('id', 'not in', adminUserIds()) : q).execute();
   }
+  if (env.TRUST_PROXY) log.info('trusting reverse proxy: client address is the TRUSTED_PROXY_HOPS-th X-Forwarded-For entry from the right', { hops: env.TRUSTED_PROXY_HOPS });
   if (config.adminEmails.length && !mailer) log.warn('ADMIN_EMAILS 在沒有寄信設定時無法生效（Email 無法驗證）');
   await grantAdmins();
   await demoteAdmins();
@@ -354,15 +357,11 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const fail = (c: C, status: number, code: string) =>
     c.json({ error: code, messageKey: `platform.err.${code}` }, status as 400);
 
-  const clientIp = (headers: Record<string, string | string[] | undefined>, remote: string | undefined) => {
-    if (env.TRUST_PROXY) {
-      const xf = headers['x-forwarded-for'];
-      const first = (Array.isArray(xf) ? xf[0] : xf)?.split(',')[0]?.trim();
-      if (first) return first;
-    }
-    return remote ?? 'unknown';
-  };
-  const ipOf = (c: C) => clientIp(c.env.incoming.headers, c.env.incoming.socket.remoteAddress);
+  const proxyTrust = { trustProxy: env.TRUST_PROXY, hops: env.TRUSTED_PROXY_HOPS };
+  /** 完整的用戶端位址（ID-09b），log 用它 */
+  const ipOf = (c: C) => clientIp(c.env.incoming.headers, c.env.incoming.socket.remoteAddress, proxyTrust);
+  /** 以位址為鍵的限流都用這個鍵（ID-09g：IPv6 取 /64、IPv4-mapped 轉回 IPv4） */
+  const ipKeyOf = (c: C) => rateLimitKey(ipOf(c));
 
   async function body<T>(c: C, schema: ZodType<T>): Promise<T> {
     const raw = await c.req.json().catch(() => undefined);
@@ -512,7 +511,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.post('/api/session', async (c) => {
     let user = c.get('user');
     if (!user) {
-      limit(guestLimit, ipOf(c));
+      limit(guestLimit, ipKeyOf(c));
       const locale = c.req.header('accept-language')?.toLowerCase().startsWith('en') ? 'en' : 'zh-TW';
       user = await identity.createGuest(locale);
       const t = await identity.createSession(user.id, c.req.header('user-agent') ?? null);
@@ -542,7 +541,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
    */
   app.post('/api/auth/register', async (c) => {
     const u = need(c);
-    limit(authLimit, ipOf(c));
+    limit(authLimit, ipKeyOf(c));
     const b = await body(c, credentialsBody);
     // C5（design Decision 9）：在這裡傳入 mailGate，依用戶端位址與信箱套用帳號信件上限
     await identity.register(u, b.email, b.password, { rotateSession: () => rotate(c, u.id) });
@@ -551,10 +550,11 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   });
 
   app.post('/api/auth/login', async (c) => {
-    const ip = ipOf(c);
-    limit(authLimit, ip);
+    const ipKey = ipKeyOf(c);
+    limit(authLimit, ipKey);
     const b = await body(c, credentialsBody);
-    const key = `${ip}|${b.email.trim().toLowerCase()}`;
+    // ID-09a 的延遲也以同一個限流鍵計算：同一個 /64 內換位址不會重置延遲
+    const key = `${ipKey}|${b.email.trim().toLowerCase()}`;
     // 連續失敗時逐步增加延遲（P-ID-09）
     const delay = throttle.delayMs(key);
     if (delay > 0) await new Promise((r) => setTimeout(r, delay));
@@ -612,21 +612,21 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   /** 重寄驗證信：申請中的註冊（ID-04r）或升級前留下的未驗證憑證 */
   app.post('/api/auth/resend', async (c) => {
     const u = need(c);
-    limit(authLimit, ipOf(c));
+    limit(authLimit, ipKeyOf(c));
     // C5（design Decision 9）：在這裡傳入 mailGate
     await identity.resendVerification(u.id);
     return c.json({ ok: true });
   });
 
   app.post('/api/auth/reset-request', async (c) => {
-    limit(authLimit, ipOf(c));
+    limit(authLimit, ipKeyOf(c));
     const { email } = await body(c, z.strictObject({ email: z.email().max(254) }));
     await identity.requestReset(email);
     return c.json({ ok: true });
   });
 
   app.post('/api/auth/reset', async (c) => {
-    limit(authLimit, ipOf(c));
+    limit(authLimit, ipKeyOf(c));
     const b = await body(c, z.strictObject({ token: z.string().min(10).max(200), password: credentialsBody.shape.password }));
     const userId = await identity.resetPassword(b.token, b.password);
     // commit 之後（design Decision 4 第 7 步）：關閉他所有的即時連線，並執行管理員的單向授予（重設也證明了信箱，Decision 10）
@@ -676,7 +676,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     const b = await body(c, oauthStartBody);
     const mode = b.mode === 'bind' ? 'bind' : 'login';
     if (!c.get('user')) {
-      limit(guestLimit, ipOf(c));
+      limit(guestLimit, ipKeyOf(c));
       const g = await identity.createGuest();
       setSession(c, await identity.createSession(g.id, c.req.header('user-agent') ?? null));
     }
@@ -724,7 +724,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     deleteCookie(c, OAUTH_COOKIE, { path: '/', secure: config.secureCookies });
     const back = (path: string) => c.redirect(`${env.PUBLIC_ORIGIN}${path}`);
     // 1. 限流：用 allow() 而不是 limit()，超過時導回登入頁而不是回 JSON 的 429
-    if (!authLimit.allow(ipOf(c))) return back('/login?error=rate-limited');
+    if (!authLimit.allow(ipKeyOf(c))) return back('/login?error=rate-limited');
     // 2. cookie 與 state
     const saved = parseOAuthCookie(raw);
     const code = c.req.query('code');
@@ -955,7 +955,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       // WebSocket upgrade 要檢查 Origin 和 session（P-ID-08）
       const origin = req.headers.origin;
       if (!origin || !config.allowedOrigins.has(origin)) return refuse(socket, 403);
-      if (!wsLimit.allow(clientIp(req.headers, req.socket.remoteAddress))) return refuse(socket, 429);
+      if (!wsLimit.allow(rateLimitKey(clientIp(req.headers, req.socket.remoteAddress, proxyTrust)))) return refuse(socket, 429);
       const sid = parseCookies(req.headers.cookie)[SID];
       const user = await identity.userBySession(sid);
       if (!user || user.banned_at) return refuse(socket, 401);

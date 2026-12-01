@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createPlatformServer, type PlatformServer } from '../src/app';
 import { WorkerBotPool } from '../src/bot-pool';
+import { clientIp } from '../src/client-ip';
 import { loadConfig } from '../src/config';
 import { createOAuthProviders, type OAuthProvider } from '../src/oauth';
 import { createMailer } from '../src/services';
@@ -79,8 +80,8 @@ async function boot(dbUrl = 'sqlite::memory:', extra: Record<string, string> = {
 class Client {
   cookie = '';
   constructor(private base: string) {}
-  async req(method: string, path: string, body?: unknown, origin: string | null = ORIGIN) {
-    const headers: Record<string, string> = { cookie: this.cookie };
+  async req(method: string, path: string, body?: unknown, origin: string | null = ORIGIN, extraHeaders: Record<string, string> = {}) {
+    const headers: Record<string, string> = { cookie: this.cookie, ...extraHeaders };
     if (origin) headers.origin = origin;
     if (body !== undefined) headers['content-type'] = 'application/json';
     const res = await fetch(this.base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: 'manual' });
@@ -1233,6 +1234,115 @@ describe('管理員同步（ID-12、ID-12a、ID-12b，harden-login B6）', () =>
     const again = new Client(second.base);
     again.cookie = client.cookie;
     expect(await adminStatus(again)).toBe(403);
+  });
+});
+
+describe('反向代理後的用戶端位址與限流鍵（ID-09b、ID-09g，harden-login C6）', () => {
+  let seq = 0;
+  /** 以指定的 X-Forwarded-For 送一次登入；每次用不同 Email，避開 ID-09a 的延遲。不給 xff 就不帶這個標頭 */
+  const loginFrom = async (base: string, xff?: string) =>
+    (await new Client(base).req('POST', '/api/auth/login', { email: `c6-${seq++}@example.com`, password: 'wrong password' }, ORIGIN, xff === undefined ? {} : { 'x-forwarded-for': xff })).status;
+  /** 用完 ID-09 的登入額度（預設每分鐘 20 次），每次都應該是 401 */
+  const exhaust = async (base: string, xffOf: (i: number) => string | undefined) => {
+    const out: number[] = [];
+    for (let i = 0; i < 20; i++) out.push(await loginFrom(base, xffOf(i)));
+    expect(out.every((s) => s === 401)).toBe(true);
+  };
+
+  it('[ID-09b] 信任一層反向代理，用戶端自帶 X-Forwarded-For、代理附加實際來源 2.2.2.2：每次換一個自帶的位址也無法重置額度，限流以 2.2.2.2 計算', async () => {
+    const { base } = await boot('sqlite::memory:', { TRUST_PROXY: 'true' });
+    await exhaust(base, (i) => `1.1.1.${i}, 2.2.2.2`);
+    expect(await loginFrom(base, '1.1.1.200, 2.2.2.2')).toBe(429);
+    expect(await loginFrom(base, '2.2.2.2')).toBe(429);
+    // 同樣自帶 1.1.1.1、實際來源不同的用戶端不受影響：鍵是代理附加的位址，不是連線來源也不是自帶的值
+    expect(await loginFrom(base, '1.1.1.1, 3.3.3.3')).toBe(401);
+  });
+
+  it('[ID-09b] 信任兩層反向代理，但請求的 X-Forwarded-For 只有一個位址：限流以連線的來源位址計算', async () => {
+    const { base } = await boot('sqlite::memory:', { TRUST_PROXY: 'true', TRUSTED_PROXY_HOPS: '2' });
+    // 每次換一個位址，但都只有一個：全部算在連線來源（127.0.0.1）
+    await exhaust(base, (i) => `9.9.9.${i}`);
+    expect(await loginFrom(base, '8.8.8.8')).toBe(429);
+    expect(await loginFrom(base)).toBe(429);
+    // 位址數足夠時取由右往左第 2 個，不受連線來源的額度影響
+    expect(await loginFrom(base, '7.7.7.7, 10.0.0.1')).toBe(401);
+  });
+
+  it('[ID-09g] 信任一層反向代理，2001:db8:1:2::1 已用完 ID-09 的額度：同一個 /64 的 2001:db8:1:2::ffff 回傳 429，另一個 /64 的 2001:db8:1:3::1 不受影響', async () => {
+    const { base } = await boot('sqlite::memory:', { TRUST_PROXY: 'true' });
+    await exhaust(base, () => '2001:db8:1:2::1');
+    expect(await loginFrom(base, '2001:db8:1:2::ffff')).toBe(429);
+    expect(await loginFrom(base, '2001:db8:1:3::1')).toBe(401);
+  });
+
+  it('[ID-09g] 信任一層反向代理，::ffff:1.2.3.4 已用完 ID-09 的額度：1.2.3.4 回傳 429，::ffff:1.2.3.5 不受影響', async () => {
+    const { base } = await boot('sqlite::memory:', { TRUST_PROXY: 'true' });
+    await exhaust(base, () => '::ffff:1.2.3.4');
+    expect(await loginFrom(base, '1.2.3.4')).toBe(429);
+    expect(await loginFrom(base, '::ffff:1.2.3.5')).toBe(401);
+  });
+
+  it('訪客建立與 OAuth callback 也以同一個限流鍵計算：同一個 /64 共用額度', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', { TRUST_PROXY: 'true' }, { oauth: { google: google.provider } });
+    const guest = async (xff: string) => (await new Client(base).req('POST', '/api/session', {}, ORIGIN, { 'x-forwarded-for': xff })).status;
+    for (let i = 0; i < 20; i++) expect(await guest(`2001:db8:9:9::${i + 1}`)).toBe(200);
+    expect(await guest('2001:db8:9:9::abcd')).toBe(429);
+    expect(await guest('2001:db8:9:a::1')).toBe(200);
+    const callback = async (xff: string) =>
+      (await new Client(base).req('GET', '/api/auth/oauth/google/callback?code=ok&state=x', undefined, ORIGIN, { 'x-forwarded-for': xff })).headers.get('location');
+    for (let i = 0; i < 20; i++) expect(await callback(`::ffff:5.6.7.8`)).toBe(`${ORIGIN}/login?error=oauth-state`);
+    expect(await callback('5.6.7.8')).toBe(`${ORIGIN}/login?error=rate-limited`);
+    expect(await callback('5.6.7.9')).toBe(`${ORIGIN}/login?error=oauth-state`);
+  });
+
+  it('即時連線的限流也依 X-Forwarded-For 由右往左第 N 個位址計算', async () => {
+    const { base, port } = await boot('sqlite::memory:', { TRUST_PROXY: 'true', RATE_LIMIT_SCALE: '0.1' });
+    const c = new Client(base);
+    await c.req('POST', '/api/session', {});
+    const upgrade = (xff: string) =>
+      new Promise<number>((done) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { origin: ORIGIN, cookie: c.cookie, 'x-forwarded-for': xff } });
+        ws.on('open', () => { ws.close(); done(101); });
+        ws.on('unexpected-response', (_req, res) => done(res.statusCode ?? 0));
+        ws.on('error', () => {});
+      });
+    // 預設每分鐘 30 次 × 0.1 = 3 次
+    for (let i = 0; i < 3; i++) expect(await upgrade(`1.1.1.${i}, 4.4.4.4`)).toBe(101);
+    expect(await upgrade('1.1.1.99, 4.4.4.4')).toBe(429);
+    expect(await upgrade('4.4.4.5')).toBe(101);
+  });
+
+  it('TRUSTED_PROXY_HOPS：預設 1，只接受 1～10 的整數', () => {
+    const base = { NODE_ENV: 'test', PUBLIC_ORIGIN: ORIGIN };
+    expect(loadConfig(base).env.TRUSTED_PROXY_HOPS).toBe(1);
+    expect(loadConfig({ ...base, TRUSTED_PROXY_HOPS: '10' }).env.TRUSTED_PROXY_HOPS).toBe(10);
+    for (const bad of ['0', '11', '1.5', 'two', '-1']) expect(() => loadConfig({ ...base, TRUSTED_PROXY_HOPS: bad })).toThrow(/TRUSTED_PROXY_HOPS/);
+  });
+
+  it('TRUST_PROXY=true 時，啟動 log 記一筆 info 說明信任的代理層數；沒有信任代理時不記', async () => {
+    const infos: Array<{ msg: string; data?: Record<string, unknown> }> = [];
+    const log = { ...silentLogger, info: (msg: string, data?: Record<string, unknown>) => void infos.push({ msg, data }) };
+    await boot('sqlite::memory:', { TRUST_PROXY: 'true', TRUSTED_PROXY_HOPS: '3' }, { log });
+    expect(infos.filter((x) => x.msg.includes('TRUSTED_PROXY_HOPS'))).toEqual([{ msg: expect.stringContaining('TRUSTED_PROXY_HOPS'), data: { hops: 3 } }]);
+    infos.length = 0;
+    await boot('sqlite::memory:', { TRUSTED_PROXY_HOPS: '3' }, { log });
+    expect(infos.filter((x) => x.msg.includes('TRUSTED_PROXY_HOPS'))).toEqual([]);
+  });
+
+  it('clientIp：以逗號分開、去掉空白與空值，取由右往左第 N 個；位址數不足或不信任代理時用連線來源', () => {
+    const h = (xff: string | string[] | undefined) => ({ 'x-forwarded-for': xff });
+    const trusted = (hops: number) => ({ trustProxy: true, hops });
+    expect(clientIp(h('1.1.1.1, 2.2.2.2'), '127.0.0.1', trusted(1))).toBe('2.2.2.2');
+    expect(clientIp(h('1.1.1.1, 2.2.2.2'), '127.0.0.1', trusted(2))).toBe('1.1.1.1');
+    expect(clientIp(h('1.1.1.1, 2.2.2.2'), '127.0.0.1', trusted(3))).toBe('127.0.0.1');
+    expect(clientIp(h(' 1.1.1.1 ,, 2.2.2.2 , '), '127.0.0.1', trusted(2))).toBe('1.1.1.1');
+    expect(clientIp(h(',  ,'), '127.0.0.1', trusted(1))).toBe('127.0.0.1');
+    // 多行標頭：Node 通常合併成逗號分隔，若以陣列傳入也一樣串起來
+    expect(clientIp(h(['1.1.1.1', '2.2.2.2, 3.3.3.3']), '127.0.0.1', trusted(3))).toBe('1.1.1.1');
+    expect(clientIp(h(undefined), '127.0.0.1', trusted(1))).toBe('127.0.0.1');
+    expect(clientIp(h('1.1.1.1'), '127.0.0.1', { trustProxy: false, hops: 1 })).toBe('127.0.0.1');
+    expect(clientIp(h(undefined), undefined, trusted(1))).toBe('unknown');
   });
 });
 

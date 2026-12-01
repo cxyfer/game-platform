@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 
 // ─── 時鐘（測試時可替換成假時鐘） ───
 
@@ -151,4 +152,42 @@ export const silentLogger: Logger = { info() {}, warn() {}, error() {} };
 
 export function toBase64(b: Uint8Array): string {
   return Buffer.from(b).toString('base64');
+}
+
+/**
+ * 用戶端位址轉成限流的鍵（ID-09g，design Decision 11）：所有以位址為鍵的限流共用這個函式。
+ * - IPv4 用完整位址
+ * - IPv4-mapped IPv6（`::ffff:a.b.c.d`，或十六進位的 `::ffff:0102:0304`）轉回 IPv4
+ * - 其他 IPv6 取 /64 前綴（先展開壓縮寫法，`2001:db8:1:2::1` 與 `2001:db8:1:2:0:0:0:ffff` 同一個鍵）
+ * - 不是 IP 的值（例如 `unknown`）原樣回傳
+ * 只用在鍵上；log 仍記完整位址。
+ */
+export function rateLimitKey(address: string): string {
+  const a = address.trim().toLowerCase().replace(/%.*$/, '');
+  const kind = isIP(a);
+  if (kind === 4) return a;
+  if (kind !== 6) return address;
+  const g = ipv6Groups(a);
+  if (!g) return address;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+    return [g[6]! >> 8, g[6]! & 0xff, g[7]! >> 8, g[7]! & 0xff].join('.');
+  }
+  return `${g.slice(0, 4).map((x) => x.toString(16)).join(':')}::/64`;
+}
+
+/** 把（已確認合法的）IPv6 展開成 8 個 16 位元的群組，結尾的點分 IPv4 轉成兩個群組 */
+function ipv6Groups(a: string): number[] | null {
+  let s = a;
+  const dotted = s.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [b0, b1, b2, b3] = dotted.slice(1).map(Number) as [number, number, number, number];
+    s = `${s.slice(0, dotted.index)}${((b0 << 8) | b1).toString(16)}:${((b2 << 8) | b3).toString(16)}`;
+  }
+  const [head, tail] = s.split('::') as [string, string | undefined];
+  const parse = (part: string) => (part ? part.split(':').map((x) => parseInt(x, 16)) : []);
+  const h = parse(head);
+  const t = tail === undefined ? [] : parse(tail);
+  const fill = tail === undefined ? 0 : 8 - h.length - t.length;
+  const out = [...h, ...Array<number>(fill).fill(0), ...t];
+  return out.length === 8 && out.every((x) => Number.isInteger(x) && x >= 0 && x <= 0xffff) ? out : null;
 }
