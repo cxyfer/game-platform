@@ -294,7 +294,7 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
     expect((await fetch(`${base}/api/me`, { headers: { cookie: beforeLogin } })).status).toBe(401);
   });
 
-  it('[ID-04][ID-04q] 申請註冊後仍是訪客、沒有憑證，/api/me 與 /api/session 帶申請中的 Email；申請中的 Email 不能登入；在同一個瀏覽器開啟連結後升級為會員', async () => {
+  it('[ID-04] 申請註冊後仍是訪客、沒有憑證，/api/me 與 /api/session 帶申請中的 Email；申請中的 Email 不能登入；在同一個瀏覽器開啟連結後升級為會員', async () => {
     const { server, base, mailer } = await boot();
     const c = new Client(base);
     const guest = (await c.req('POST', '/api/session', {})).json.user;

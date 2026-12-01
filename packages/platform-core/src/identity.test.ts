@@ -315,6 +315,31 @@ describe('帳號與身分（P-ID）', () => {
     expect((await userRow(w, g.id)).kind).toBe('member');
   });
 
+  it('並發的申請與重寄只留下一個有效的註冊連結：寄出的連結中恰好一個能完成註冊', async () => {
+    const w = await world();
+    const validTokens = (userId: string) =>
+      w.db.selectFrom('email_tokens').select('subject').where('user_id', '=', userId).where('purpose', '=', 'register').where('used_at', 'is', null).where('expires_at', '>=', w.clock.now()).execute();
+    const completions = async (userId: string, emails: string[]) => {
+      let ok = 0;
+      for (const e of emails) for (const m of w.mailer.to(e)) if ((await code(w.identity.verifyEmail(userId, m.text.match(/token=([^\s]+)/)![1]!))) === 'ok') ok++;
+      return ok;
+    };
+    // 兩個申請同時送出
+    const g = await w.identity.createGuest();
+    await Promise.all([w.identity.register(g, 'a@example.com', 'password-a'), w.identity.register(g, 'b@example.com', 'password-b')]);
+    expect(w.mailer.sent).toHaveLength(2);
+    expect(await validTokens(g.id)).toHaveLength(1);
+    expect(await completions(g.id, ['a@example.com', 'b@example.com'])).toBe(1);
+    expect(await passwordCreds(w, g.id)).toHaveLength(1);
+    // 申請與重寄同時送出
+    const h = await w.identity.createGuest();
+    await w.identity.register(h, 'c@example.com', 'password-c');
+    await Promise.all([w.identity.register(h, 'd@example.com', 'password-d'), w.identity.resendVerification(h.id)]);
+    expect(await validTokens(h.id)).toHaveLength(1);
+    expect(await completions(h.id, ['c@example.com', 'd@example.com'])).toBe(1);
+    expect(await passwordCreds(w, h.id)).toHaveLength(1);
+  });
+
   it('申請已驗證的 Email 回 credential-taken，不寄信（ID-04c 的第三個情境由 B4 補上標籤測試）', async () => {
     const w = await world();
     await verifiedEmailMember(w, 'v@example.com', 'password-a');
