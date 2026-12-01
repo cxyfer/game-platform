@@ -39,7 +39,11 @@ const schema = z.object({
   TRUST_PROXY: z.stringbool().default(false),
   /** 信任的反向代理層數 N（ID-09b）：取 X-Forwarded-For 由右往左第 N 個；只在 TRUST_PROXY=true 時有效 */
   TRUSTED_PROXY_HOPS: z.coerce.number().int().min(1).max(10).default(1),
-  /** 限流額度的倍率（訪客建立、登入類、建房、檢舉、WebSocket 連線）；預設 1。端到端測試全部來自同一個 IP，要調高 */
+  /**
+   * 限流額度的倍率（訪客建立、登入類、建房、檢舉、WebSocket 連線，以及 ID-09d／09e 的帳號信件上限：
+   * 每個申請者對每個信箱 60 秒 1 封、每小時 3 封、每天 5 封，每個信箱每天 20 封，也一起放大）；預設 1。
+   * 端到端測試全部來自同一個 IP，要調高
+   */
   RATE_LIMIT_SCALE: z.coerce.number().positive().default(1),
   BOT_WORKERS: z.coerce.number().int().min(0).max(32).optional(),
   /** 前端建置輸出；存在時由伺服器直接提供靜態檔 */
