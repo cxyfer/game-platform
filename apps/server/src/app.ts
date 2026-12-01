@@ -21,6 +21,7 @@ import {
   LobbyError,
   PlayerAttributes,
   LoginThrottle,
+  MailLimiter,
   MatchManager,
   migrate,
   nextSeason,
@@ -37,11 +38,13 @@ import {
   publicUser,
   purgeOldMatches,
   RateLimiter,
+  rateLimitKey,
   realClock,
   replayOf,
   SeedCipher,
   SESSION_TTL_MS,
   setBanned,
+  sha256,
   type BotRunner,
   type Clock,
   type Connection,
@@ -52,7 +55,8 @@ import {
   type PasswordHasher,
   type UserRow,
 } from '@platform/core';
-import { createRoomBody, credentialsBody, id as idSchema, patchMeBody, reportBody, type PublicConfig, type ServerMsg } from '@platform/protocol';
+import { createRoomBody, credentialsBody, id as idSchema, oauthStartBody, patchMeBody, reportBody, type OAuthStartResponse, type PublicConfig, type ServerMsg } from '@platform/protocol';
+import { safeNextPath } from '@platform/protocol/next';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -60,6 +64,7 @@ import { sql } from 'kysely';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { z, type ZodType } from 'zod';
 import { WorkerBotPool } from './bot-pool';
+import { clientIp } from './client-ip';
 import type { Config } from './config';
 import { openDb } from './db';
 import { buildRegistry, loadGames, type LoadedGame } from './games';
@@ -90,6 +95,8 @@ export interface PlatformServer {
   close(): Promise<void>;
   /** 給測試與管理用 */
   ctx: { db: Db; identity: Identity; lobby: Lobby; matches: MatchManager; hub: Hub };
+  /** 只給測試用：等目前所有背景工作（重設請求，ID-04l）結束，之後才檢查 Outbox 或推進時間 */
+  drain(): Promise<void>;
 }
 
 type HonoEnv = { Bindings: HttpBindings; Variables: { user: UserRow | null; sid: string | null } };
@@ -115,6 +122,7 @@ const STATUS: Record<string, number> = {
   forbidden: 403,
   'bad-origin': 403,
   'not-host': 403,
+  'verify-wrong-user': 403,
   'credential-taken': 409,
   'already-has-password': 409,
   'not-found': 404,
@@ -150,6 +158,13 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCode
 const HEARTBEAT_MS = 15_000; // P-RT-03
 const DEAD_AFTER_MS = 45_000;
 const PURGE_EVERY_MS = 6 * 3600_000;
+/** 定期檢查即時連線的 session 是否仍有效（design Decision 7）；兩次之間至多 30 秒，失效後 60 秒內關閉（ID-07d） */
+const SESSION_CHECK_MS = 30_000;
+/** session 失效時關閉即時連線的代碼與原因（ID-07c、ID-07d） */
+const SESSION_ENDED_CODE = 4001;
+const SESSION_ENDED_REASON = 'session-ended';
+/** 以 4001 關閉後等用戶端回送 close frame 的寬限期；過了就強制中斷（ID-07c） */
+const SESSION_ENDED_GRACE_MS = 1000;
 const MAX_BUFFERED = 4 * 1024 * 1024;
 
 function readJsonFile(path: string, log: Logger): unknown {
@@ -221,23 +236,114 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   });
   if (recovered.length) log.info('matches recovered', { count: recovered.length });
 
-  async function syncAdmins(): Promise<void> {
-    if (!config.adminEmails.length) return;
-    const rows = await db
+  // ─── 管理員同步（design Decision 10）：ADMIN_EMAILS 與 ADMIN_OAUTH 是唯一來源 ───
+
+  const hasAdminSettings = config.adminEmails.length > 0 || config.adminOAuth.length > 0;
+  /**
+   * 管理員集合的 user_id 子查詢：已驗證且 Email 在 ADMIN_EMAILS 內的密碼憑證（ID-12），
+   * 或 (type, subject) 在 ADMIN_OAUTH 內的 OAuth 憑證（ID-12b）。只對非空的設定組條件，不產生空的 IN ()；
+   * 呼叫前要先確認 hasAdminSettings
+   */
+  const adminUserIds = () =>
+    db
       .selectFrom('credentials')
       .select('user_id')
-      .where('type', '=', 'password')
-      .where('subject', 'in', config.adminEmails)
-      .where('verified_at', 'is not', null)
-      .execute();
-    if (rows.length) await db.updateTable('users').set({ role: 'admin' }).where('id', 'in', rows.map((r) => r.user_id)).execute();
+      .where((eb) => {
+        const any = [];
+        if (config.adminEmails.length) {
+          any.push(eb.and([eb('type', '=', 'password'), eb('subject', 'in', config.adminEmails), eb('verified_at', 'is not', null)]));
+        }
+        for (const o of config.adminOAuth) any.push(eb.and([eb('type', '=', o.provider), eb('subject', '=', o.subject)]));
+        return eb.or(any);
+      });
+  /** 單向授予：把集合內的使用者設為管理員。啟動、Email 驗證、重設密碼、OAuth 登入或綁定成功後執行 */
+  async function grantAdmins(): Promise<void> {
+    if (!hasAdminSettings) return;
+    await db.updateTable('users').set({ role: 'admin' }).where('role', '!=', 'admin').where('id', 'in', adminUserIds()).execute();
   }
-  await syncAdmins();
+  /** 降級（ID-12a）：不在集合內的管理員設回一般使用者；只在啟動時執行。兩個設定都為空時降級所有管理員 */
+  async function demoteAdmins(): Promise<void> {
+    const q = db.updateTable('users').set({ role: 'user' }).where('role', '=', 'admin');
+    await (hasAdminSettings ? q.where('id', 'not in', adminUserIds()) : q).execute();
+  }
+  if (env.TRUST_PROXY) log.info('trusting reverse proxy: client address is the TRUSTED_PROXY_HOPS-th X-Forwarded-For entry from the right', { hops: env.TRUSTED_PROXY_HOPS });
+  if (config.adminEmails.length && !mailer) log.warn('ADMIN_EMAILS 在沒有寄信設定時無法生效（Email 無法驗證）');
+  await grantAdmins();
+  await demoteAdmins();
+
+  // ─── 即時連線與 session 的對照（design Decision 7）───
+
+  /** session 已被撤銷、以 4001 關閉中的連線：之後收到或排在佇列裡的訊息都不轉給 hub（ID-07c） */
+  const revoked = new WeakSet<WebSocket>();
+  /** 每條即時連線建立時的 session 雜湊與使用者 */
+  const wsSession = new Map<WebSocket, { hash: string; userId: string }>();
+  /** session 雜湊 → 以它建立的連線（同一瀏覽器的多個分頁共用一個 session） */
+  const bySession = new Map<string, Set<WebSocket>>();
+  /** 使用者 → 他的連線 */
+  const byUser = new Map<string, Set<WebSocket>>();
+  const addTo = (m: Map<string, Set<WebSocket>>, k: string, ws: WebSocket) => {
+    let set = m.get(k);
+    if (!set) m.set(k, (set = new Set()));
+    set.add(ws);
+  };
+  const removeFrom = (m: Map<string, Set<WebSocket>>, k: string, ws: WebSocket) => {
+    const set = m.get(k);
+    if (!set) return;
+    set.delete(ws);
+    if (!set.size) m.delete(k);
+  };
+  function trackSession(ws: WebSocket, hash: string, userId: string) {
+    wsSession.set(ws, { hash, userId });
+    addTo(bySession, hash, ws);
+    addTo(byUser, userId, ws);
+  }
+  function untrackSession(ws: WebSocket) {
+    const info = wsSession.get(ws);
+    if (!info) return;
+    wsSession.delete(ws);
+    removeFrom(bySession, info.hash, ws);
+    removeFrom(byUser, info.userId, ws);
+  }
+  /**
+   * 以 4001 `session-ended` 關閉；先移出對照，同一條連線不會被關兩次。移出對照後 message handler 就不再把訊息轉給 hub。
+   * close() 只送出 close frame、等對方回送（預設最多 30 秒）；持有被撤銷 session 的用戶端不一定配合，
+   * 所以寬限期過後仍未關閉就強制 terminate（ID-07c）。計時器用真實時間並 unref，不擋住行程結束。
+   */
+  function endSession(sockets: Iterable<WebSocket>) {
+    for (const ws of [...sockets]) {
+      untrackSession(ws);
+      revoked.add(ws);
+      if (ws.readyState === ws.CONNECTING || ws.readyState === ws.OPEN) {
+        ws.close(SESSION_ENDED_CODE, SESSION_ENDED_REASON);
+        setTimeout(() => {
+          if (ws.readyState !== ws.CLOSED) ws.terminate();
+        }, SESSION_ENDED_GRACE_MS).unref();
+      }
+    }
+  }
+  /** 登出（ID-07c）：這個 session 的所有連線，包含同一瀏覽器的其他分頁 */
+  function sessionEnded(token: string): void {
+    endSession(bySession.get(sha256(token)) ?? []);
+  }
+  /** 登出其他裝置（ID-07c）：這位使用者目前 session 以外的連線 */
+  function otherSessionsEnded(userId: string, keepToken: string): void {
+    const keep = sha256(keepToken);
+    endSession([...(byUser.get(userId) ?? [])].filter((ws) => wsSession.get(ws)?.hash !== keep));
+  }
+  /**
+   * 使用者所有的 session 已被主動撤銷（重設密碼，design Decision 4 第 7 步）：以 4001 關閉他所有的即時連線（ID-07c）。
+   * 輪換不走這裡（design Decision 7）：舊連線交給定期檢查。
+   */
+  function sessionsRevoked(userId: string): void {
+    endSession(byUser.get(userId) ?? []);
+  }
 
   // ─── HTTP ───
 
   const SID = config.secureCookies ? '__Host-fp_sid' : 'fp_sid';
   const OAUTH_COOKIE = config.secureCookies ? '__Host-fp_oauth' : 'fp_oauth';
+  /** OAuth 交易 cookie 值（URI 編碼後）的長度上限：加上名稱與屬性仍在瀏覽器單一 cookie 的 4 KB 上限內 */
+  const OAUTH_COOKIE_MAX = 3500;
   const scaled = (n: number) => Math.max(1, Math.round(n * env.RATE_LIMIT_SCALE));
   const authLimit = new RateLimiter(scaled(20), 60_000, clock);
   const guestLimit = new RateLimiter(scaled(20), 60_000, clock);
@@ -245,6 +351,19 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const reportLimit = new RateLimiter(scaled(5), 10 * 60_000, clock);
   const wsLimit = new RateLimiter(scaled(30), 60_000, clock);
   const throttle = new LoginThrottle(clock);
+  /** 帳號信件上限（ID-09d～09f，design Decision 9）：申請者層與信箱層，額度同樣乘上 RATE_LIMIT_SCALE */
+  const mailLimit = new MailLimiter({ clock, log, scale: env.RATE_LIMIT_SCALE });
+  /** 寄信閘門：以用戶端位址的限流鍵（ID-09g）加上信箱與用途計算；同步地先查再記錄 */
+  const mailGateFor = (ipKey: string) => (purpose: 'verify' | 'reset', email: string) => mailLimit.allow(ipKey, email, purpose);
+
+  /** 背景工作（重設請求，design Decision 4 第 4 步）：伺服器追蹤，失敗只記 log；close 不等待（寄信服務可能不回應） */
+  const background = new Set<Promise<void>>();
+  function runInBackground(what: string, work: () => Promise<void>): void {
+    const p = work()
+      .catch((e) => log.error('background task failed', { what, error: String((e as Error)?.stack ?? e) }))
+      .finally(() => background.delete(p));
+    background.add(p);
+  }
 
   const wsOrigin = env.PUBLIC_ORIGIN.replace(/^http/, 'ws');
   // 外接遊戲的玩家頁面以 iframe 嵌入（EXT-13）：只放行描述資料宣告的來源
@@ -268,15 +387,11 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   const fail = (c: C, status: number, code: string) =>
     c.json({ error: code, messageKey: `platform.err.${code}` }, status as 400);
 
-  const clientIp = (headers: Record<string, string | string[] | undefined>, remote: string | undefined) => {
-    if (env.TRUST_PROXY) {
-      const xf = headers['x-forwarded-for'];
-      const first = (Array.isArray(xf) ? xf[0] : xf)?.split(',')[0]?.trim();
-      if (first) return first;
-    }
-    return remote ?? 'unknown';
-  };
-  const ipOf = (c: C) => clientIp(c.env.incoming.headers, c.env.incoming.socket.remoteAddress);
+  const proxyTrust = { trustProxy: env.TRUST_PROXY, hops: env.TRUSTED_PROXY_HOPS };
+  /** 完整的用戶端位址（ID-09b），log 用它 */
+  const ipOf = (c: C) => clientIp(c.env.incoming.headers, c.env.incoming.socket.remoteAddress, proxyTrust);
+  /** 以位址為鍵的限流都用這個鍵（ID-09g：IPv6 取 /64、IPv4-mapped 轉回 IPv4） */
+  const ipKeyOf = (c: C) => rateLimitKey(ipOf(c));
 
   async function body<T>(c: C, schema: ZodType<T>): Promise<T> {
     const raw = await c.req.json().catch(() => undefined);
@@ -305,7 +420,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     setCookie(c, SID, token, { httpOnly: true, secure: config.secureCookies, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL_MS / 1000 });
   }
 
-  /** 登入、綁定時輪換 session（P-ID-07） */
+  /** OAuth 登入與綁定時輪換 session（P-ID-07）；申請註冊與完成驗證在 identity 的交易內條件式輪換（ID-04f） */
   async function rotate(c: C, userId: string) {
     const t = await identity.rotate(c.get('sid'), userId, c.req.header('user-agent') ?? null);
     setSession(c, t);
@@ -426,7 +541,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.post('/api/session', async (c) => {
     let user = c.get('user');
     if (!user) {
-      limit(guestLimit, ipOf(c));
+      limit(guestLimit, ipKeyOf(c));
       const locale = c.req.header('accept-language')?.toLowerCase().startsWith('en') ? 'en' : 'zh-TW';
       user = await identity.createGuest(locale);
       const t = await identity.createSession(user.id, c.req.header('user-agent') ?? null);
@@ -450,40 +565,53 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     return c.json(await meOf(row));
   });
 
+  /**
+   * 申請 Email 註冊（ID-04、ID-04q、ID-04r）：不建立憑證、不改變種類，回應帶申請中的 Email（pendingEmail）。
+   * session 在通過檢查後、寄信前輪換（ID-07），cookie 在 commit 之後立即寫入，寄信失敗也不會讓瀏覽器失去 session。
+   * 輪換是條件式的：舊 session 已被並發的請求輪換掉（例如複製了 cookie 的人同時申請）時回 401，不寫入連結、不寄信（ID-04f）。
+   */
   app.post('/api/auth/register', async (c) => {
     const u = need(c);
-    limit(authLimit, ipOf(c));
+    limit(authLimit, ipKeyOf(c));
     const b = await body(c, credentialsBody);
-    await identity.register(u, b.email, b.password);
-    await rotate(c, u.id);
+    // 帳號信件上限（ID-09d～09f）：被抑制時回應的狀態碼與格式不變，pendingEmail 是仍有效的申請或 null
+    await identity.register(u, b.email, b.password, {
+      session: { oldToken: c.get('sid')!, userAgent: c.req.header('user-agent') ?? null, onRotated: (t) => setSession(c, t) },
+      mailGate: mailGateFor(ipKeyOf(c)),
+    });
     const row = await db.selectFrom('users').selectAll().where('id', '=', u.id).executeTakeFirstOrThrow();
-    hub.updateUser(publicUser(row));
     return c.json(await meOf(row));
   });
 
   app.post('/api/auth/login', async (c) => {
-    const ip = ipOf(c);
-    limit(authLimit, ip);
+    const ipKey = ipKeyOf(c);
+    limit(authLimit, ipKey);
     const b = await body(c, credentialsBody);
-    const key = `${ip}|${b.email.trim().toLowerCase()}`;
+    // ID-09a 的延遲也以同一個限流鍵計算：同一個 /64 內換位址不會重置延遲
+    const key = `${ipKey}|${b.email.trim().toLowerCase()}`;
     // 連續失敗時逐步增加延遲（P-ID-09）
     const delay = throttle.delayMs(key);
     if (delay > 0) await new Promise((r) => setTimeout(r, delay));
     let user: UserRow;
     try {
-      user = await identity.login(b.email, b.password);
+      // 檢查 auth_epoch 與輪換 session 在同一個交易內（design Decision 4a）：比對期間被重設或取代的登入不會留下 session
+      const r = await identity.loginWithSession(b.email, b.password, c.get('sid'), c.req.header('user-agent') ?? null);
+      user = r.user;
+      setSession(c, r.token);
       throttle.ok(key);
     } catch (e) {
       throttle.fail(key);
       throw e;
     }
-    await rotate(c, user.id);
     return c.json(await meOf(user));
   });
 
   app.post('/api/auth/logout', async (c) => {
     const sid = c.get('sid');
-    if (sid) await identity.logout(sid);
+    if (sid) {
+      await identity.logout(sid);
+      sessionEnded(sid);
+    }
     deleteCookie(c, SID, { path: '/', secure: config.secureCookies });
     return c.json({ ok: true });
   });
@@ -491,34 +619,62 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.post('/api/auth/logout-others', async (c) => {
     const u = need(c);
     const n = await identity.logoutOthers(u.id, c.get('sid')!);
+    otherSessionsEnded(u.id, c.get('sid')!);
     return c.json({ ok: true, count: n });
   });
 
+  /**
+   * 完成 Email 驗證（ID-04、ID-05）：需要 session，只有連結所屬的使用者本人能完成（ID-04f），
+   * 其他身分回 403 verify-wrong-user 且連結不消耗。註冊驗證完成時建立憑證、升級為會員並輪換 session（ID-07）
+   */
   app.post('/api/auth/verify', async (c) => {
+    const u = need(c);
     const { token } = await body(c, z.strictObject({ token: z.string().min(10).max(200) }));
-    await identity.verifyEmail(token);
-    await syncAdmins();
+    // 註冊驗證在完成的同一個交易內條件式輪換 session（ID-07）：舊 session 已不在時回 401，整個回滾、連結不消耗
+    const r = await identity.verifyEmail(u.id, token, { oldToken: c.get('sid')!, userAgent: c.req.header('user-agent') ?? null });
+    if (r.sessionToken) setSession(c, r.sessionToken);
+    await grantAdmins();
+    if (r.purpose === 'register') {
+      // commit 之後更新完成者與被取代（可能降回訪客，ID-04e）的原持有人的即時連線身分
+      for (const id of r.replacedUserId ? [r.userId, r.replacedUserId] : [r.userId]) {
+        const row = await db.selectFrom('users').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+        hub.updateUser(publicUser(row));
+      }
+    }
     return c.json({ ok: true });
   });
 
+  /** 重寄驗證信：申請中的註冊（ID-04r）或升級前留下的未驗證憑證 */
   app.post('/api/auth/resend', async (c) => {
     const u = need(c);
-    limit(authLimit, ipOf(c));
-    await identity.resendVerification(u.id);
+    const ipKey = ipKeyOf(c);
+    limit(authLimit, ipKey);
+    // 帳號信件上限（ID-09d～09f）：被抑制時什麼都不做，回應照常，舊連結仍有效（ID-04r）
+    await identity.resendVerification(u.id, { mailGate: mailGateFor(ipKey) });
     return c.json({ ok: true });
   });
 
+  /**
+   * 請求重設密碼（ID-04l，design Decision 4）：依序檢查 Email 功能、用戶端位址限流與輸入格式，之後立即回 { ok: true }；
+   * 帳號查詢、ID-04o 的檢查、帳號信件上限（ID-09d～09f）與寄信都在背景執行，不論結果回應都相同
+   */
   app.post('/api/auth/reset-request', async (c) => {
-    limit(authLimit, ipOf(c));
+    if (!identity.emailEnabled) throw new IdentityError('email-disabled');
+    const ipKey = ipKeyOf(c);
+    limit(authLimit, ipKey);
     const { email } = await body(c, z.strictObject({ email: z.email().max(254) }));
-    await identity.requestReset(email);
+    const mailGate = mailGateFor(ipKey);
+    runInBackground('reset-request', () => identity.requestReset(email, { mailGate }));
     return c.json({ ok: true });
   });
 
   app.post('/api/auth/reset', async (c) => {
-    limit(authLimit, ipOf(c));
+    limit(authLimit, ipKeyOf(c));
     const b = await body(c, z.strictObject({ token: z.string().min(10).max(200), password: credentialsBody.shape.password }));
-    await identity.resetPassword(b.token, b.password);
+    const userId = await identity.resetPassword(b.token, b.password);
+    // commit 之後（design Decision 4 第 7 步）：關閉他所有的即時連線，並執行管理員的單向授予（重設也證明了信箱，Decision 10）
+    sessionsRevoked(userId);
+    await grantAdmins();
     return c.json({ ok: true });
   });
 
@@ -530,50 +686,107 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     return p;
   };
 
-  app.get('/api/auth/oauth/:provider', async (c) => {
+  /**
+   * OAuth 交易 cookie 的值。next 先依 ID-04p 檢查再存進去（callback 會再檢查一次）；
+   * 編碼後過長時 next 當成首頁：否則瀏覽器會丟掉過大的 cookie，讓整個登入以 oauth-state 失敗
+   */
+  function oauthCookieValue(tx: { state: string; verifier: string; p: Provider; mode: 'login' | 'bind' }, next: string | undefined): string {
+    const value = JSON.stringify({ ...tx, next: oauthNext(next) });
+    return encodeURIComponent(value).length <= OAUTH_COOKIE_MAX ? value : JSON.stringify({ ...tx, next: '/' });
+  }
+
+  /**
+   * OAuth 的導回路徑：依 ID-04p 檢查，另外把無法 URI 編碼的值（含單獨的 surrogate）當成首頁，
+   * 否則 callback 寫入 Location 時會失敗。發起與 callback 共用
+   */
+  function oauthNext(value: unknown): string {
+    const next = safeNextPath(value);
+    try {
+      encodeURI(next);
+      return next;
+    } catch {
+      return '/';
+    }
+  }
+
+  /**
+   * 發起 OAuth（ID-08b，design Decision 8）：會改變狀態的 POST，經過上面的 Origin 檢查（ID-08）；舊的 GET 不再提供，落到 404。
+   * 回傳 provider 的授權網址，由前端以 window.location 前往（不用表單，避免 CSP form-action 擋下轉往 provider 的轉址）。
+   * 順序：provider → body → 建立訪客 → 交易 cookie；任何一步被拒都不會留下 cookie。
+   */
+  app.post('/api/auth/oauth/:provider', async (c) => {
     const p = providerOf(c);
-    const mode = c.req.query('mode') === 'bind' ? 'bind' : 'login';
+    const b = await body(c, oauthStartBody);
+    const mode = b.mode === 'bind' ? 'bind' : 'login';
     if (!c.get('user')) {
-      limit(guestLimit, ipOf(c));
+      limit(guestLimit, ipKeyOf(c));
       const g = await identity.createGuest();
       setSession(c, await identity.createSession(g.id, c.req.header('user-agent') ?? null));
     }
     const state = generateState();
     const verifier = generateCodeVerifier();
-    setCookie(c, OAUTH_COOKIE, JSON.stringify({ state, verifier, p, mode }), {
+    setCookie(c, OAUTH_COOKIE, oauthCookieValue({ state, verifier, p, mode }, b.next), {
       httpOnly: true,
       secure: config.secureCookies,
       sameSite: 'Lax',
       path: '/',
       maxAge: 600,
     });
-    return c.redirect(oauth[p]!.authorizationURL(state, verifier).toString());
+    const res: OAuthStartResponse = { url: oauth[p]!.authorizationURL(state, verifier).toString() };
+    return c.json(res);
   });
 
+  /** 解析 OAuth 交易 cookie（design Decision 8 第 2 步）：格式不合法一律視為沒有交易；next 依 ID-04p 檢查 */
+  function parseOAuthCookie(raw: string | undefined): { state: string; verifier: string; p: string; mode: 'login' | 'bind'; next: string } | null {
+    if (!raw) return null;
+    let v: unknown;
+    try {
+      v = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+    const o = v as Record<string, unknown>;
+    const nonEmpty = (x: unknown): x is string => typeof x === 'string' && x.length > 0;
+    if (!nonEmpty(o.state) || !nonEmpty(o.verifier) || typeof o.p !== 'string') return null;
+    if (o.mode !== 'login' && o.mode !== 'bind') return null;
+    return { state: o.state, verifier: o.verifier, p: o.p, mode: o.mode, next: oauthNext(o.next) };
+  }
+
+  /**
+   * OAuth callback（design Decision 8）：
+   * 1. 以用戶端位址套用認證額度，超過就導回 rate-limited，不向 provider 發出請求（ID-09c）；
+   * 2. 解析交易 cookie 並比對 state（ID-03c）；
+   * 3. 向 provider 換取身分；
+   * 4. 這時才在沒有 session 時建立訪客承接（ID-03b），走 oauthComplete。成功後依 next 導回（ID-04p）。
+   */
   app.get('/api/auth/oauth/:provider/callback', async (c) => {
     const p = providerOf(c);
     const raw = getCookie(c, OAUTH_COOKIE);
+    // 交易 cookie 只用一次：不論結果都清掉
     deleteCookie(c, OAUTH_COOKIE, { path: '/', secure: config.secureCookies });
     const back = (path: string) => c.redirect(`${env.PUBLIC_ORIGIN}${path}`);
-    let saved: { state: string; verifier: string; p: string; mode: 'login' | 'bind' } | null = null;
-    try {
-      saved = raw ? JSON.parse(raw) : null;
-    } catch {
-      saved = null;
-    }
+    // 1. 限流：用 allow() 而不是 limit()，超過時導回登入頁而不是回 JSON 的 429
+    if (!authLimit.allow(ipKeyOf(c))) return back('/login?error=rate-limited');
+    // 2. cookie 與 state
+    const saved = parseOAuthCookie(raw);
     const code = c.req.query('code');
     if (!saved || !code || saved.p !== p || saved.state !== c.req.query('state')) return back('/login?error=oauth-state');
-    let current = c.get('user');
-    if (!current) {
-      // session 在跳轉期間過期：建立新訪客承接
-      current = await identity.createGuest();
-    }
+    // `before` 是這次請求開始時（向 provider 換取身分之前）讀到的使用者列，帶著當時的 auth_epoch；
+    // 綁定新憑證時以它確認期間沒有重設或取代，否則回 oauth-failed（design Decision 4a，ID-04t）。換取之後不重新讀取
+    const before = c.get('user');
     try {
+      // 3. 向 provider 換取身分；失敗（含偽造的授權碼）時還沒有建立任何使用者（ID-03b）
       const who = await oauth[p]!.complete(code, saved.verifier);
+      // 4. session 在跳轉期間過期或從來沒有 session：這時才建立新訪客承接
+      const current = before ?? (await identity.createGuest());
       const user = await identity.oauthComplete(current, p, who.subject, who.displayName, saved.mode);
+      // OAuth 登入或綁定成功：執行管理員的單向授予（ID-12b）
+      await grantAdmins();
       await rotate(c, user.id);
       hub.updateUser(publicUser(user));
-      return back(saved.mode === 'bind' ? `/profile?bound=${p}` : '/');
+      // 綁定從個人頁發起，回個人頁提示；登入依發起時的 next 導回（ID-04p）
+      return back(saved.mode === 'bind' ? `/profile?bound=${p}` : saved.next);
     } catch (e) {
       if (e instanceof IdentityError) return back(`/login?error=${e.code}`);
       log.warn('oauth failed', { provider: p, error: String(e) });
@@ -785,18 +998,29 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       // WebSocket upgrade 要檢查 Origin 和 session（P-ID-08）
       const origin = req.headers.origin;
       if (!origin || !config.allowedOrigins.has(origin)) return refuse(socket, 403);
-      if (!wsLimit.allow(clientIp(req.headers, req.socket.remoteAddress))) return refuse(socket, 429);
+      if (!wsLimit.allow(rateLimitKey(clientIp(req.headers, req.socket.remoteAddress, proxyTrust)))) return refuse(socket, 429);
       const sid = parseCookies(req.headers.cookie)[SID];
       const user = await identity.userBySession(sid);
       if (!user || user.banned_at) return refuse(socket, 401);
-      wss.handleUpgrade(req, socket, head, (ws) => attach(ws, user));
+      const hash = sha256(sid!);
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        attach(ws, user, hash);
+        // 登記之後再查一次 session（ID-07c）：撤銷若落在上面的查詢與登記之間，sessionEnded 等找不到這條連線。
+        // 撤銷的 DELETE 一定在 endSession 之前提交：endSession 先執行時這次複查看得到刪除；後執行時連線已在對照裡，由它關閉
+        void identity
+          .liveSessionHashes([hash])
+          .then((live) => {
+            if (!stopping && !live.has(hash) && wsSession.has(ws)) endSession([ws]);
+          })
+          .catch((e) => log.error('ws session recheck failed', { error: String(e) }));
+      });
     })().catch((e) => {
       log.error('ws upgrade failed', { error: String(e) });
       refuse(socket, 500);
     });
   });
 
-  function attach(ws: WebSocket, user: UserRow) {
+  function attach(ws: WebSocket, user: UserRow, sessionHash: string) {
     const conn: Connection = {
       id: hub.newConnId(),
       userId: user.id,
@@ -812,17 +1036,22 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       },
     };
     alive.set(ws, clock.now());
+    trackSession(ws, sessionHash, user.id);
     // 同一條連線的訊息依序處理：room.join 一定在 room.sit 之前完成
     let chain: Promise<void> = hub.open(conn).catch((e) => log.error('ws open failed', { error: String(e) }));
     ws.on('pong', () => alive.set(ws, clock.now()));
     ws.on('message', (data, isBinary) => {
+      // 已撤銷（移出對照）或關閉中的連線不再轉給 hub（ID-07c）：不配合關閉的用戶端在寬限期內送的指令一律丟掉
+      if (ws.readyState !== ws.OPEN || !wsSession.has(ws)) return;
       alive.set(ws, clock.now());
       if (isBinary) return void ws.close(1003, 'text only');
       const raw = data.toString();
-      chain = chain.then(() => hub.message(conn, raw)).catch((e) => log.error('ws message failed', { error: String(e) }));
+      // 撤銷前排進佇列、撤銷後才輪到的訊息也丟掉（一般的關閉不影響，已排入的訊息照常處理）
+      chain = chain.then(() => (revoked.has(ws) ? undefined : hub.message(conn, raw))).catch((e) => log.error('ws message failed', { error: String(e) }));
     });
     ws.on('close', () => {
       alive.delete(ws);
+      untrackSession(ws);
       if (!stopping) chain = chain.then(() => hub.close(conn)).catch((e) => log.error('ws close failed', { error: String(e) }));
     });
     ws.on('error', (e) => log.warn('ws error', { error: String(e) }));
@@ -837,6 +1066,32 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     }
   }, HEARTBEAT_MS);
   heartbeat.unref();
+
+  /**
+   * 定期檢查（ID-07d）：一次查詢所有連線的 session 雜湊，不存在或已到期的以 4001 關閉。
+   * 先排下一次再查詢：FakeClock 大幅推進時，下一個計時器不必等這次查詢完成才出現。
+   */
+  let sessionTimer: { cancel(): void } | null = null;
+  function scheduleSessionCheck() {
+    if (stopping) return;
+    sessionTimer = clock.setTimeout(() => {
+      scheduleSessionCheck();
+      void checkSessions();
+    }, SESSION_CHECK_MS);
+  }
+  async function checkSessions() {
+    // 只判斷查詢當下已登記的連線；查詢期間新建立的連線留給下一次
+    const snapshot = [...wsSession];
+    if (!snapshot.length) return;
+    try {
+      const live = await identity.liveSessionHashes(snapshot.map(([, info]) => info.hash));
+      if (stopping) return;
+      endSession(snapshot.filter(([ws, info]) => wsSession.has(ws) && !live.has(info.hash)).map(([ws]) => ws));
+    } catch (e) {
+      log.error('session check failed', { error: String(e) });
+    }
+  }
+  scheduleSessionCheck();
 
   async function purge() {
     try {
@@ -860,6 +1115,9 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     http,
     app,
     ctx: { db, identity, lobby, matches, hub },
+    async drain() {
+      while (background.size) await Promise.allSettled([...background]);
+    },
     listen(port = env.PORT, host = env.HOST) {
       return new Promise((res, rej) => {
         http.once('error', rej);
@@ -876,6 +1134,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       clearInterval(heartbeat);
       clearInterval(purgeTimer);
       clearTimeout(firstPurge);
+      sessionTimer?.cancel();
+      mailLimit.close();
       const closed = new Promise<void>((r) => http.close(() => r()));
       await matches.shutdown();
       for (const ws of wss.clients) ws.close(1012, 'restarting');

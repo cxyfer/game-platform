@@ -463,7 +463,90 @@ const m0007: Migration = {
   },
 };
 
-export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005, '0006_external_matches': m0006, '0007_suspend_resume': m0007 };
+/**
+ * 從 introspection 的結果找出不帶 schema 名稱的 ALTER TABLE 會改到的那張表。
+ * Postgres 的 introspection 會列出所有可用 schema 的同名表（依 schema 名稱排序），只取 `current_schema()` 那張；
+ * SQLite 沒有 schema（`schema` 為 undefined），只比對表名。
+ */
+export function tableInSearchPath<T extends { name: string; schema?: string }>(tables: readonly T[], table: string, currentSchema: string | undefined): T | undefined {
+  return tables.find((t) => t.name === table && (t.schema === undefined || t.schema === currentSchema));
+}
+
+/** 欄位不存在才新增。不用 try/catch：Postgres 的 migration 在交易裡，失敗的語句會讓整個交易作廢 */
+async function addColumnIfMissing(db: Kysely<any>, table: string, column: string, add: () => Promise<unknown>): Promise<void> {
+  const tables = await db.introspection.getTables();
+  const current = tables.some((t) => t.schema !== undefined)
+    ? (await sql<{ s: string }>`select current_schema() as s`.execute(db)).rows[0]?.s
+    : undefined;
+  const meta = tableInSearchPath(tables, table, current);
+  if (!meta) throw new Error(`table ${table} not found`);
+  if (!meta.columns.some((c) => c.name === column)) await add();
+}
+
+/**
+ * 0008：登入強化（ID-04b、design Decision 1、2、4a、5）。
+ * - `users.auth_epoch`：重設密碼時遞增，密碼登入發 session 前比對（Decision 4a）。
+ * - `email_tokens.secret_hash`：註冊驗證連結的密碼雜湊（Decision 5）；`purpose` 多一種 `register`（text 欄位，不需改結構）。
+ * - 清理「同一位使用者有多個密碼憑證」的既有資料，再建立部分唯一索引 `credentials_user_password`。
+ *
+ * SQLite 上 Kysely 不把 migration 包在交易裡，中途中斷後會從頭重跑，所以每一步都必須可重跑：
+ * 新增欄位前先檢查是否存在；清理的每一步都只針對「此刻密碼憑證超過一個的使用者」，
+ * 第 3 步完成後就沒有重複，前兩步重跑也不會再碰到任何人；索引用 if not exists。
+ */
+const m0008: Migration = {
+  async up(db: Kysely<any>) {
+    await addColumnIfMissing(db, 'users', 'auth_epoch', () =>
+      db.schema.alterTable('users').addColumn('auth_epoch', 'integer', (c) => c.notNull().defaultTo(0)).execute(),
+    );
+    await addColumnIfMissing(db, 'email_tokens', 'secret_hash', () => db.schema.alterTable('email_tokens').addColumn('secret_hash', 'text').execute());
+
+    // 密碼憑證超過一個的使用者；每一步都重新計算
+    const duplicated = () =>
+      db.selectFrom('credentials').select('user_id').where('type', '=', 'password').groupBy('user_id').having((eb) => eb.fn.countAll(), '>', 1);
+
+    // 1. 這些使用者所有的密碼憑證都變成未驗證（無法分辨哪個屬於帳號主人）
+    await db.updateTable('credentials').set({ verified_at: null }).where('type', '=', 'password').where('user_id', 'in', duplicated()).execute();
+
+    // 2. 這些使用者尚未使用的信件連結都標成已使用
+    await db.updateTable('email_tokens').set({ used_at: Date.now() }).where('used_at', 'is', null).where('user_id', 'in', duplicated()).execute();
+
+    // 3. 每位只保留 created_at 最早的密碼憑證（相同時 id 較小者），刪除其餘的
+    await db
+      .deleteFrom('credentials')
+      .where('type', '=', 'password')
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('credentials as o')
+            .select(sql`1`.as('one'))
+            .where('o.type', '=', 'password')
+            .whereRef('o.user_id', '=', 'credentials.user_id')
+            .where((eb) =>
+              eb.or([
+                eb('o.created_at', '<', eb.ref('credentials.created_at')),
+                eb.and([eb('o.created_at', '=', eb.ref('credentials.created_at')), eb('o.id', '<', eb.ref('credentials.id'))]),
+              ]),
+            ),
+        ),
+      )
+      .execute();
+
+    // 4. 一位使用者最多一個密碼憑證（Decision 1）；條件寫成字面值，Postgres 的 DDL 不接受參數
+    await db.schema
+      .createIndex('credentials_user_password')
+      .ifNotExists()
+      .unique()
+      .on('credentials')
+      .column('user_id')
+      .where(sql.ref('type'), '=', sql.lit('password'))
+      .execute();
+  },
+  async down(db: Kysely<any>) {
+    // 只刪除索引；刪掉的憑證不還原，新增的欄位保留（design Decision 2）
+    await db.schema.dropIndex('credentials_user_password').ifExists().execute();
+  },
+};
+
+export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005, '0006_external_matches': m0006, '0007_suspend_resume': m0007, '0008_harden_login': m0008 };
 
 class InlineProvider implements MigrationProvider {
   async getMigrations() {

@@ -30,6 +30,8 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 
 ## 3. 帳號與身分（P-ID）
 
+> 已遷移至 openspec/specs/id/spec.md（變更 harden-login）：P-ID-01～10 → ID-01～10 系列（多子句拆成字母編號，例如 ID-04a～04t、ID-09a～09g），P-ID-11 已先由變更 generalize-player-attributes 遷移，本節不再維護。以實作現況為準：Email 註冊在驗證連結開啟後才建立憑證（ID-04）、OAuth 只能由 POST 發起（ID-08b）。
+
 | ID | 需求 |
 |---|---|
 | P-ID-01 | 首次造訪時自動建立訪客使用者和 session；暱稱可修改（2–16 字元，過濾保留字與不當字詞） |

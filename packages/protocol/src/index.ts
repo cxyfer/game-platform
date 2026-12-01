@@ -221,6 +221,7 @@ export { QUICK_PHRASES } from './phrases';
 export { PLATFORM_PATHS } from './routes';
 export * from './report';
 export * from './external';
+export * from './next';
 
 // ─── HTTP ───────────────────────────────────────────────
 
@@ -248,6 +249,20 @@ export const credentialsBody = z.strictObject({
   email: z.email().max(254),
   password: z.string().min(8).max(128),
 });
+
+/**
+ * 發起 OAuth（ID-08b）：`mode` 省略時是登入；`next` 是登入成功後要導回的路徑，callback 依 ID-04p 檢查。
+ * 回應是 {@link OAuthStartResponse}，前端拿到網址後自行前往 provider。
+ * `next` 的上限放寬到 8192 只為了擋下異常的輸入：放不進交易 cookie 的站內路徑由伺服器改成首頁（ID-04p），不拒絕發起。
+ */
+export const oauthStartBody = z.strictObject({
+  mode: z.literal('bind').optional(),
+  next: z.string().max(8192).optional(),
+});
+
+export interface OAuthStartResponse {
+  url: string;
+}
 
 export const createRoomBody = z.strictObject({ settings: roomSettings });
 
@@ -282,6 +297,8 @@ export interface MeResponse {
     role: 'user' | 'admin';
     emailVerified: boolean;
     credentials: Array<'password' | 'google' | 'discord'>;
+    /** 申請中、仍有效的 Email 註冊（ID-04、ID-04r）；沒有申請中的註冊，或申請被帳號信件上限擋下且沒有先前的有效申請時是 null */
+    pendingEmail: string | null;
     /** 玩家資料 `{ [遊戲 id]: { [欄位鍵]: 選項 } }`，只含目前宣告的欄位；只有本人看得到，不出現在 UserPublic、公開個人頁、排行榜與房間座位（ID-11b） */
     attributes: Record<string, Record<string, string>>;
   };

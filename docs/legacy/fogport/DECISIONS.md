@@ -137,7 +137,7 @@
 | D-PLAT-17 | 暱稱保留字只擋「完全相同或後面只接數字」（如 admin01、bot7）；冒充管理身分的字詞（admin、管理員、官方…）包含即擋 | 前綴比對會誤擋 modern、bottle、霧港偵探 |
 | D-PLAT-18 | 聊天：每則最多 200 字、每 10 秒最多 5 則；快捷短語用固定 key（客戶端翻譯）；被踢出的人 10 分鐘內不能再加入同一房間 | P-CHAT-01～02、P-ROOM-05 |
 | D-PLAT-19 | production 沒有 `SEED_ENCRYPTION_KEY` 就拒絕啟動；開發環境沒有提供時自動產生一把存在 `DATA_DIR/.seed-key` | 金鑰換掉舊重播就解不開；開發時不想每次手動設定 |
-| D-PLAT-20 | 管理員由環境變數 `ADMIN_EMAILS` 指定：這些 Email 驗證後（或伺服器啟動時）自動設為 admin | 第一版不做管理員管理介面；用環境變數最不容易被濫用 |
+| D-PLAT-20 | 管理員由環境變數 `ADMIN_EMAILS` 指定：這些 Email 驗證後（或伺服器啟動時）自動設為 admin **【已遷移至 `openspec/specs/id/spec.md`（變更 harden-login，ID-12、ID-12a、ID-12b；另新增 `ADMIN_OAUTH`，兩個設定是唯一來源，手動授予的管理員重啟後降級），本條不再維護】** | 第一版不做管理員管理介面；用環境變數最不容易被濫用 |
 | D-PLAT-21 | 前端啟動時呼叫 `POST /api/session`：有 session 就回傳目前使用者，沒有就建立訪客並設 cookie | P-ID-01「首次造訪自動建立訪客」；用 POST 才能套用 Origin 檢查，GET 維持無副作用 |
 | D-PLAT-22 | HTTPS 下 cookie 名稱加 `__Host-` 前綴（`__Host-fp_sid`），HTTP 開發環境用 `fp_sid` | `__Host-` 讓瀏覽器強制 Secure、Path=/、不可設 Domain，防止子網域覆寫 |
 | D-PLAT-23 | 同一條 WebSocket 連線的訊息依序處理（前一則處理完才處理下一則）；不同連線之間並行 | 避免 `room.join` 還沒完成就處理 `room.sit`；對局本身另有 actor 佇列保證順序 |

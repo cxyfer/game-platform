@@ -17,12 +17,12 @@ pnpm dev          # 伺服器 http://localhost:3000 ＋ Vite http://localhost:51
 
 | 指令 | 用途 |
 |---|---|
-| `pnpm test` | 全部單元／整合測試（SDK、平台核心、伺服器、i18n 對等、驗證遊戲、追溯檢查腳本） |
+| `pnpm test` | 全部單元／整合測試（SDK、平台核心、伺服器、i18n 對等、驗證遊戲、追溯檢查腳本）。設定 `PG_TEST_URL`（例如 `postgres://postgres:pw@127.0.0.1:5432/postgres`）才會多跑 Postgres 選用測試（`apps/server/test/identity.pg.test.ts`，驗證帳號並發情境的列鎖），沒設定時略過 |
 | `pnpm typecheck` | TypeScript strict 檢查 |
 | `pnpm build` | 建置前端外殼（`apps/web/dist`）、伺服器（`apps/server/dist`）與遊戲套件（收集到 `dist/games`） |
 | `pnpm build:games` | 只建置遊戲套件（`games/*/bundle`），收集到 `dist/games` |
 | `pnpm start` | 執行建置後的伺服器（同時提供前端，從 `dist/games` 載入遊戲） |
-| `pnpm e2e` | 瀏覽器端到端測試（Playwright；需要先 `pnpm build`，第一次要 `pnpm exec playwright install chromium`） |
+| `pnpm e2e` | 瀏覽器端到端測試（Playwright；需要先 `pnpm build`，第一次要 `pnpm exec playwright install chromium`）。測試用一個假的 SMTP 收信器接信（SMTP 埠 `E2E_SMTP_PORT`，預設 3212；取信用的 HTTP 埠 `E2E_MAIL_HTTP_PORT`，預設 3213），另外還用到 `E2E_PORT`（3210）、`E2E_EXT_PORT`（3211），埠被占用時用這些變數調整 |
 | `pnpm trace` | 需求追溯檢查：spec 的每個需求編號至少有一個測試引用，測試引用的編號必須存在（見下） |
 
 ## 驗證遊戲
@@ -85,9 +85,20 @@ docker run -d -p 3000:3000 -v platform-data:/data -v "$PWD/dist/games:/app/games
 ### 其他
 
 - 放在反向代理（TLS）後面時設 `TRUST_PROXY=true`，並把 WebSocket（`/ws`）一起轉發。`PUBLIC_ORIGIN` 必須是使用者看到的網址：Origin 檢查、cookie 的 Secure 屬性、OAuth callback、信件連結都以它為準。
-- OAuth callback：`<PUBLIC_ORIGIN>/api/auth/oauth/google/callback`、`<PUBLIC_ORIGIN>/api/auth/oauth/discord/callback`。沒設定的提供者不會顯示。
+- 用戶端位址（限流用）：`TRUST_PROXY=true` 時，取 `X-Forwarded-For` 由右往左第 `TRUSTED_PROXY_HOPS` 個位址（1 到 10，預設 1，只在 `TRUST_PROXY=true` 時有效；位址數不足時用連線來源）。要求：
+  - 代理必須附加或覆寫 `X-Forwarded-For`，不能原樣轉送用戶端自帶的值。
+  - 應用程式的埠不要對外開放，只讓代理連得到。
+  - 前面有 CDN 或多層代理時，把 `TRUSTED_PROXY_HOPS` 設成代理（含 CDN）的層數。設太小會讓許多使用者共用同一個限流額度，設太大會取到用戶端自帶的偽造值。
+  - **升級注意：** 舊版取最左邊的值，現在改取由右數來第 N 個；有多層代理的部署升級時務必設定。
+  - IPv6 以 /64 前綴計算限流，同一個 /64 共用額度；`::ffff:1.2.3.4` 與 `1.2.3.4` 視為同一位址。
+  - 代理附加的值可以帶連接埠（`1.2.3.4:41234`、`[2001:db8::1]:443`，例如 Azure Application Gateway），系統會先去掉連接埠。
+- OAuth callback：`<PUBLIC_ORIGIN>/api/auth/oauth/google/callback`、`<PUBLIC_ORIGIN>/api/auth/oauth/discord/callback`。沒設定的提供者不會顯示。OAuth 只能由平台頁面以 POST 發起（`POST /api/auth/oauth/:provider`，回傳授權網址並設定交易 cookie）；直接開舊的 GET 網址或跨站 POST 會被拒絕。
 - production 沒有 SMTP 時停用 Email 註冊與重設密碼（仍可用 OAuth）。
-- 管理員：在 `ADMIN_EMAILS` 列出 Email，驗證後自動成為管理員，可使用 `/admin`。
+- Email 註冊在驗證後才完成：申請註冊只會寄出驗證信，不建立憑證；要在申請註冊的那個瀏覽器開啟驗證連結才會完成（其他瀏覽器或身分開啟會看到說明，連結不會被消耗）。沒收到信可以在冷卻後重寄，新的連結會讓舊的失效。
+- 管理員：`ADMIN_EMAILS` 與 `ADMIN_OAUTH` 是管理員的**唯一來源**，成為管理員後可使用 `/admin`。
+  - `ADMIN_EMAILS`：逗號分隔的 Email，該 Email 的密碼憑證驗證後（或重設密碼後、伺服器啟動時）自動成為管理員。需要寄信設定（SMTP）才能驗證；沒有寄信設定又設了 `ADMIN_EMAILS` 時，啟動 log 會有 warn。
+  - `ADMIN_OAUTH`：逗號分隔，每項是 `google:<穩定 id>` 或 `discord:<穩定 id>`（provider 小寫；格式錯誤時伺服器無法啟動），沒有 SMTP、只開 OAuth 的部署用這個。穩定 id 的取得方式：先用該 provider 登入一次，再到資料庫查自己的 `credentials.subject`（`SELECT type, subject FROM credentials WHERE user_id = '<你的使用者 id>'`）。
+  - 直接改資料庫手動授予的管理員，會在下一次重啟時被降級；要保留就把他的 Email 或 OAuth 帳號加進上面的設定。兩個設定都為空時，重啟後沒有任何管理員。
 - 健康檢查 `GET /healthz`；log 是一行一個 JSON。`SIGTERM` 會停止接收新指令、寫入快照後結束（compose 預留 30 秒）。重啟後進行中的對局會從快照＋指令日誌恢復。
 
 ### 備份

@@ -5,7 +5,9 @@ import { PlayerFieldsForm } from '../components/PlayerFieldsForm';
 import { formatGameStat } from '../games';
 import { useLocale, useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
+import { useOAuthStart, type OAuthProviderId } from '../lib/oauth';
 import { Link, navigate, useLocation } from '../lib/router';
+import { refreshMe, resyncSession } from '../state/session';
 import { setState, toast, useStore } from '../state/store';
 
 const pct = (w: number, g: number) => (g ? `${Math.round((100 * w) / g)}%` : '—');
@@ -174,6 +176,24 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
   const [err, setErr] = useState<string | null>(null);
   const fail = (e: unknown) => toast(t(e instanceof ApiError ? e.messageKey : 'platform.err.internal'), 'error');
   const has = (c: 'password' | 'google' | 'discord') => me.credentials.includes(c);
+  // 綁定 Google／Discord：以 POST 發起 OAuth 後前往 provider（ID-08b）
+  const { busy: binding, start } = useOAuthStart(fail);
+  const bind = (p: OAuthProviderId) => start(p, { mode: 'bind' });
+  const resend = () =>
+    api('POST', '/api/auth/resend', {})
+      .then(() => toast(t('profile.resent'), 'ok'))
+      .catch(async (e) => {
+        if (e instanceof ApiError && e.code === 'nothing-to-verify') {
+          // 沒有可重寄的（申請已不在，例如別人搶先完成了同一個 Email，或已在其他分頁完成）：重新取得身分，畫面跟著更新
+          const wasPending = me.pendingEmail !== null;
+          await refreshMe().catch(() => undefined);
+          toast(t(wasPending ? 'auth.pendingGone' : e.messageKey), 'error');
+        } else if (e instanceof ApiError && e.code === 'unauthorized') {
+          // 舊 session 已失效：以目前的 cookie 重新同步身分
+          await resyncSession().catch(() => undefined);
+          toast(t('auth.sessionRefreshed'), 'error');
+        } else fail(e);
+      });
 
   const rename = async () => {
     setErr(null);
@@ -209,9 +229,9 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
             {has('google') ? (
               <Badge tone="ok">{t('profile.bound')}</Badge>
             ) : (
-              <a className="uk-btn uk-btn--sm" href="/api/auth/oauth/google?mode=bind">
+              <Button size="sm" busy={binding === 'google'} disabled={binding !== null} onClick={() => void bind('google')}>
                 {t('profile.bindGoogle')}
-              </a>
+              </Button>
             )}
           </li>
         )}
@@ -221,9 +241,9 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
             {has('discord') ? (
               <Badge tone="ok">{t('profile.bound')}</Badge>
             ) : (
-              <a className="uk-btn uk-btn--sm" href="/api/auth/oauth/discord?mode=bind">
+              <Button size="sm" busy={binding === 'discord'} disabled={binding !== null} onClick={() => void bind('discord')}>
                 {t('profile.bindDiscord')}
-              </a>
+              </Button>
             )}
           </li>
         )}
@@ -235,18 +255,19 @@ function AccountPanel({ me }: { me: MeResponse['user'] }) {
             ) : (
               <>
                 <Badge tone="danger">{t('profile.emailUnverified')}</Badge>
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    api('POST', '/api/auth/resend', {})
-                      .then(() => toast(t('profile.resent'), 'ok'))
-                      .catch(fail)
-                  }
-                >
+                <Button size="sm" onClick={() => void resend()}>
                   {t('profile.resend')}
                 </Button>
               </>
             )
+          ) : me.pendingEmail ? (
+            // 申請中的註冊（ID-04）：完成驗證前還沒有憑證；只能重寄，連結要在申請的瀏覽器開啟（ID-04f）
+            <>
+              <Badge>{t('profile.emailPending', { email: me.pendingEmail })}</Badge>
+              <Button size="sm" onClick={() => void resend()}>
+                {t('profile.resend')}
+              </Button>
+            </>
           ) : config.email ? (
             <Link to="/register" className="uk-btn uk-btn--sm">
               {t('profile.bindEmail')}

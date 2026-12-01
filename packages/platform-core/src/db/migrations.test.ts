@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { Kysely, SqliteDialect, sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { describe, expect, it } from 'vitest';
-import { MIGRATIONS, migrate } from './migrations';
+import { MIGRATIONS, migrate, tableInSearchPath } from './migrations';
 
 const fresh = () => new Kysely<any>({ dialect: new SqliteDialect({ database: new Database(':memory:') }) });
 const columns = async (db: Kysely<any>, table: string) =>
@@ -212,15 +212,159 @@ describe('migration 0007_suspend_resume（MATCH-32～38）', () => {
     await new Migrator({ db, provider: upTo(before) }).migrateToLatest();
     await db.insertInto('matches').values({ id: 'm1', room_id: 'r', game_id: 'g', rules_version: '1', ruleset_id: 'g@1', options: '{}', seed: 's', status: 'playing', ranked: 0, version: 0, started_at: 1 }).execute();
 
-    await migrate(db);
+    // 0008 之後還有更新的 migration；這裡只升到 0007 再退回 0007
+    const through7 = [...before, '0007_suspend_resume'];
+    await new Migrator({ db, provider: upTo(through7) }).migrateToLatest();
     expect(await columns(db, 'matches')).toContain('suspended_at');
     expect(await db.selectFrom('matches').select(['id', 'suspended_at']).executeTakeFirstOrThrow()).toEqual({ id: 'm1', suspended_at: null });
     expect(await columns(db, 'match_suspensions')).toEqual(['id', 'match_id', 'suspended_at', 'reason', 'resumed_at', 'left_seats', 'banks']);
 
-    const { error } = await new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } }).migrateDown();
+    const { error } = await new Migrator({ db, provider: upTo(through7) }).migrateDown();
     expect(error).toBeUndefined();
     expect(await columns(db, 'match_suspensions')).toEqual([]);
     expect(await columns(db, 'matches')).not.toContain('suspended_at');
     expect(await db.selectFrom('matches').select('id').execute()).toEqual([{ id: 'm1' }]);
+  });
+});
+
+describe('migration 0008_harden_login（ID-04b）', () => {
+  const THROUGH_0007 = ['0001_init', '0002_gender', '0003_player_attributes', '0004_match_reports', '0005_achievements', '0006_external_matches', '0007_suspend_resume'];
+  const USED_AT = 7;
+
+  /** 升級前的資料：使用者 a 有三個已驗證的密碼憑證（其中兩個建立時間相同）、一個 Google 憑證與三個信件連結；b 是正常的會員 */
+  const seed = async (db: Kysely<any>) => {
+    await upTo(db, THROUGH_0007);
+    await db.insertInto('users').values([
+      { id: 'a', display_name: 'A', kind: 'member', role: 'user', created_at: 1 },
+      { id: 'b', display_name: 'B', kind: 'member', role: 'user', created_at: 1 },
+    ]).execute();
+    const cred = (id: string, user_id: string, type: string, subject: string, created_at: number) =>
+      ({ id, user_id, type, subject, secret_hash: type === 'password' ? 'h' : null, verified_at: 2, created_at });
+    // 插入順序故意與預期保留的順序不同，避免 rowid 碰巧等於答案
+    await db.insertInto('credentials').values([
+      cred('a-late', 'a', 'password', 'late@example.com', 5),
+      cred('a-z', 'a', 'password', 'z@example.com', 1),
+      cred('a-m', 'a', 'password', 'm@example.com', 1),
+      cred('a-google', 'a', 'google', 'g-123', 0),
+      cred('b-pw', 'b', 'password', 'b@example.com', 1),
+    ]).execute();
+    await db.insertInto('email_tokens').values([
+      { token_hash: 'a-verify', user_id: 'a', purpose: 'verify', subject: 'z@example.com', expires_at: 1e15, used_at: null },
+      { token_hash: 'a-reset', user_id: 'a', purpose: 'reset', subject: 'm@example.com', expires_at: 1e15, used_at: null },
+      { token_hash: 'a-used', user_id: 'a', purpose: 'verify', subject: 'm@example.com', expires_at: 1e15, used_at: USED_AT },
+      { token_hash: 'b-verify', user_id: 'b', purpose: 'verify', subject: 'b@example.com', expires_at: 1e15, used_at: null },
+    ]).execute();
+  };
+
+  /** 清理後的可比較狀態；used_at 取決於執行時間，只記錄是否被標成已使用 */
+  const state = async (db: Kysely<any>) => ({
+    credentials: await db.selectFrom('credentials').select(['id', 'user_id', 'type', 'subject', 'verified_at', 'created_at']).orderBy('id').execute(),
+    tokens: (await db.selectFrom('email_tokens').select(['token_hash', 'used_at']).orderBy('token_hash').execute()).map((t) => ({
+      token_hash: t.token_hash,
+      used_at: t.used_at === null ? null : Number(t.used_at) === USED_AT ? USED_AT : 'marked',
+    })),
+  });
+
+  const expected = {
+    credentials: [
+      // a：Google 憑證不受影響；密碼只留 created_at 最早、相同時 id 較小的 a-m，且變成未驗證
+      { id: 'a-google', user_id: 'a', type: 'google', subject: 'g-123', verified_at: 2, created_at: 0 },
+      { id: 'a-m', user_id: 'a', type: 'password', subject: 'm@example.com', verified_at: null, created_at: 1 },
+      // b 只有一個密碼憑證，維持原樣
+      { id: 'b-pw', user_id: 'b', type: 'password', subject: 'b@example.com', verified_at: 2, created_at: 1 },
+    ],
+    tokens: [
+      { token_hash: 'a-reset', used_at: 'marked' },
+      { token_hash: 'a-used', used_at: USED_AT },
+      { token_hash: 'a-verify', used_at: 'marked' },
+      { token_hash: 'b-verify', used_at: null },
+    ],
+  };
+
+  it('[ID-04b] 升級前的重複密碼憑證：只留最早的且變成未驗證，未使用的連結失效，之後無法再插入第二個', async () => {
+    const db = fresh();
+    await seed(db);
+    await migrate(db);
+    expect(await state(db)).toEqual(expected);
+
+    // 部分唯一索引：同一位使用者不能再有第二個密碼憑證
+    const second = { id: 'a-2', user_id: 'a', type: 'password', subject: 'other@example.com', secret_hash: 'h', verified_at: null, created_at: 9 };
+    await expect(db.insertInto('credentials').values(second).execute()).rejects.toThrow(/credentials\.user_id|credentials_user_password/);
+    // 其他種類的憑證、其他使用者的密碼憑證不受限制
+    await db.insertInto('credentials').values({ ...second, id: 'a-discord', type: 'discord', subject: 'd-1' }).execute();
+    await db.insertInto('users').values({ id: 'c', display_name: 'C', kind: 'member', role: 'user', created_at: 1 }).execute();
+    await db.insertInto('credentials').values({ ...second, id: 'c-pw', user_id: 'c' }).execute();
+  });
+
+  it('[ID-04b] 在第 1 步之後中斷，重跑的結果與一次跑完相同', async () => {
+    const straight = fresh();
+    await seed(straight);
+    await migrate(straight);
+
+    const db = fresh();
+    await seed(db);
+    // SQLite 不把 migration 包在交易裡：讓第 2 步（標記信件連結）失敗，模擬第 1 步之後中斷
+    await sql`create trigger interrupt before update on email_tokens begin select raise(abort, 'interrupted'); end`.execute(db);
+    await expect(migrate(db)).rejects.toThrow();
+    // 第 1 步已經寫入：a 的密碼憑證都變成未驗證，但重複資料還在
+    const halfway = await db.selectFrom('credentials').select(['id', 'verified_at']).where('user_id', '=', 'a').where('type', '=', 'password').orderBy('id').execute();
+    expect(halfway).toEqual([
+      { id: 'a-late', verified_at: null },
+      { id: 'a-m', verified_at: null },
+      { id: 'a-z', verified_at: null },
+    ]);
+
+    await sql`drop trigger interrupt`.execute(db);
+    await migrate(db);
+    expect(await state(db)).toEqual(await state(straight));
+    expect(await state(db)).toEqual(expected);
+    await expect(
+      db.insertInto('credentials').values({ id: 'a-2', user_id: 'a', type: 'password', subject: 'x@example.com', secret_hash: 'h', verified_at: null, created_at: 9 }).execute(),
+    ).rejects.toThrow();
+  });
+
+  it('檢查欄位只看 ALTER TABLE 實際會改到的那張表：Postgres 比對 current_schema()，SQLite 沒有 schema 只比對表名', () => {
+    const t = (name: string, schema: string | undefined, cols: string[]) => ({ name, schema, isView: false, columns: cols.map((c) => ({ name: c })) });
+    // 名稱排序較前的 schema aaa 也有 users（而且已經有 auth_epoch）：要選到 search_path 上的 app.users
+    const pg = [t('users', 'aaa', ['id', 'auth_epoch']), t('users', 'app', ['id']), t('email_tokens', 'app', ['token_hash'])];
+    expect(tableInSearchPath(pg, 'users', 'app')?.schema).toBe('app');
+    expect(tableInSearchPath(pg, 'users', 'app')?.columns.map((c) => c.name)).toEqual(['id']);
+    expect(tableInSearchPath(pg, 'email_tokens', 'aaa')).toBeUndefined();
+    const lite = [t('users', undefined, ['id'])];
+    expect(tableInSearchPath(lite, 'users', undefined)?.name).toBe('users');
+    expect(tableInSearchPath(lite, 'credentials', undefined)).toBeUndefined();
+  });
+
+  it('新增 users.auth_epoch（既有使用者為 0）與 email_tokens.secret_hash（既有連結為空）', async () => {
+    const db = fresh();
+    await seed(db);
+    await migrate(db);
+    expect(await columns(db, 'users')).toContain('auth_epoch');
+    expect(await columns(db, 'email_tokens')).toContain('secret_hash');
+    expect((await db.selectFrom('users').select(['id', 'auth_epoch']).orderBy('id').execute()).map((u) => ({ ...u, auth_epoch: Number(u.auth_epoch) }))).toEqual([
+      { id: 'a', auth_epoch: 0 },
+      { id: 'b', auth_epoch: 0 },
+    ]);
+    expect(await db.selectFrom('email_tokens').select('secret_hash').distinct().execute()).toEqual([{ secret_hash: null }]);
+    // 新使用者不指定也預設為 0
+    await db.insertInto('users').values({ id: 'n', display_name: 'N', kind: 'guest', role: 'user', created_at: 1 }).execute();
+    expect(Number((await db.selectFrom('users').select('auth_epoch').where('id', '=', 'n').executeTakeFirstOrThrow()).auth_epoch)).toBe(0);
+  });
+
+  it('[ID-04b] down 只刪除索引：刪掉的資料不還原、新欄位保留；之後再 up 仍正確', async () => {
+    const db = fresh();
+    await seed(db);
+    await migrate(db);
+    const { error } = await new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } }).migrateDown();
+    expect(error).toBeUndefined();
+    expect(await state(db)).toEqual(expected);
+    expect(await columns(db, 'users')).toContain('auth_epoch');
+    expect(await columns(db, 'email_tokens')).toContain('secret_hash');
+    // 索引已移除，可以再插入第二個密碼憑證
+    await db.insertInto('credentials').values({ id: 'a-2', user_id: 'a', type: 'password', subject: 'x@example.com', secret_hash: 'h', verified_at: 2, created_at: 9 }).execute();
+
+    // 再升級一次：欄位已存在也不會失敗，新的重複資料一樣被清理
+    await migrate(db);
+    expect((await db.selectFrom('credentials').select('id').where('user_id', '=', 'a').where('type', '=', 'password').execute()).map((c) => c.id)).toEqual(['a-m']);
   });
 });

@@ -6,6 +6,10 @@ export type ConnState = 'connecting' | 'open' | 'closed';
 type Listener = (msg: ServerMsg) => void;
 
 const PING_MS = 15_000;
+/** 伺服器主動撤銷 session 時的關閉代碼（design Decision 7） */
+export const SESSION_ENDED_CODE = 4001;
+/** 連線還沒開啟就關閉連續幾次後，通知外部檢查 session 是否還有效 */
+const UNOPENED_CLOSE_LIMIT = 3;
 const CMD_TIMEOUT_MS = 10_000;
 
 function uuid(): string {
@@ -30,7 +34,15 @@ export class Realtime {
   private stopped = true;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 連續「還沒開啟就關閉」的次數 */
+  private unopenedCloses = 0;
   state: ConnState = 'closed';
+  /** 每次 stop() 加 1：非同步流程用它判斷自己等待期間是否有別的流程改了連線 */
+  generation = 0;
+  /** 收到非自己造成的 4001（session 被伺服器撤銷）；這時不自動重連，由外部取得新 session 後再 restart() */
+  onSessionEnded: (() => void) | null = null;
+  /** 連線連續 3 次還沒開啟就關閉（可能是離線期間 session 失效，upgrade 被回 401，瀏覽器只看得到 1006） */
+  onUnstable: (() => void) | null = null;
   /** serverTime − clientTime（ms） */
   offset = 0;
   /** 重連時要補的對局 */
@@ -42,11 +54,25 @@ export class Realtime {
     this.connect();
   }
 
+  get isStopped(): boolean {
+    return this.stopped;
+  }
+
   stop() {
     this.stopped = true;
+    this.generation++;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.ws?.close(1000);
+    this.reconnectTimer = null;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    // 已停止的連線之後的任何事件（包含 close）一律忽略，不會觸發重連或 4001 處理
+    const ws = this.ws;
     this.ws = null;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+      ws.close(1000);
+    }
+    this.failPending();
     this.setState('closed');
   }
 
@@ -54,6 +80,7 @@ export class Realtime {
   restart() {
     this.stop();
     this.retry = 0;
+    this.unopenedCloses = 0;
     this.start();
   }
 
@@ -96,14 +123,25 @@ export class Realtime {
     for (const f of this.stateListeners) f(s);
   }
 
+  private failPending() {
+    for (const [, p] of this.pendingCmds) {
+      clearTimeout(p.timer);
+      p.resolve({ ok: false, messageKey: 'platform.err.network' });
+    }
+    this.pendingCmds.clear();
+  }
+
   private connect() {
     if (this.stopped) return;
     this.setState('connecting');
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     this.ws = ws;
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
       this.retry = 0;
+      this.unopenedCloses = 0;
       this.setState('open');
       this.send(this.resume ? { type: 'hello', resume: this.resume } : { type: 'hello' });
       this.ping();
@@ -119,17 +157,25 @@ export class Realtime {
       }
       this.handle(msg);
     };
-    ws.onclose = () => {
+    ws.onclose = (e) => {
+      // 不是目前的連線（已被 stop() 或取代）就忽略
+      if (this.ws !== ws || this.stopped) return;
       if (this.pingTimer) clearInterval(this.pingTimer);
       this.pingTimer = null;
-      if (this.ws === ws) this.ws = null;
-      for (const [, p] of this.pendingCmds) {
-        clearTimeout(p.timer);
-        p.resolve({ ok: false, messageKey: 'platform.err.network' });
-      }
-      this.pendingCmds.clear();
-      if (this.stopped) return;
+      this.ws = null;
+      this.failPending();
       this.setState('closed');
+      if (e.code === SESSION_ENDED_CODE) {
+        // session 已被撤銷：重連只會帶著失效的 cookie，改由外部取得新 session 後重連
+        this.retry = 0;
+        this.unopenedCloses = 0;
+        this.onSessionEnded?.();
+        return;
+      }
+      if (!opened && ++this.unopenedCloses >= UNOPENED_CLOSE_LIMIT) {
+        this.unopenedCloses = 0;
+        this.onUnstable?.();
+      }
       const delay = Math.min(10_000, 500 * 2 ** this.retry++) + Math.random() * 300;
       this.reconnectTimer = setTimeout(() => this.connect(), delay);
     };
