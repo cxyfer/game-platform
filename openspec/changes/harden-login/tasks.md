@@ -31,11 +31,65 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
 - [x] D1 更新 README（`ADMIN_EMAILS` 與 `ADMIN_OAUTH` 是唯一來源、如何取得 OAuth 穩定 id、手動授予會失效、`ADMIN_EMAILS` 需要寄信設定；`TRUSTED_PROXY_HOPS` 的設定、代理要求與升級注意；註冊在驗證後才完成、驗證連結要在申請的瀏覽器開啟）、`.env.example`，以及 ADR／ROADMAP 中提到的地方
 - [ ] D2 跑 `pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，全部通過
 - [ ] D3 PR 說明附上線前後的手動檢查，含可直接執行的 SQL：
-  - 上線前（這一項與下一項都要在部署新版之前做，伺服器啟動時就會執行 migration 0008，會清理並刪除這裡要列出的資料）：列出同一個 `user_id` 有兩筆以上 `type = 'password'` 的使用者與 Email（migration 會清理）；列出升級前留下的未驗證密碼憑證與其中有戰績的帳號（持有人完成註冊驗證時會依 ID-04c 取代它們，考慮先通知本人完成驗證）；把手動授予的管理員 Email 加進 `ADMIN_EMAILS`，或把他的 OAuth 帳號加進 `ADMIN_OAUTH`；有 CDN 或多層代理時設定 `TRUSTED_PROXY_HOPS`
+  - 執行這些 SQL 之前：
+    - 下列 SQL 都已在 SQLite 與 Postgres 16 實際執行過；只有「唯一索引已建立」的檢查兩種資料庫寫法不同，各自標明。
+    - `created_at`、`verified_at` 在兩種資料庫都是 Unix 毫秒整數（`bigint`），直接用數字比較。要看成時間：SQLite 用 `datetime(created_at / 1000, 'unixepoch')`，Postgres 用 `to_timestamp(created_at / 1000.0)`。
+    - `<ADMIN_EMAILS>` 換成 `ADMIN_EMAILS` 的每個 Email：去掉空白、轉成小寫（和伺服器的比對方式相同），各自用單引號包起來，以逗號分隔，例如 `'admin@example.com', 'ops@example.com'`。
+    - `<ADMIN_OAUTH>` 換成 `ADMIN_OAUTH` 的每一項：去掉空白，保持 `provider:穩定 id` 的形式，各自用單引號包起來，例如 `'google:1234567890', 'discord:9876543210'`。
+    - 設定為空時填 `''`，不要留下空的括號：Postgres 不接受 `IN ()`。值裡有單引號時寫成兩個單引號。
+    - `<credential_id>`、`<user_id>` 換成前面查詢輸出的 id，保留外面的單引號。
+  - 上線前（以下幾項都要在部署新版之前做：伺服器啟動時就會執行 migration 0008，會清理並刪除這裡要列出的資料）：
+    - 列出同一個 `user_id` 有兩筆以上 `type = 'password'` 的使用者與 Email。0008 會把這些帳號所有密碼憑證的 `verified_at` 清成 NULL，每位只留 `created_at` 最早（相同時 `id` 較小）的一筆；`after_0008` 欄就是用同樣的規則算出的結果（`delete` 會被刪除，`keep-unverified` 保留但變成未驗證）：
+      ```sql
+      SELECT c.user_id, c.id AS credential_id, c.subject AS email, c.created_at, c.verified_at,
+             CASE WHEN EXISTS (
+               SELECT 1 FROM credentials o
+               WHERE o.user_id = c.user_id
+                 AND o.type = 'password'
+                 AND (o.created_at < c.created_at OR (o.created_at = c.created_at AND o.id < c.id))
+             ) THEN 'delete' ELSE 'keep-unverified' END AS after_0008
+      FROM credentials c
+      WHERE c.type = 'password'
+        AND c.user_id IN (
+          SELECT user_id FROM credentials
+          WHERE type = 'password'
+          GROUP BY user_id
+          HAVING COUNT(*) > 1
+        )
+      ORDER BY c.user_id, c.created_at, c.id;
+      ```
+    - 列出升級前留下的未驗證密碼憑證與其中有戰績的帳號。持有人完成註冊驗證時會依 ID-04c 取代它們，考慮先通知本人完成驗證。
+      - `settled_matches` 是個人頁顯示的已結算對局（`report_seats`）。
+      - `match_seat_rows` 是對局座位（`match_seats`），含未結算的對局與舊資料庫搬來的對局。
+      - 兩者任一大於 0 就是有戰績。
+      - `other_credentials` 為 0 的帳號，憑證被取代後會變回訪客（現有 session 保留），之後無法再用這個 Email 登入。
+      ```sql
+      SELECT c.user_id, u.display_name, u.kind, c.id AS credential_id, c.subject AS email, c.created_at,
+             (SELECT COUNT(*) FROM credentials x WHERE x.user_id = c.user_id AND x.id <> c.id) AS other_credentials,
+             (SELECT COUNT(*) FROM report_seats r WHERE r.user_id = c.user_id) AS settled_matches,
+             (SELECT COUNT(*) FROM match_seats s WHERE s.user_id = c.user_id) AS match_seat_rows
+      FROM credentials c
+      JOIN users u ON u.id = c.user_id
+      WHERE c.type = 'password'
+        AND c.verified_at IS NULL
+      ORDER BY c.user_id, c.created_at;
+      ```
+    - 列出目前的管理員與他們的憑證，把手動授予的管理員 Email 加進 `ADMIN_EMAILS`，或把他的 OAuth 帳號加進 `ADMIN_OAUTH`。
+      - `type = 'password'` 的 `subject` 是 Email。`verified_at` 為 NULL 的 Email，或在上面「兩筆以上密碼憑證」清單上的 Email，放進 `ADMIN_EMAILS` 也不會生效（0008 會清空後者的驗證）。
+      - 其他 `type` 寫成 `type:subject`（如 `google:1234567890`）加進 `ADMIN_OAUTH`。
+      - 沒有任何憑證（`type` 為 NULL）的管理員，升級後會被降級。
+      ```sql
+      SELECT u.id AS user_id, u.display_name, c.type, c.subject, c.verified_at
+      FROM users u
+      LEFT JOIN credentials c ON c.user_id = u.id
+      WHERE u.role = 'admin'
+      ORDER BY u.id, c.type, c.subject;
+      ```
+    - 有 CDN 或多層代理時設定 `TRUSTED_PROXY_HOPS`。
   - 上線前，**部署新版之前**：排查修補前可能已被利用的後門，並保存輸出。
     - 為什麼一定要在部署前：伺服器啟動時就會執行 migration，0008 會把重複帳號所有密碼憑證的 `verified_at` 清成 NULL，並刪掉多出來的密碼憑證。之後再查，最可疑的帳號會因為 `verified_at` 是 NULL 而查不到。上線後的重設與註冊驗證也會改寫 `verified_at`，所以越早查越可靠。
     - 對正式資料庫執行，或對部署前一刻的備份執行。
-    - 條件：OAuth 憑證的 `created_at` 介於同帳號密碼憑證的 `created_at` 與 `verified_at` 之間。列出的帳號交給營運者確認（SQLite 與 Postgres 都可執行）：
+    - 條件：OAuth 憑證的 `created_at` 介於同帳號密碼憑證的 `created_at` 與 `verified_at` 之間（含兩端）。一筆密碼憑證配一筆 OAuth 憑證輸出一列，所以有兩筆密碼憑證的帳號可能出現多列。列出的帳號交給營運者確認：
       ```sql
       SELECT p.user_id, p.subject AS email, p.created_at AS password_created_at, p.verified_at AS password_verified_at,
              o.id AS oauth_credential_id, o.type AS oauth_provider, o.subject AS oauth_subject, o.created_at AS oauth_created_at
@@ -48,15 +102,54 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
       ORDER BY p.user_id, o.created_at;
       ```
     - 0008 不會移除 OAuth 憑證。所以上面「兩筆以上密碼憑證」清單上的帳號，也要對照這份輸出，確認帳號上的 OAuth 是否屬於本人；migration 清理之後，那些 OAuth 仍然可以登入。
-  - 上線後：確認沒有任何使用者有兩筆密碼憑證、唯一索引已建立；`users.role = 'admin'` 的名單與 `ADMIN_EMAILS`、`ADMIN_OAUTH` 一致；log 中的用戶端位址是真實位址；OAuth 登入與綁定可以前往 provider；申請註冊後在同一個瀏覽器開啟驗證連結可完成註冊、在其他瀏覽器開啟會看到說明
+  - 上線後：
+    - 確認沒有任何使用者有兩筆密碼憑證（應該沒有任何輸出）：
+      ```sql
+      SELECT user_id, COUNT(*) AS password_credentials
+      FROM credentials
+      WHERE type = 'password'
+      GROUP BY user_id
+      HAVING COUNT(*) > 1;
+      ```
+    - 確認唯一索引已建立（各輸出一列，定義是 `UNIQUE`、欄位 `user_id`、條件 `type = 'password'`）。只有這一項兩種資料庫寫法不同。
+      - SQLite：
+        ```sql
+        SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name = 'credentials_user_password';
+        ```
+      - Postgres：
+        ```sql
+        SELECT schemaname, indexname, indexdef FROM pg_indexes WHERE indexname = 'credentials_user_password';
+        ```
+    - 確認 `users.role = 'admin'` 的名單與 `ADMIN_EMAILS`、`ADMIN_OAUTH` 一致（應該沒有任何輸出）。條件和伺服器的管理員同步相同：已驗證且 Email 在 `ADMIN_EMAILS` 內的密碼憑證，或 `type:subject` 在 `ADMIN_OAUTH` 內的 OAuth 憑證。`admin-not-in-settings` 是設定外的管理員，`in-settings-not-admin` 是符合設定卻不是管理員的使用者；伺服器啟動時會同步，所以兩種都不應該出現：
+      ```sql
+      SELECT 'admin-not-in-settings' AS problem, u.id AS user_id, u.display_name
+      FROM users u
+      WHERE u.role = 'admin'
+        AND u.id NOT IN (
+          SELECT user_id FROM credentials
+          WHERE (type = 'password' AND verified_at IS NOT NULL AND subject IN (<ADMIN_EMAILS>))
+             OR (type || ':' || subject) IN (<ADMIN_OAUTH>)
+        )
+      UNION ALL
+      SELECT 'in-settings-not-admin' AS problem, u.id AS user_id, u.display_name
+      FROM users u
+      WHERE u.role <> 'admin'
+        AND u.id IN (
+          SELECT user_id FROM credentials
+          WHERE (type = 'password' AND verified_at IS NOT NULL AND subject IN (<ADMIN_EMAILS>))
+             OR (type || ':' || subject) IN (<ADMIN_OAUTH>)
+        )
+      ORDER BY problem, user_id;
+      ```
+    - log 中的用戶端位址是真實位址；OAuth 登入與綁定可以前往 provider；申請註冊後在同一個瀏覽器開啟驗證連結可完成註冊、在其他瀏覽器開啟會看到說明。
   - 上線後，補救 `ADMIN_EMAILS` 的帳號。
     - 為什麼要做：修補前的驗證連結不比對開啟者的身分。攻擊者可能註冊了管理員的 Email，再讓真正的持有人點了那封驗證信，於是攻擊者的帳號帶著已驗證的管理員 Email。這種帳號只有一筆密碼憑證，0008 不會處理它；依 ID-12，它照樣是管理員，「role 與設定一致」的檢查也會把它當成正常。資料庫裡看不出驗證連結是誰點的，所以只能靠下面的流程補救。
-    - 列出這些帳號。`IN` 裡填 `ADMIN_EMAILS` 的每個 Email，去掉空白並轉成小寫，和伺服器的比對方式相同（SQLite 與 Postgres 都可執行）：
+    - 列出這些帳號（`<ADMIN_EMAILS>` 的填法見最前面）：
       ```sql
       SELECT u.id AS user_id, u.display_name, u.role, c.subject AS email, c.created_at, c.verified_at
       FROM users u
       JOIN credentials c ON c.user_id = u.id AND c.type = 'password'
-      WHERE c.subject IN ('admin@example.com', 'ops@example.com')
+      WHERE c.subject IN (<ADMIN_EMAILS>)
         AND c.verified_at IS NOT NULL
       ORDER BY c.subject;
       ```
@@ -70,12 +163,12 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
         AND c.user_id IN (
           SELECT user_id FROM credentials
           WHERE type = 'password'
-            AND subject IN ('admin@example.com', 'ops@example.com')
+            AND subject IN (<ADMIN_EMAILS>)
             AND verified_at IS NOT NULL
         )
       ORDER BY c.user_id, c.created_at;
       ```
-    - 有本人不認得的 OAuth 憑證時，刪除那一筆，再刪除該使用者的所有 session（即時連線會在 60 秒內被定期檢查關閉，ID-07d）：
+    - 有本人不認得的 OAuth 憑證時，刪除那一筆，再刪除該使用者的所有 session（即時連線會在 60 秒內被定期檢查關閉，ID-07d）。`type <> 'password'` 是防呆：誤填密碼憑證的 id 時不會刪除任何資料。
       ```sql
       DELETE FROM credentials WHERE id = '<credential_id>' AND type <> 'password';
       DELETE FROM sessions WHERE user_id = '<user_id>';
