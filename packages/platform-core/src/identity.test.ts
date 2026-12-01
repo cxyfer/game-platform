@@ -442,6 +442,19 @@ describe('帳號與身分（P-ID）', () => {
     expect((await w.identity.userBySession(bystander))?.id).toBe(other.id);
   });
 
+  it('liveSessionHashes 只回傳存在且未到期的 session 雜湊（定期檢查用，design Decision 7）', async () => {
+    const w = await world();
+    const guest = await w.identity.createGuest();
+    const live = await w.identity.createSession(guest.id, null);
+    const expired = await w.identity.createSession(guest.id, null);
+    const gone = await w.identity.createSession(guest.id, null);
+    await w.db.updateTable('sessions').set({ expires_at: w.clock.now() - 1 }).where('token_hash', '=', sha256(expired)).execute();
+    await w.identity.logout(gone);
+    const hashes = [live, expired, gone, 'never-existed'].map(sha256);
+    expect(await w.identity.liveSessionHashes([...hashes, sha256(live)])).toEqual(new Set([sha256(live)]));
+    expect(await w.identity.liveSessionHashes([])).toEqual(new Set());
+  });
+
   it('[ID-03a] OAuth 只以穩定 id 辨識：訪客第一次綁定升級為會員並採用合法的顯示名稱，之後以同一個 id 登入回到同一位使用者', async () => {
     const w = await world();
     const g = await w.identity.createGuest();

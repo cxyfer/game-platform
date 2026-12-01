@@ -120,7 +120,10 @@ async function verifiedEmailMember(
 class Socket {
   msgs: ServerMsg[] = [];
   private waiters: Array<{ pred: (m: ServerMsg) => boolean; resolve: (m: ServerMsg) => void }> = [];
+  /** 連線關閉時 resolve，帶關閉代碼與原因 */
+  readonly closed: Promise<{ code: number; reason: string }>;
   constructor(readonly ws: WebSocket) {
+    this.closed = new Promise((resolve) => ws.once('close', (code, reason) => resolve({ code, reason: reason.toString() })));
     ws.on('message', (d) => {
       const m = JSON.parse(d.toString()) as ServerMsg;
       this.msgs.push(m);
@@ -1029,6 +1032,101 @@ describe('管理員同步（ID-12、ID-12a、ID-12b，harden-login B6）', () =>
     const again = new Client(second.base);
     again.cookie = client.cookie;
     expect(await adminStatus(again)).toBe(403);
+  });
+});
+
+describe('session 失效時關閉即時連線（ID-07c、ID-07d，harden-login C1）', () => {
+  const SESSION_ENDED = { code: 4001, reason: 'session-ended' };
+  /** 等一小段真實時間後確認連線仍開著（伺服器的關閉是同一輪送出的，等待是為了讓誤關的 close frame 有機會抵達） */
+  const stillOpen = async (s: Socket) => {
+    await new Promise((r) => setTimeout(r, 100));
+    return s.ws.readyState === WebSocket.OPEN;
+  };
+
+  it('[ID-07c] 登出其他裝置：甲選擇後乙的即時連線以 4001 關閉，甲的即時連線不受影響', async () => {
+    const { base, port, mailer } = await boot();
+    const { client: a, email, password } = await verifiedEmailMember(base, mailer, { email: 'dev@example.com' });
+    const b = new Client(base);
+    expect((await b.req('POST', '/api/auth/login', { email, password })).status).toBe(200);
+    const sa = await Socket.open(port, a.cookie);
+    const sb = await Socket.open(port, b.cookie);
+    expect((await a.req('POST', '/api/auth/logout-others', {})).status).toBe(200);
+    expect(await sb.closed).toEqual(SESSION_ENDED);
+    expect(await stillOpen(sa)).toBe(true);
+    sa.close();
+  });
+
+  it('[ID-07c] 登出：同一個瀏覽器兩個分頁的即時連線都以 4001 關閉，其他瀏覽器的連線不受影響', async () => {
+    const { base, port, mailer } = await boot();
+    const { client, email, password } = await verifiedEmailMember(base, mailer, { email: 'out@example.com' });
+    const other = new Client(base);
+    expect((await other.req('POST', '/api/auth/login', { email, password })).status).toBe(200);
+    const tab1 = await Socket.open(port, client.cookie);
+    const tab2 = await Socket.open(port, client.cookie);
+    const elsewhere = await Socket.open(port, other.cookie);
+    expect((await client.req('POST', '/api/auth/logout', {})).status).toBe(200);
+    expect(await tab1.closed).toEqual(SESSION_ENDED);
+    expect(await tab2.closed).toEqual(SESSION_ENDED);
+    expect(await stillOpen(elsewhere)).toBe(true);
+    elsewhere.close();
+  });
+
+  it('[ID-07c] 重設密碼：他所有的即時連線都以 4001 關閉，其他使用者的連線不受影響', async () => {
+    const { base, port, mailer } = await boot();
+    const { client, email, password } = await verifiedEmailMember(base, mailer, { email: 'reset@example.com' });
+    const second = new Client(base);
+    expect((await second.req('POST', '/api/auth/login', { email, password })).status).toBe(200);
+    const stranger = new Client(base);
+    await stranger.req('POST', '/api/session', {});
+    const s1 = await Socket.open(port, client.cookie);
+    const s2 = await Socket.open(port, second.cookie);
+    const s3 = await Socket.open(port, stranger.cookie);
+    expect((await new Client(base).req('POST', '/api/auth/reset-request', { email })).status).toBe(200);
+    expect((await new Client(base).req('POST', '/api/auth/reset', { token: mailer.tokenFor(email), password: 'brand new password' })).status).toBe(200);
+    expect(await s1.closed).toEqual(SESSION_ENDED);
+    expect(await s2.closed).toEqual(SESSION_ENDED);
+    expect(await stillOpen(s3)).toBe(true);
+    s3.close();
+  });
+
+  it('[ID-07d] session 到期：時間再經過 60 秒後，以它建立的即時連線已以 4001 關閉', async () => {
+    const clock = new FakeClock();
+    const { server, base, port } = await boot('sqlite::memory:', {}, { clock });
+    const c = new Client(base);
+    await c.req('POST', '/api/session', {});
+    const keep = new Client(base);
+    await keep.req('POST', '/api/session', {});
+    const s = await Socket.open(port, c.cookie);
+    const live = await Socket.open(port, keep.cookie);
+    // 直接把這個 session 的到期時間改成過去
+    const sid = c.cookie.match(/fp_sid=([^;]+)/)![1]!;
+    const hash = createHash('sha256').update(decodeURIComponent(sid)).digest('hex');
+    await server.ctx.db.updateTable('sessions').set({ expires_at: clock.now() - 1 }).where('token_hash', '=', hash).execute();
+    await clock.advance(60_000);
+    expect(await s.closed).toEqual(SESSION_ENDED);
+    expect(await stillOpen(live)).toBe(true);
+    live.close();
+  });
+
+  it('[ID-07d] 輪換：訪客在一個分頁登入時不主動關閉，時間再經過 60 秒後另一個分頁以舊 session 建立的連線已以 4001 關閉', async () => {
+    const clock = new FakeClock();
+    const { base, port, mailer } = await boot('sqlite::memory:', {}, { clock });
+    const { email, password } = await verifiedEmailMember(base, mailer, { email: 'rot@example.com' });
+    const guest = new Client(base);
+    await guest.req('POST', '/api/session', {});
+    const tab1 = await Socket.open(port, guest.cookie);
+    const tab2 = await Socket.open(port, guest.cookie);
+    // tab1 停止自己的即時連線後登入（前端的做法，design Decision 7）；login 輪換 session，舊 session 被刪除
+    tab1.close();
+    await tab1.closed;
+    expect((await guest.req('POST', '/api/auth/login', { email, password })).status).toBe(200);
+    const fresh = await Socket.open(port, guest.cookie);
+    // 輪換不主動關閉（design Decision 7）
+    expect(await stillOpen(tab2)).toBe(true);
+    await clock.advance(60_000);
+    expect(await tab2.closed).toEqual(SESSION_ENDED);
+    expect(await stillOpen(fresh)).toBe(true);
+    fresh.close();
   });
 });
 

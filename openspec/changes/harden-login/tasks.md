@@ -19,7 +19,7 @@ Workflow：使用者審過 spec 差異（`specs/id/spec.md`）與 design 後才�
 
 ## C. session、OAuth、限流
 
-- [ ] C1 先寫失敗的測試：[ID-07c] 登出（含同瀏覽器的其他分頁）、登出其他裝置、重設密碼時立即以 4001 關閉對應的即時連線；[ID-07d] 直接把 session 的到期時間改成過去（或刪除輪換掉的舊 session），再以 FakeClock `advance(60_000)`，連線已以 4001 關閉（定期檢查先排下一次計時器再查詢，避免大幅推進時漏掉）；再實作連線的 session 記錄、主動關閉與以 `clock.setTimeout` 排程的定期檢查（Decision 7）
+- [x] C1 先寫失敗的測試：[ID-07c] 登出（含同瀏覽器的其他分頁）、登出其他裝置、重設密碼時立即以 4001 關閉對應的即時連線；[ID-07d] 直接把 session 的到期時間改成過去（或刪除輪換掉的舊 session），再以 FakeClock `advance(60_000)`，連線已以 4001 關閉（定期檢查先排下一次計時器再查詢，避免大幅推進時漏掉）；再實作連線的 session 記錄、主動關閉與以 `clock.setTimeout` 排程的定期檢查（Decision 7）
 - [ ] C2 前端（Decision 7）：會改變 session 的操作前先停止即時連線、忽略已停止連線的 close、重新取得 session 做成 single-flight、處理非自己造成的 4001 與重連時的 401；測試 [ID-07c] 單一分頁登入或登出後只建立一個 session，cookie 與畫面上的使用者一致；忘記密碼頁加上「帳號也綁了 Google／Discord 時請改用它登入後重寄驗證信」的說明
 - [ ] C3 先寫失敗的測試：[ID-08b] 跨站 POST 與舊的 GET 都被拒、沒有 OAuth 交易 cookie，允許的 Origin 回傳授權網址並設定 cookie；再改路由與前端登入頁、個人頁的按鈕（Decision 8）
 - [ ] C4 先寫失敗的測試：[ID-03b] 偽造 callback 不建立使用者；[ID-09c] callback 限流時不呼叫 provider；再調整 callback 的順序與 cookie 檢查

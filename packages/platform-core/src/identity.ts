@@ -172,6 +172,26 @@ export class Identity {
     return Number(r.numDeletedRows);
   }
 
+  /**
+   * 傳入的 session 雜湊中仍有效（存在且未到期）的那些（design Decision 7 的定期檢查，ID-07d）。
+   * 到期的判斷與 userBySession 相同；分批查詢以免超過資料庫的參數上限。
+   */
+  async liveSessionHashes(hashes: readonly string[]): Promise<Set<string>> {
+    const live = new Set<string>();
+    const now = this.clock.now();
+    const unique = [...new Set(hashes)];
+    for (let i = 0; i < unique.length; i += 500) {
+      const rows = await this.db
+        .selectFrom('sessions')
+        .select('token_hash')
+        .where('token_hash', 'in', unique.slice(i, i + 500))
+        .where('expires_at', '>=', now)
+        .execute();
+      for (const r of rows) live.add(r.token_hash);
+    }
+    return live;
+  }
+
   async rename(userId: string, raw: string): Promise<UserRow> {
     const v = validateNickname(raw, this.reservedNames);
     if (!v.ok) throw new IdentityError(v.code);

@@ -42,6 +42,7 @@ import {
   SeedCipher,
   SESSION_TTL_MS,
   setBanned,
+  sha256,
   type BotRunner,
   type Clock,
   type Connection,
@@ -151,6 +152,11 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCode
 const HEARTBEAT_MS = 15_000; // P-RT-03
 const DEAD_AFTER_MS = 45_000;
 const PURGE_EVERY_MS = 6 * 3600_000;
+/** 定期檢查即時連線的 session 是否仍有效（design Decision 7）；兩次之間至多 30 秒，失效後 60 秒內關閉（ID-07d） */
+const SESSION_CHECK_MS = 30_000;
+/** session 失效時關閉即時連線的代碼與原因（ID-07c、ID-07d） */
+const SESSION_ENDED_CODE = 4001;
+const SESSION_ENDED_REASON = 'session-ended';
 const MAX_BUFFERED = 4 * 1024 * 1024;
 
 function readJsonFile(path: string, log: Logger): unknown {
@@ -256,12 +262,59 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   await grantAdmins();
   await demoteAdmins();
 
+  // ─── 即時連線與 session 的對照（design Decision 7）───
+
+  /** 每條即時連線建立時的 session 雜湊與使用者 */
+  const wsSession = new Map<WebSocket, { hash: string; userId: string }>();
+  /** session 雜湊 → 以它建立的連線（同一瀏覽器的多個分頁共用一個 session） */
+  const bySession = new Map<string, Set<WebSocket>>();
+  /** 使用者 → 他的連線 */
+  const byUser = new Map<string, Set<WebSocket>>();
+  const addTo = (m: Map<string, Set<WebSocket>>, k: string, ws: WebSocket) => {
+    let set = m.get(k);
+    if (!set) m.set(k, (set = new Set()));
+    set.add(ws);
+  };
+  const removeFrom = (m: Map<string, Set<WebSocket>>, k: string, ws: WebSocket) => {
+    const set = m.get(k);
+    if (!set) return;
+    set.delete(ws);
+    if (!set.size) m.delete(k);
+  };
+  function trackSession(ws: WebSocket, hash: string, userId: string) {
+    wsSession.set(ws, { hash, userId });
+    addTo(bySession, hash, ws);
+    addTo(byUser, userId, ws);
+  }
+  function untrackSession(ws: WebSocket) {
+    const info = wsSession.get(ws);
+    if (!info) return;
+    wsSession.delete(ws);
+    removeFrom(bySession, info.hash, ws);
+    removeFrom(byUser, info.userId, ws);
+  }
+  /** 以 4001 `session-ended` 關閉；先移出對照，同一條連線不會被關兩次 */
+  function endSession(sockets: Iterable<WebSocket>) {
+    for (const ws of [...sockets]) {
+      untrackSession(ws);
+      if (ws.readyState === ws.CONNECTING || ws.readyState === ws.OPEN) ws.close(SESSION_ENDED_CODE, SESSION_ENDED_REASON);
+    }
+  }
+  /** 登出（ID-07c）：這個 session 的所有連線，包含同一瀏覽器的其他分頁 */
+  function sessionEnded(token: string): void {
+    endSession(bySession.get(sha256(token)) ?? []);
+  }
+  /** 登出其他裝置（ID-07c）：這位使用者目前 session 以外的連線 */
+  function otherSessionsEnded(userId: string, keepToken: string): void {
+    const keep = sha256(keepToken);
+    endSession([...(byUser.get(userId) ?? [])].filter((ws) => wsSession.get(ws)?.hash !== keep));
+  }
   /**
-   * 使用者所有的 session 已被主動撤銷（重設密碼，design Decision 4 第 7 步）：關閉他所有的即時連線。
-   * C1（Decision 7，ID-07c）在這裡以 4001 `session-ended` 關閉；目前是空的掛鉤。
+   * 使用者所有的 session 已被主動撤銷（重設密碼，design Decision 4 第 7 步）：以 4001 關閉他所有的即時連線（ID-07c）。
+   * 輪換不走這裡（design Decision 7）：舊連線交給定期檢查。
    */
-  function sessionsRevoked(_userId: string): void {
-    // C1 實作
+  function sessionsRevoked(userId: string): void {
+    endSession(byUser.get(userId) ?? []);
   }
 
   // ─── HTTP ───
@@ -518,7 +571,10 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   app.post('/api/auth/logout', async (c) => {
     const sid = c.get('sid');
-    if (sid) await identity.logout(sid);
+    if (sid) {
+      await identity.logout(sid);
+      sessionEnded(sid);
+    }
     deleteCookie(c, SID, { path: '/', secure: config.secureCookies });
     return c.json({ ok: true });
   });
@@ -526,6 +582,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.post('/api/auth/logout-others', async (c) => {
     const u = need(c);
     const n = await identity.logoutOthers(u.id, c.get('sid')!);
+    otherSessionsEnded(u.id, c.get('sid')!);
     return c.json({ ok: true, count: n });
   });
 
@@ -846,14 +903,14 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       const sid = parseCookies(req.headers.cookie)[SID];
       const user = await identity.userBySession(sid);
       if (!user || user.banned_at) return refuse(socket, 401);
-      wss.handleUpgrade(req, socket, head, (ws) => attach(ws, user));
+      wss.handleUpgrade(req, socket, head, (ws) => attach(ws, user, sha256(sid!)));
     })().catch((e) => {
       log.error('ws upgrade failed', { error: String(e) });
       refuse(socket, 500);
     });
   });
 
-  function attach(ws: WebSocket, user: UserRow) {
+  function attach(ws: WebSocket, user: UserRow, sessionHash: string) {
     const conn: Connection = {
       id: hub.newConnId(),
       userId: user.id,
@@ -869,6 +926,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       },
     };
     alive.set(ws, clock.now());
+    trackSession(ws, sessionHash, user.id);
     // 同一條連線的訊息依序處理：room.join 一定在 room.sit 之前完成
     let chain: Promise<void> = hub.open(conn).catch((e) => log.error('ws open failed', { error: String(e) }));
     ws.on('pong', () => alive.set(ws, clock.now()));
@@ -880,6 +938,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     });
     ws.on('close', () => {
       alive.delete(ws);
+      untrackSession(ws);
       if (!stopping) chain = chain.then(() => hub.close(conn)).catch((e) => log.error('ws close failed', { error: String(e) }));
     });
     ws.on('error', (e) => log.warn('ws error', { error: String(e) }));
@@ -894,6 +953,32 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     }
   }, HEARTBEAT_MS);
   heartbeat.unref();
+
+  /**
+   * 定期檢查（ID-07d）：一次查詢所有連線的 session 雜湊，不存在或已到期的以 4001 關閉。
+   * 先排下一次再查詢：FakeClock 大幅推進時，下一個計時器不必等這次查詢完成才出現。
+   */
+  let sessionTimer: { cancel(): void } | null = null;
+  function scheduleSessionCheck() {
+    if (stopping) return;
+    sessionTimer = clock.setTimeout(() => {
+      scheduleSessionCheck();
+      void checkSessions();
+    }, SESSION_CHECK_MS);
+  }
+  async function checkSessions() {
+    // 只判斷查詢當下已登記的連線；查詢期間新建立的連線留給下一次
+    const snapshot = [...wsSession];
+    if (!snapshot.length) return;
+    try {
+      const live = await identity.liveSessionHashes(snapshot.map(([, info]) => info.hash));
+      if (stopping) return;
+      endSession(snapshot.filter(([ws, info]) => wsSession.has(ws) && !live.has(info.hash)).map(([ws]) => ws));
+    } catch (e) {
+      log.error('session check failed', { error: String(e) });
+    }
+  }
+  scheduleSessionCheck();
 
   async function purge() {
     try {
@@ -933,6 +1018,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       clearInterval(heartbeat);
       clearInterval(purgeTimer);
       clearTimeout(firstPurge);
+      sessionTimer?.cancel();
       const closed = new Promise<void>((r) => http.close(() => r()));
       await matches.shutdown();
       for (const ws of wss.clients) ws.close(1012, 'restarting');
