@@ -75,6 +75,7 @@ export class Identity {
       role: 'user',
       created_at: this.clock.now(),
       banned_at: null,
+      auth_epoch: 0,
     };
     await this.db.insertInto('users').values(row).execute();
     return row;

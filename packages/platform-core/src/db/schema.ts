@@ -1,4 +1,4 @@
-import type { Insertable, Kysely, Selectable, Transaction } from 'kysely';
+import type { Generated, Insertable, Kysely, Selectable, Transaction } from 'kysely';
 
 /**
  * 邏輯模型（SPEC §12）。為了讓 SQLite 與 Postgres 共用同一份程式：
@@ -14,6 +14,8 @@ export interface UsersTable {
   role: 'user' | 'admin';
   created_at: number;
   banned_at: number | null;
+  /** 重設密碼時加 1；密碼登入發 session 前比對（ID-04j、design Decision 4a，migration 0008） */
+  auth_epoch: Generated<number>;
 }
 
 /** 玩家在某款遊戲的資料欄位值（ID-11、ID-11a）；只有本人看得到，開局時快照進 match_seats.attributes */
@@ -47,11 +49,13 @@ export interface SessionsTable {
 export interface EmailTokensTable {
   token_hash: string;
   user_id: string;
-  purpose: 'verify' | 'reset';
-  /** verify：要驗證的 Email */
+  purpose: 'verify' | 'reset' | 'register';
+  /** verify、register：要驗證的 Email */
   subject: string;
   expires_at: number;
   used_at: number | null;
+  /** register：申請時設定的密碼雜湊，完成驗證時才寫成憑證（design Decision 5，migration 0008）；其他用途為空 */
+  secret_hash: string | null;
 }
 
 export interface RoomsTable {
