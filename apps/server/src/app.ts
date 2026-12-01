@@ -673,34 +673,57 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
     return c.json(res);
   });
 
+  /** 解析 OAuth 交易 cookie（design Decision 8 第 2 步）：格式不合法一律視為沒有交易；next 依 ID-04p 檢查 */
+  function parseOAuthCookie(raw: string | undefined): { state: string; verifier: string; p: string; mode: 'login' | 'bind'; next: string } | null {
+    if (!raw) return null;
+    let v: unknown;
+    try {
+      v = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+    const o = v as Record<string, unknown>;
+    const nonEmpty = (x: unknown): x is string => typeof x === 'string' && x.length > 0;
+    if (!nonEmpty(o.state) || !nonEmpty(o.verifier) || typeof o.p !== 'string') return null;
+    if (o.mode !== 'login' && o.mode !== 'bind') return null;
+    return { state: o.state, verifier: o.verifier, p: o.p, mode: o.mode, next: safeNextPath(o.next) };
+  }
+
+  /**
+   * OAuth callback（design Decision 8）：
+   * 1. 以用戶端位址套用認證額度，超過就導回 rate-limited，不向 provider 發出請求（ID-09c）；
+   * 2. 解析交易 cookie 並比對 state（ID-03c）；
+   * 3. 向 provider 換取身分；
+   * 4. 這時才在沒有 session 時建立訪客承接（ID-03b），走 oauthComplete。成功後依 next 導回（ID-04p）。
+   */
   app.get('/api/auth/oauth/:provider/callback', async (c) => {
     const p = providerOf(c);
     const raw = getCookie(c, OAUTH_COOKIE);
+    // 交易 cookie 只用一次：不論結果都清掉
     deleteCookie(c, OAUTH_COOKIE, { path: '/', secure: config.secureCookies });
     const back = (path: string) => c.redirect(`${env.PUBLIC_ORIGIN}${path}`);
-    let saved: { state: string; verifier: string; p: string; mode: 'login' | 'bind' } | null = null;
-    try {
-      saved = raw ? JSON.parse(raw) : null;
-    } catch {
-      saved = null;
-    }
+    // 1. 限流：用 allow() 而不是 limit()，超過時導回登入頁而不是回 JSON 的 429
+    if (!authLimit.allow(ipOf(c))) return back('/login?error=rate-limited');
+    // 2. cookie 與 state
+    const saved = parseOAuthCookie(raw);
     const code = c.req.query('code');
     if (!saved || !code || saved.p !== p || saved.state !== c.req.query('state')) return back('/login?error=oauth-state');
-    // `current` 是這次請求開始時（向 provider 換取身分之前）讀到的使用者列，帶著當時的 auth_epoch；
-    // 綁定新憑證時以它確認期間沒有重設或取代，否則回 oauth-failed（design Decision 4a，ID-04t）
-    let current = c.get('user');
-    if (!current) {
-      // session 在跳轉期間過期：建立新訪客承接
-      current = await identity.createGuest();
-    }
+    // `before` 是這次請求開始時（向 provider 換取身分之前）讀到的使用者列，帶著當時的 auth_epoch；
+    // 綁定新憑證時以它確認期間沒有重設或取代，否則回 oauth-failed（design Decision 4a，ID-04t）。換取之後不重新讀取
+    const before = c.get('user');
     try {
+      // 3. 向 provider 換取身分；失敗（含偽造的授權碼）時還沒有建立任何使用者（ID-03b）
       const who = await oauth[p]!.complete(code, saved.verifier);
+      // 4. session 在跳轉期間過期或從來沒有 session：這時才建立新訪客承接
+      const current = before ?? (await identity.createGuest());
       const user = await identity.oauthComplete(current, p, who.subject, who.displayName, saved.mode);
       // OAuth 登入或綁定成功：執行管理員的單向授予（ID-12b）
       await grantAdmins();
       await rotate(c, user.id);
       hub.updateUser(publicUser(user));
-      return back(saved.mode === 'bind' ? `/profile?bound=${p}` : '/');
+      // 綁定從個人頁發起，回個人頁提示；登入依發起時的 next 導回（ID-04p）
+      return back(saved.mode === 'bind' ? `/profile?bound=${p}` : saved.next);
     } catch (e) {
       if (e instanceof IdentityError) return back(`/login?error=${e.code}`);
       log.warn('oauth failed', { provider: p, error: String(e) });

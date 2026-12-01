@@ -929,6 +929,130 @@ describe('重設密碼（ID-04o、ID-04t，harden-login B3）', () => {
   });
 });
 
+describe('OAuth callback 的順序與 cookie 檢查（ID-03b、ID-09c、ID-04p，harden-login C4）', () => {
+  /** 自備的 OAuth 交易 cookie：模擬攻擊者或測試自己組出的 cookie（值與伺服器寫入的格式相同） */
+  const forgeOAuthCookie = (c: Client, saved: unknown) => {
+    c.cookie = `fp_oauth=${encodeURIComponent(JSON.stringify(saved))}`;
+  };
+
+  it('[ID-03b] 偽造的 callback：沒有 session 的用戶端自備 state 相符的交易 cookie 與 query、授權碼無效，導回 OAuth 失敗，使用者總數不變', async () => {
+    const google = fakeOAuth();
+    const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const db = server.ctx.db;
+    expect(await countRows(db, 'users')).toBe(0);
+    const c = new Client(base);
+    forgeOAuthCookie(c, { state: 's-forged', verifier: 'v-forged', p: 'google', mode: 'login', next: '/' });
+    const r = await c.req('GET', '/api/auth/oauth/google/callback?code=bad&state=s-forged');
+    expect(r.status).toBe(302);
+    // 通過了 state 檢查、確實向 provider 換取過（不是在 oauth-state 就被擋下）
+    expect(google.calls).toEqual([{ code: 'bad', verifier: 'v-forged' }]);
+    expect(r.headers.get('location')).toBe(`${ORIGIN}/login?error=oauth-failed`);
+    expect(await countRows(db, 'users')).toBe(0);
+    expect(await countRows(db, 'sessions')).toBe(0);
+    expect(r.headers.getSetCookie().some((x) => x.startsWith('fp_sid=') && !/max-age=0/i.test(x))).toBe(false);
+  });
+
+  it('[ID-03b] 沒有 session 時，換得 provider 身分之後才建立訪客承接並完成登入', async () => {
+    const google = fakeOAuth({ subject: 'g-new', displayName: null });
+    const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const c = new Client(base);
+    forgeOAuthCookie(c, { state: 's1', verifier: 'v1', p: 'google', mode: 'login', next: '/' });
+    const r = await c.req('GET', '/api/auth/oauth/google/callback?code=ok&state=s1');
+    expect(r.headers.get('location')).toBe(`${ORIGIN}/`);
+    expect(await countRows(server.ctx.db, 'users')).toBe(1);
+    expect((await c.req('GET', '/api/me')).json.user).toMatchObject({ kind: 'member', credentials: ['google'] });
+  });
+
+  it('[ID-09c] 同一位址已用完 callback 的額度：再呼叫一次 callback 時不向 provider 換取授權碼，導回登入頁並顯示請求過於頻繁', async () => {
+    const google = fakeOAuth();
+    const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    // 用完額度（認證額度，預設每分鐘 20 次）：沒有交易 cookie 的 callback 也計數
+    for (let i = 0; i < 20; i++) {
+      const r = await new Client(base).req('GET', `/api/auth/oauth/google/callback?code=ok&state=x${i}`);
+      expect(r.headers.get('location')).toBe(`${ORIGIN}/login?error=oauth-state`);
+    }
+    // 之後才發起一筆正常的交易，callback 帶相符的 state 與有效的授權碼
+    const c = new Client(base);
+    const { state } = await startOAuth(c);
+    const users = await countRows(server.ctx.db, 'users');
+    const r = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    expect(r.status).toBe(302);
+    expect(r.headers.get('location')).toBe(`${ORIGIN}/login?error=rate-limited`);
+    expect(google.calls).toEqual([]);
+    expect(await countRows(server.ctx.db, 'users')).toBe(users);
+    expect(await countRows(server.ctx.db, 'credentials')).toBe(0);
+  });
+
+  it('[ID-04p] OAuth 登入成功後導回發起時指定的站內路徑 /verify?token=x', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const c = new Client(base);
+    const { state } = await startOAuth(c, 'google', { next: '/verify?token=x' });
+    const r = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    expect(r.status).toBe(302);
+    expect(r.headers.get('location')).toBe(`${ORIGIN}/verify?token=x`);
+  });
+
+  it('[ID-04p] OAuth 登入時指定的是站外路徑（//evil.example、/\\evil.example、https://evil.example）：登入成功後回到首頁', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    for (const next of ['//evil.example', '/\\evil.example', 'https://evil.example']) {
+      const c = new Client(base);
+      const { state } = await startOAuth(c, 'google', { next });
+      const r = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+      expect(r.headers.get('location'), next).toBe(`${ORIGIN}/`);
+    }
+  });
+
+  it('[ID-04p] callback 自己再檢查一次 next：交易 cookie 裡的 next 是站外路徑或不是字串時，登入成功後回到首頁', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    for (const next of ['//evil.example', '/\\evil.example', 'https://evil.example', 42, null]) {
+      const c = new Client(base);
+      forgeOAuthCookie(c, { state: 's', verifier: 'v', p: 'google', mode: 'login', next });
+      const r = await c.req('GET', '/api/auth/oauth/google/callback?code=ok&state=s');
+      expect(r.headers.get('location'), JSON.stringify(next)).toBe(`${ORIGIN}/`);
+    }
+  });
+
+  it('交易 cookie 的格式不合法（state 或 verifier 不是非空字串、mode 不是 login／bind、不是物件）時導回 state 錯誤，不向 provider 換取', async () => {
+    const google = fakeOAuth();
+    const { server, base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const good = { state: 's', verifier: 'v', p: 'google', mode: 'login', next: '/' };
+    const bad: unknown[] = [
+      { ...good, verifier: '' },
+      { ...good, verifier: 1 },
+      { ...good, state: '' },
+      { ...good, mode: 'admin' },
+      { ...good, mode: undefined },
+      { ...good, p: 'discord' },
+      'state',
+      null,
+      ['s', 'v'],
+    ];
+    for (const saved of bad) {
+      const c = new Client(base);
+      forgeOAuthCookie(c, saved);
+      // 空字串的 state 也讓 query 帶空 state，確認不是因為 state 不符才被擋
+      const state = typeof saved === 'object' && saved && 'state' in saved ? String((saved as { state: unknown }).state) : 's';
+      const r = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${encodeURIComponent(state)}`);
+      expect(r.headers.get('location'), JSON.stringify(saved)).toBe(`${ORIGIN}/login?error=oauth-state`);
+    }
+    expect(google.calls).toEqual([]);
+    expect(await countRows(server.ctx.db, 'users')).toBe(0);
+  });
+
+  it('綁定模式的 callback 成功後回到個人頁並帶 bound', async () => {
+    const google = fakeOAuth();
+    const { base } = await boot('sqlite::memory:', {}, { oauth: { google: google.provider } });
+    const c = new Client(base);
+    await c.req('POST', '/api/session', {});
+    const { state } = await startOAuth(c, 'google', { mode: 'bind' });
+    const r = await c.req('GET', `/api/auth/oauth/google/callback?code=ok&state=${state}`);
+    expect(r.headers.get('location')).toBe(`${ORIGIN}/profile?bound=google`);
+  });
+});
+
 describe('管理員同步（ID-12、ID-12a、ID-12b，harden-login B6）', () => {
   /** 能否使用管理員功能：以只給管理員的端點判斷（200＝可以、403＝不行） */
   const adminStatus = async (c: Client) => (await c.req('GET', '/api/admin/stats')).status;
