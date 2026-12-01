@@ -1008,6 +1008,16 @@ describe('管理員同步（ID-12、ID-12a、ID-12b，harden-login B6）', () =>
     expect(await adminStatus(again)).toBe(200);
   });
 
+  it('啟動時的單向授予：先以 Google g-1 登入（還沒有設定，不是管理員），把 google:g-1 加進 ADMIN_OAUTH 並重新啟動後成為管理員', async () => {
+    const first = await bootFile({}, { oauth: { google: googleByCode } });
+    const user = await googleLogin(first.base, 'g-1');
+    expect(await adminStatus(user)).toBe(403);
+    const second = await first.restart({ ADMIN_OAUTH: 'google:g-1' });
+    const again = new Client(second.base);
+    again.cookie = user.cookie;
+    expect(await adminStatus(again)).toBe(200);
+  });
+
   it('[ID-12a] 有一位管理員，兩個管理員設定都改為空：重新啟動後系統中沒有任何管理員', async () => {
     const first = await bootFile({ ADMIN_EMAILS: 'admin@example.com', ADMIN_OAUTH: 'google:g-1' }, { oauth: { google: googleByCode } });
     const { client } = await verifiedEmailMember(first.base, first.mailer, { email: 'admin@example.com' });
