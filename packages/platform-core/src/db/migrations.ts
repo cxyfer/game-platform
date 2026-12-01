@@ -463,9 +463,22 @@ const m0007: Migration = {
   },
 };
 
+/**
+ * 從 introspection 的結果找出不帶 schema 名稱的 ALTER TABLE 會改到的那張表。
+ * Postgres 的 introspection 會列出所有可用 schema 的同名表（依 schema 名稱排序），只取 `current_schema()` 那張；
+ * SQLite 沒有 schema（`schema` 為 undefined），只比對表名。
+ */
+export function tableInSearchPath<T extends { name: string; schema?: string }>(tables: readonly T[], table: string, currentSchema: string | undefined): T | undefined {
+  return tables.find((t) => t.name === table && (t.schema === undefined || t.schema === currentSchema));
+}
+
 /** 欄位不存在才新增。不用 try/catch：Postgres 的 migration 在交易裡，失敗的語句會讓整個交易作廢 */
 async function addColumnIfMissing(db: Kysely<any>, table: string, column: string, add: () => Promise<unknown>): Promise<void> {
-  const meta = (await db.introspection.getTables()).find((t) => t.name === table);
+  const tables = await db.introspection.getTables();
+  const current = tables.some((t) => t.schema !== undefined)
+    ? (await sql<{ s: string }>`select current_schema() as s`.execute(db)).rows[0]?.s
+    : undefined;
+  const meta = tableInSearchPath(tables, table, current);
   if (!meta) throw new Error(`table ${table} not found`);
   if (!meta.columns.some((c) => c.name === column)) await add();
 }

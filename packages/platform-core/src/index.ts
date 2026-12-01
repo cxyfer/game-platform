@@ -1,5 +1,5 @@
 export * from './db/schema';
-export { migrate } from './db/migrations';
+export { MIGRATIONS, migrate } from './db/migrations';
 export * from './util';
 export * from './registry';
 export * from './bots';

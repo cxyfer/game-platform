@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { Kysely, SqliteDialect, sql } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { describe, expect, it } from 'vitest';
-import { MIGRATIONS, migrate } from './migrations';
+import { MIGRATIONS, migrate, tableInSearchPath } from './migrations';
 
 const fresh = () => new Kysely<any>({ dialect: new SqliteDialect({ database: new Database(':memory:') }) });
 const columns = async (db: Kysely<any>, table: string) =>
@@ -321,6 +321,18 @@ describe('migration 0008_harden_login（ID-04b）', () => {
     await expect(
       db.insertInto('credentials').values({ id: 'a-2', user_id: 'a', type: 'password', subject: 'x@example.com', secret_hash: 'h', verified_at: null, created_at: 9 }).execute(),
     ).rejects.toThrow();
+  });
+
+  it('檢查欄位只看 ALTER TABLE 實際會改到的那張表：Postgres 比對 current_schema()，SQLite 沒有 schema 只比對表名', () => {
+    const t = (name: string, schema: string | undefined, cols: string[]) => ({ name, schema, isView: false, columns: cols.map((c) => ({ name: c })) });
+    // 名稱排序較前的 schema aaa 也有 users（而且已經有 auth_epoch）：要選到 search_path 上的 app.users
+    const pg = [t('users', 'aaa', ['id', 'auth_epoch']), t('users', 'app', ['id']), t('email_tokens', 'app', ['token_hash'])];
+    expect(tableInSearchPath(pg, 'users', 'app')?.schema).toBe('app');
+    expect(tableInSearchPath(pg, 'users', 'app')?.columns.map((c) => c.name)).toEqual(['id']);
+    expect(tableInSearchPath(pg, 'email_tokens', 'aaa')).toBeUndefined();
+    const lite = [t('users', undefined, ['id'])];
+    expect(tableInSearchPath(lite, 'users', undefined)?.name).toBe('users');
+    expect(tableInSearchPath(lite, 'credentials', undefined)).toBeUndefined();
   });
 
   it('新增 users.auth_epoch（既有使用者為 0）與 email_tokens.secret_hash（既有連結為空）', async () => {
