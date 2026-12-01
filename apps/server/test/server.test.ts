@@ -388,7 +388,7 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
     expect((await owner.req('GET', '/api/me')).json.user).toMatchObject({ id: ownerUser.id, kind: 'member', emailVerified: true, credentials: ['password'] });
   });
 
-  it('[ID-04f] 沒有 session 時開啟驗證連結回 401，連結仍可使用', async () => {
+  it('沒有 session 時開啟驗證連結回 401，連結仍可使用', async () => {
     const { base, mailer } = await boot();
     const owner = new Client(base);
     await owner.req('POST', '/api/session', {});

@@ -758,7 +758,7 @@ describe('驗證連結只對所屬的使用者生效（ID-04f，harden-login B5�
     expect((await userRow(w, a.id)).kind).toBe('member');
   });
 
-  it('[ID-04f] 無效的連結仍回 bad-token（先檢查連結本身，再比對身分）', async () => {
+  it('無效的連結仍回 bad-token（先檢查連結本身，再比對身分）', async () => {
     const w = await world();
     const a = await w.identity.createGuest();
     await w.identity.register(a, 'a@example.com', 'correct horse');
