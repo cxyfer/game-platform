@@ -1,6 +1,7 @@
 import type { OAuthStartResponse } from '@platform/protocol';
 import { useEffect, useState } from 'react';
 import { api } from './http';
+import { realtime } from './realtime';
 
 export type OAuthProviderId = 'google' | 'discord';
 
@@ -14,6 +15,8 @@ export async function startOAuth(provider: OAuthProviderId, opts: { mode?: 'bind
   if (opts.mode) body.mode = opts.mode;
   if (opts.next) body.next = opts.next;
   const { url } = await api<OAuthStartResponse>('POST', `/api/auth/oauth/${provider}`, body);
+  // 離開頁面前先停止即時連線：callback 會輪換 session，不讓舊連線在跳轉期間被當成 4001 處理（design Decision 7）
+  realtime.stop();
   window.location.assign(url);
 }
 
@@ -25,7 +28,11 @@ export function useOAuthStart(onError: (e: unknown) => void) {
   const [busy, setBusy] = useState<OAuthProviderId | null>(null);
   useEffect(() => {
     const onShow = (e: PageTransitionEvent) => {
-      if (e.persisted) setBusy(null);
+      if (e.persisted) {
+        // 從 provider 按上一頁回來：頁面由 bfcache 還原、session 沒變，恢復即時連線
+        setBusy(null);
+        realtime.start();
+      }
     };
     window.addEventListener('pageshow', onShow);
     return () => window.removeEventListener('pageshow', onShow);

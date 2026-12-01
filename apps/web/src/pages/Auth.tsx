@@ -7,7 +7,7 @@ import { ApiError, api } from '../lib/http';
 import { useOAuthStart, type OAuthProviderId } from '../lib/oauth';
 import { realtime } from '../lib/realtime';
 import { Link, navigate, useLocation } from '../lib/router';
-import { refreshMe, sessionChanged } from '../state/session';
+import { changeSession, endSession, refreshMe, sessionChanged } from '../state/session';
 import { toast, useStore } from '../state/store';
 
 const errKey = (e: unknown) => (e instanceof ApiError ? e.messageKey : 'platform.err.internal');
@@ -82,8 +82,7 @@ export function Login() {
   const [password, setPassword] = useState('');
   const next = safeNextPath(search.get('next'));
   const f = useForm(async () => {
-    const me = await api<MeResponse>('POST', '/api/auth/login', { email, password });
-    await sessionChanged(me);
+    await changeSession(() => api<MeResponse>('POST', '/api/auth/login', { email, password }));
     toast(t('auth.loggedIn'), 'ok');
     navigate(next);
   });
@@ -124,8 +123,7 @@ export function Register() {
   /** 送出成功後顯示的申請中 Email；null 表示還沒送出 */
   const [pending, setPending] = useState<string | null>(null);
   const f = useForm(async () => {
-    const me = await api<MeResponse>('POST', '/api/auth/register', { email, password });
-    await sessionChanged(me);
+    const me = await changeSession(() => api<MeResponse>('POST', '/api/auth/register', { email, password }));
     // 申請被帳號信件上限擋下時，pendingEmail 是先前仍有效的申請（可能與剛輸入的不同）；沒有就顯示輸入的 Email
     setPending(me.user.pendingEmail ?? email.trim());
     setPassword('');
@@ -198,6 +196,8 @@ export function Forgot() {
       ) : (
         <form onSubmit={f.onSubmit} className="form">
           <Field label={t('auth.email')}>{(id) => <TextInput id={id} type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
+          {/* 未驗證的 Email 帳號若同時綁了 OAuth 不會寄重設信（ID-04o），提示改用 OAuth 登入後重寄驗證信 */}
+          <p className="muted small">{t('auth.forgotOauthNote')}</p>
           {f.error && <p className="form-error">{t(f.error)}</p>}
           <Button type="submit" variant="primary" busy={f.busy}>
             {t('auth.forgotSend')}
@@ -214,10 +214,9 @@ export function Reset() {
   const token = search.get('token') ?? '';
   const [password, setPassword] = useState('');
   const f = useForm(async () => {
-    await api('POST', '/api/auth/reset', { token, password });
+    // 重設會撤銷所有 session：先停止即時連線，成功後改用新的訪客 session 重連
+    await endSession(() => api('POST', '/api/auth/reset', { token, password }));
     toast(t('auth.resetDone'), 'ok');
-    // 重設會撤銷所有 session，改用新的訪客 session 重連
-    await sessionChanged();
     navigate('/login');
   });
   return (
@@ -256,8 +255,7 @@ export function Verify() {
         try {
           await sessionChanged();
         } catch {
-          // 驗證已完成；重新取得 session 失敗時仍以目前的 cookie 重連，不把結果顯示成錯誤
-          realtime.start();
+          // 驗證已完成；重新取得 session 失敗時 sessionChanged() 已以目前的 cookie 重連，不把結果顯示成錯誤
           await refreshMe().catch(() => undefined);
         }
       })

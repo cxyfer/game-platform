@@ -6,6 +6,8 @@ import { defineConfig, devices } from '@playwright/test';
 // 端到端測試跑在建置後的伺服器上（先 pnpm build）；每次用全新的 SQLite
 const PORT = Number(process.env.E2E_PORT ?? 3210);
 const EXT_PORT = Number(process.env.E2E_EXT_PORT ?? 3211);
+const SMTP_PORT = Number(process.env.E2E_SMTP_PORT ?? 3212);
+const MAIL_HTTP_PORT = Number(process.env.E2E_MAIL_HTTP_PORT ?? 3213);
 const EXT_SECRET = 'e2e-secret-'.padEnd(40, 'x');
 const DATA = mkdtempSync(join(tmpdir(), 'platform-e2e-'));
 // 假外接遊戲 arena 的描述資料（ADR-0002 方式二）：平台啟動時讀這個檔
@@ -56,6 +58,14 @@ export default defineConfig({
       env: { E2E_EXT_PORT: String(EXT_PORT), E2E_PLATFORM_URL: `http://localhost:${PORT}`, EXT_SECRET_ARENA: EXT_SECRET },
     },
     {
+      // 假 SMTP 收信箱：讓 e2e 能走完整的 Email 註冊與驗證（測試以 HTTP 取回最新一封信）
+      command: 'node e2e/support/smtp-sink.mjs',
+      url: `http://localhost:${MAIL_HTTP_PORT}/health`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      env: { E2E_SMTP_PORT: String(SMTP_PORT), E2E_MAIL_HTTP_PORT: String(MAIL_HTTP_PORT) },
+    },
+    {
       command: 'node apps/server/dist/main.js',
       url: `http://localhost:${PORT}/healthz`,
       reuseExistingServer: false,
@@ -69,7 +79,8 @@ export default defineConfig({
         WEB_DIST: 'apps/web/dist',
         // 走正式的遊戲套件載入路徑（ADR-0005）
         GAMES_DIR: 'dist/games',
-        MAIL_TO_LOG: 'true',
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(SMTP_PORT),
         BOT_WORKERS: '1',
         // 所有測試都從 localhost 連線、共用同一個 IP 的限流額度（WebSocket 每分鐘 30 次、訪客建立每分鐘 20 次），
         // 測試一多就會被回 429；限流本身由伺服器測試涵蓋

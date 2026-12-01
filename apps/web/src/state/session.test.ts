@@ -1,0 +1,216 @@
+// 前端的 session 重新取得與即時連線的搭配（ID-07c 前端部分，design Decision 7）：
+// 以假的 WebSocket 與 fetch 驗證 4001 處理、single-flight 與連續失敗檢查。
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+class FakeWS {
+  static OPEN = 1;
+  static all: FakeWS[] = [];
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onclose: ((e: { code: number }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  closedByClient = false;
+  constructor(readonly url: string) {
+    FakeWS.all.push(this);
+  }
+  send() {}
+  close() {
+    this.closedByClient = true;
+  }
+  open() {
+    this.readyState = FakeWS.OPEN;
+    this.onopen?.();
+  }
+  /** 模擬伺服器或網路關閉；已被 stop() 卸下處理器的連線不會有任何作用，和瀏覽器一致 */
+  serverClose(code: number) {
+    this.readyState = 3;
+    this.onclose?.({ code });
+  }
+}
+
+interface Call {
+  method: string;
+  path: string;
+}
+let calls: Call[];
+let meStatus: number;
+const user = (id: string) => ({ id, name: id, kind: 'guest', role: 'user', emailVerified: false, credentials: [], pendingEmail: null, attributes: {} });
+let sessionSeq: number;
+
+async function load() {
+  vi.resetModules();
+  const session = await import('./session');
+  const { realtime } = await import('../lib/realtime');
+  const { getState, setState } = await import('./store');
+  return { ...session, realtime, getState, setState };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  FakeWS.all = [];
+  calls = [];
+  meStatus = 200;
+  sessionSeq = 0;
+  vi.stubGlobal('WebSocket', FakeWS);
+  vi.stubGlobal('location', { protocol: 'http:', host: 'localhost' });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string, init?: { method?: string }) => {
+      const method = init?.method ?? 'GET';
+      calls.push({ method, path });
+      if (method === 'GET' && path === '/api/me') {
+        return meStatus === 200
+          ? new Response(JSON.stringify({ user: user('current') }), { status: 200 })
+          : new Response(JSON.stringify({ error: 'unauthorized', messageKey: 'platform.err.unauthorized' }), { status: meStatus });
+      }
+      if (method === 'POST' && path === '/api/session') {
+        // 模擬網路往返，讓同時進行的呼叫有機會重疊
+        await new Promise((r) => setTimeout(r, 20));
+        return new Response(JSON.stringify({ user: user(`guest${++sessionSeq}`) }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    }),
+  );
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const posts = () => calls.filter((c) => c.method === 'POST' && c.path === '/api/session').length;
+const gets = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/me').length;
+
+describe('即時連線與 session 重新取得', () => {
+  it('[ID-07c] 已停止的連線的 close 事件被忽略：自己登出不會觸發 4001 處理，也不會多出一條連線', async () => {
+    const { realtime, sessionChanged } = await load();
+    realtime.start();
+    const first = FakeWS.all[0]!;
+    first.open();
+
+    // 登出：先停止，伺服器隨即以 4001 關閉舊連線，之後由 sessionChanged 重連
+    realtime.stop();
+    first.serverClose(4001);
+    const p = sessionChanged();
+    await vi.advanceTimersByTimeAsync(1000);
+    await p;
+    // 再等過任何可能的重連與 4001 等待時間
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(posts()).toBe(1);
+    expect(gets()).toBe(0);
+    // 只有一條新連線（原本一條＋重連一條）
+    expect(FakeWS.all).toHaveLength(2);
+  });
+
+  it('[ID-07c] 停止後重新啟動，舊連線遲到的 close 不會排出多餘的重連', async () => {
+    const { realtime } = await load();
+    realtime.start();
+    const old = FakeWS.all[0]!;
+    realtime.restart();
+    old.serverClose(1006);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(FakeWS.all).toHaveLength(2);
+  });
+
+  it('[ID-07c] 非自己造成的 4001：等 0～500ms 後 GET /api/me，cookie 有效就沿用、不 POST /api/session，並重連', async () => {
+    const { realtime, getState } = await load();
+    realtime.start();
+    FakeWS.all[0]!.open();
+
+    FakeWS.all[0]!.serverClose(4001);
+    // 等待期間還沒有任何請求（Math.random = 0.5，等 250ms）
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(gets()).toBe(1);
+    expect(posts()).toBe(0);
+    expect(FakeWS.all).toHaveLength(2);
+    expect(getState().me?.id).toBe('current');
+  });
+
+  it('[ID-07c] 非自己造成的 4001 且 cookie 已失效（401）：只 POST /api/session 一次，再重連', async () => {
+    const { realtime, getState } = await load();
+    meStatus = 401;
+    realtime.start();
+    FakeWS.all[0]!.open();
+
+    FakeWS.all[0]!.serverClose(4001);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(gets()).toBe(1);
+    expect(posts()).toBe(1);
+    expect(FakeWS.all).toHaveLength(2);
+    expect(getState().me?.id).toBe('guest1');
+  });
+
+  it('[ID-07c] 4001 處理與 sessionChanged() 重疊時共用同一個進行中的 POST /api/session', async () => {
+    const { realtime, sessionChanged, getState } = await load();
+    meStatus = 401;
+    realtime.start();
+    FakeWS.all[0]!.open();
+
+    // 另一個分頁造成的 4001，等待 250ms；同時本分頁正好有一個 sessionChanged()（POST 要 20ms）
+    FakeWS.all[0]!.serverClose(4001);
+    await vi.advanceTimersByTimeAsync(240);
+    const p = sessionChanged();
+    await vi.advanceTimersByTimeAsync(15);
+    // 4001 處理的等待結束時 POST 仍在進行：共用它，不另外 GET 也不再 POST
+    await vi.advanceTimersByTimeAsync(5000);
+    await p;
+
+    expect(posts()).toBe(1);
+    expect(getState().me?.id).toBe('guest1');
+    // 兩邊都重連過，最後只剩一條有效連線（其餘都已被停止）
+    const live = FakeWS.all.filter((w) => !w.closedByClient && w.readyState !== 3);
+    expect(live).toHaveLength(1);
+  });
+
+  it('[ID-07c] 連線連續 3 次還沒開啟就關閉：GET /api/me，回 401 才重新取得 session 並重連', async () => {
+    const { realtime, getState } = await load();
+    meStatus = 401;
+    realtime.start();
+    for (let i = 0; i < 2; i++) {
+      FakeWS.all[i]!.serverClose(1006);
+      await vi.advanceTimersByTimeAsync(11_000);
+    }
+    // 還不到 3 次：沒有檢查
+    expect(gets()).toBe(0);
+    FakeWS.all[2]!.serverClose(1006);
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(gets()).toBe(1);
+    expect(posts()).toBe(1);
+    expect(getState().me?.id).toBe('guest1');
+    const live = FakeWS.all.filter((w) => !w.closedByClient && w.readyState !== 3);
+    expect(live).toHaveLength(1);
+  });
+
+  it('[ID-07c] 連續 3 次還沒開啟就關閉但 cookie 仍有效：不 POST /api/session，繼續退避重連', async () => {
+    const { realtime } = await load();
+    realtime.start();
+    for (let i = 0; i < 3; i++) {
+      FakeWS.all[i]!.serverClose(1006);
+      await vi.advanceTimersByTimeAsync(11_000);
+    }
+    expect(gets()).toBe(1);
+    expect(posts()).toBe(0);
+    // 仍在重連
+    expect(FakeWS.all.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('[ID-07c] 曾經開啟過的連線被關閉不計入連續失敗', async () => {
+    const { realtime } = await load();
+    realtime.start();
+    for (let i = 0; i < 4; i++) {
+      FakeWS.all[i]!.open();
+      FakeWS.all[i]!.serverClose(1006);
+      await vi.advanceTimersByTimeAsync(11_000);
+    }
+    expect(gets()).toBe(0);
+  });
+});

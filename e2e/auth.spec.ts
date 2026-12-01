@@ -1,6 +1,6 @@
 // 登入後的導回（ID-04p）：Email 登入成功後，前端依登入頁的 `next` 導回站內路徑，不是站內路徑時回首頁。
-// e2e 沒有可讀取的信箱（MAIL_TO_LOG），建立不出已驗證的 Email 會員，所以登入 API 以 page.route 回傳成功；
-// 這裡驗證的是前端的導回，伺服器的登入由伺服器測試涵蓋。
+// 這個檔的 [ID-04p] 測試沒有走真正的登入：以 page.route 讓登入 API 回傳成功，只驗證前端的導回；
+// 真正的登入與登出（含收信）見 session.spec.ts，伺服器端的登入由伺服器測試涵蓋。
 import { expect, test, type Page } from '@playwright/test';
 
 async function mockLogin(page: Page) {
@@ -33,3 +33,8 @@ for (const next of ['//evil.example', '/\\evil.example', 'https://evil.example']
     await expect.poll(() => page.url()).toBe(`${baseURL}/`);
   });
 }
+
+test('[ID-04o] 忘記密碼頁說明：帳號也綁了 Google／Discord 時請改用它登入後重寄驗證信', async ({ page }) => {
+  await page.goto('/forgot');
+  await expect(page.getByText('帳號也綁了 Google／Discord 時請改用它登入後重寄驗證信')).toBeVisible();
+});

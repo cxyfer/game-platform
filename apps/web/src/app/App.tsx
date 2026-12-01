@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { translate, useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
 import { Link, match, navigate, useLocation } from '../lib/router';
-import { bootstrap, sessionChanged } from '../state/session';
+import { bootstrap, endSession } from '../state/session';
 import { dismissToast, getState, setErrorHandler, setState, toast, useStore } from '../state/store';
 import { Admin } from '../pages/Admin';
 import { AssetsPage } from '../pages/Assets';
@@ -151,8 +151,8 @@ function TopBar() {
 
   const logout = async () => {
     try {
-      await api('POST', '/api/auth/logout', {});
-      await sessionChanged();
+      // 先停止即時連線：登出時伺服器會以 4001 關閉這個分頁的連線，已停止的連線事件一律忽略
+      await endSession(() => api('POST', '/api/auth/logout', {}));
       toast(t('auth.loggedOut'), 'ok');
       navigate('/');
     } catch (e) {
