@@ -55,6 +55,18 @@ test('[ID-04f] 驗證時舊 session 已被輪換（401）：重新同步 session
   expect(verifyCalls).toBe(2);
 });
 
+test('[ID-04f] 驗證時這個瀏覽器的 session 已失效（401 後取得的是新訪客）：說明要在申請的瀏覽器重開連結或重新申請，不提供再試一次', async ({ page, context }) => {
+  await page.route('**/api/auth/verify', async (route) => {
+    // 舊 session 已不在：清掉 cookie，之後重新同步會建立新的訪客
+    await context.clearCookies();
+    await route.fulfill(fail(401, 'unauthorized'));
+  });
+  await page.goto(`/verify?token=${TOKEN}`);
+  await expect(page.getByText('這個瀏覽器原本的登入狀態已失效')).toBeVisible();
+  await expect(page.getByRole('link', { name: '回到註冊頁' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '再試一次' })).toHaveCount(0);
+});
+
 test('[ID-04f] 第二個並發的申請註冊回 401：重新同步 session，提示再送出一次，表單仍可使用', async ({ page }) => {
   await page.route('**/api/auth/register', (route) => route.fulfill(fail(401, 'unauthorized')));
   await page.goto('/register');

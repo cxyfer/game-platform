@@ -164,7 +164,8 @@ export function Register() {
   // 等待期間身分有變化（重寄、回到分頁或 4001 處理後重新取得）：已完成就顯示完成，申請不在了就離開等待狀態
   useEffect(() => {
     if (pending === null || !me) return;
-    if (me.id !== waiting.current.userId) return leaveWaiting(null);
+    // 身分換了（例如 session 失效後取得新訪客）：申請屬於原本的身分，回到表單
+    if (me.id !== waiting.current.userId) return leaveWaiting('auth.sessionRefreshed');
     if (me.credentials.includes('password')) {
       setPending(null);
       setDone(true);
