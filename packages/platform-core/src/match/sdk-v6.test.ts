@@ -226,7 +226,7 @@ describe('SDK v6 對局引擎行為', () => {
 
   it('[SDK-12][MATCH-41][MATCH-41a][BOT-02] 電腦策略取得依座位遮蔽的歷史事件，且快照恢復後可接續累積事件', async () => {
     const w = await world({ snapshotEvery: 2 });
-    const seenEvents: Array<{ seat: number; events: unknown[] | undefined }> = [];
+    const seenEvents: Array<{ seat: number; events: readonly unknown[] | undefined }> = [];
     const bots: BotProvider<{ turn: number; optionalOpen: boolean }, V6Cmd, V6Event> = {
       gameId: V6_ID,
       policies: {

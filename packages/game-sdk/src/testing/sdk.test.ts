@@ -193,7 +193,7 @@ describe('testing tools', () => {
 
 describe('SDK v6 型別與輔助函式', () => {
   it('[SDK-12][SDK-12a] BotInput.events 與 BotPolicy 延遲重查決策型別及解包一致', () => {
-    const policy: BotPolicy<ToyView, ToyCmd, ToyEvent> = {
+    const policy: BotPolicy<ToyView, ToyCmd, ToyEvent, BotDecision<ToyCmd>> = {
       level: 'hard',
       decide: (input: BotInput<ToyView, ToyCmd, ToyEvent>): BotDecision<ToyCmd> => {
         if ((input.events?.length ?? 0) === 0) return { cmd: null, recheckAfterMs: 6000 };

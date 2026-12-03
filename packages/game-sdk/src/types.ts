@@ -215,13 +215,14 @@ export interface BotInput<V, C, E = unknown> {
   events?: readonly E[];
 }
 
-export interface BotPolicy<V, C, E = unknown> {
+/** `D` 預設為 `C`，讓既有唯同步回傳指令的遊戲零修改相容；需要延遲重查的策略可宣告 `BotPolicy<V, C, E, BotDecision<C>>` 或直接放入 `BotProvider` */
+export interface BotPolicy<V, C, E = unknown, D extends BotDecision<C> = C> {
   level: BotLevel;
-  decide(input: BotInput<V, C, E>): BotDecision<C>;
+  decide(input: BotInput<V, C, E>): D;
 }
 
 /** 平台依（遊戲 id、等級）取得策略 */
 export interface BotProvider<V, C, E = unknown> {
   gameId: string;
-  policies: Partial<Record<BotLevel, BotPolicy<V, C, E>>>;
+  policies: Partial<Record<BotLevel, BotPolicy<V, C, E, BotDecision<C>>>>;
 }
