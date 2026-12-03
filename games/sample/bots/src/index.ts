@@ -2,9 +2,10 @@ import type { BotInput, BotLevel, BotPolicy, BotProvider } from '@platform/game-
 import { valueOf, type SampleCmd, type SampleView } from '@sample/rules';
 
 type Input = BotInput<SampleView, SampleCmd>;
+type SampleBotPolicy = BotPolicy<SampleView, SampleCmd> & { decide(input: Input): SampleCmd };
 
 /** easy：在合法指令中隨機挑 */
-const easy: BotPolicy<SampleView, SampleCmd> = {
+const easy: SampleBotPolicy = {
   level: 'easy',
   decide: ({ legal, rng }) => rng.pick(legal),
 };
@@ -18,13 +19,13 @@ function greedy({ view, legal, rng }: Input, rank: (c: SampleCmd) => number): Sa
   return legal.find((c) => c.t === 'end') ?? legal.find((c) => c.t === 'pass') ?? legal[0]!;
 }
 
-const normal: BotPolicy<SampleView, SampleCmd> = {
+const normal: SampleBotPolicy = {
   level: 'normal',
   decide: (input) => greedy(input, (c) => (c.t === 'play' ? valueOf(c.card) : 0)),
 };
 
 /** hard：和 normal 一樣貪心，但別人的牌可能被擋下時，優先出手上點數重複少的牌 */
-const hard: BotPolicy<SampleView, SampleCmd> = {
+const hard: SampleBotPolicy = {
   level: 'hard',
   decide: (input) => {
     const dup = (card: string) => input.view.hand.filter((x) => valueOf(x) === valueOf(card)).length;
@@ -32,7 +33,7 @@ const hard: BotPolicy<SampleView, SampleCmd> = {
   },
 };
 
-export const POLICIES: Record<BotLevel, BotPolicy<SampleView, SampleCmd>> = { easy, normal, hard };
+export const POLICIES: Record<BotLevel, SampleBotPolicy> = { easy, normal, hard };
 
 export const sampleBots: BotProvider<SampleView, SampleCmd> = {
   gameId: 'sample',

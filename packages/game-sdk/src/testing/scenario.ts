@@ -31,8 +31,9 @@ export function runScenario<S, C, V, E>(
     const label = `step #${i}${step.note ? ` (${step.note})` : ''} seat ${step.seat} ${canonical(step.cmd)}`;
     if (expect === 'ok') {
       if (!r.ok) {
-        const legal = m.legal(m.view(s, { kind: 'seat', seat: step.seat }), step.seat);
-        throw new Error(`${label}: expected ok, got ${r.code}\nlegal: ${legal.map((c) => canonical(c)).join('\n       ')}`);
+        const legal = m.legal ? m.legal(m.view(s, { kind: 'seat', seat: step.seat }), step.seat) : [];
+        const hint = m.legal ? `\nlegal: ${legal.map((c) => canonical(c)).join('\n       ')}` : '';
+        throw new Error(`${label}: expected ok, got ${r.code}${hint}`);
       }
       s = r.state;
       events.push(r.events);

@@ -184,38 +184,117 @@ export function fuzz<S, C, V, E>(m: GameModule<S, C, V, E>, opts: FuzzOptions<S,
         fail('SDK-INV-07', step, 'no outcome and no pending');
         break;
       }
-
-      const p = rng.pick(pending);
-      let legal: C[];
-      try {
-        legal = guarded(purity, () => m.legal(m.view(s, seatViewer(p.seat)), p.seat));
-      } catch (e) {
-        fail('SDK-INV-01', step, `legal/view threw: ${String(e)}`);
+      const mandatory = pending.filter((x) => !x.optional);
+      if (!mandatory.length) {
+        fail('SDK-INV-07', step, 'only optional pending in non-terminal state');
         break;
       }
-      if (!legal.length) {
-        fail('SDK-INV-07', step, `pending seat ${p.seat} (${p.kind}) has no legal commands`);
+      if (!m.legal && !m.sampleCommand) {
+        fail('SDK-INV-07', step, 'module needs legal or sampleCommand');
         break;
       }
-      const legalKeys = new Set(legal.map((c) => canonical(c)));
 
-      // SDK-INV-05
+      const probe = (target: Pending): { ok: true; legal: C[]; sampled: C[] } | { ok: false } => {
+        if (m.legal) {
+          let list: C[];
+          try {
+            list = guarded(purity, () => m.legal!(m.view(s, seatViewer(target.seat)), target.seat));
+          } catch (e) {
+            fail('SDK-INV-01', step, `legal/view threw: ${String(e)}`);
+            return { ok: false };
+          }
+          if (!list.length) {
+            if (!target.optional) {
+              fail('SDK-INV-07', step, `pending seat ${target.seat} (${target.kind}) has no legal commands`);
+              return { ok: false };
+            }
+            return { ok: true, legal: [], sampled: [] };
+          }
+          return { ok: true, legal: list, sampled: [] };
+        }
+        const n = Math.max(1, opts.legalSamples ?? 2);
+        const picks: C[] = [];
+        for (let i = 0; i < n; i++) {
+          let c: C | null;
+          try {
+            c = guarded(purity, () => m.sampleCommand!(m.view(s, seatViewer(target.seat)), target.seat, rng));
+          } catch (e) {
+            fail('SDK-INV-01', step, `sampleCommand/view threw: ${String(e)}`);
+            return { ok: false };
+          }
+          if (c === null) {
+            if (i === 0 && !target.optional) {
+              fail('SDK-INV-07', step, `pending seat ${target.seat} (${target.kind}) sampled null`);
+              return { ok: false };
+            }
+            break;
+          }
+          picks.push(c);
+        }
+        return { ok: true, legal: [], sampled: picks };
+      };
+
+      let p = rng.pick(pending);
+      const firstProbe = probe(p);
+      if (!firstProbe.ok) break;
+      let legal = firstProbe.legal;
+      let sampled = firstProbe.sampled;
+      if (p.optional && (m.legal ? legal.length === 0 : sampled.length === 0)) {
+        p = rng.pick(mandatory);
+        const fallbackProbe = probe(p);
+        if (!fallbackProbe.ok) break;
+        legal = fallbackProbe.legal;
+        sampled = fallbackProbe.sampled;
+      }
+      if (m.legal ? !legal.length : !sampled.length) break;
+
+      // SDK-INV-05：僅檢查必答待決行動的逾時指令（選答型跳過）
+      const timeoutTarget = p.optional ? rng.pick(mandatory) : p;
       try {
-        const t = guarded(purity, () => m.onTimeout(s, p));
-        if (!legalKeys.has(canonical(t))) fail('SDK-INV-05', step, `onTimeout ${canonical(t)} not legal for ${p.kind}`);
+        const t = guarded(purity, () => m.onTimeout(s, timeoutTarget));
+        if (m.legal) {
+          const tl =
+            timeoutTarget === p
+              ? legal
+              : guarded(purity, () => m.legal!(m.view(s, seatViewer(timeoutTarget.seat)), timeoutTarget.seat));
+          const legalKeys = new Set(tl.map((c) => canonical(c)));
+          if (!legalKeys.has(canonical(t))) fail('SDK-INV-05', step, `onTimeout ${canonical(t)} not legal for ${timeoutTarget.kind}`);
+        } else {
+          if (!m.commandSchema.safeParse(t).success) {
+            fail('SDK-INV-05', step, `onTimeout ${canonical(t)} failed commandSchema for ${timeoutTarget.kind}`);
+          } else {
+            const r = guarded(purity, () => m.apply(s, timeoutTarget.seat, t));
+            if (!r.ok) fail('SDK-INV-05', step, `onTimeout ${canonical(t)} rejected (${r.code}) for ${timeoutTarget.kind}`);
+          }
+        }
       } catch (e) {
         fail('SDK-INV-05', step, `onTimeout threw: ${String(e)}`);
       }
 
       // SDK-INV-04 正向：抽樣幾個合法指令試跑
-      const samples = Math.min(opts.legalSamples ?? 2, legal.length);
-      for (let i = 0; i < samples; i++) {
-        const c = rng.pick(legal);
-        try {
-          const r = guarded(purity, () => m.apply(s, p.seat, c));
-          if (!r.ok) fail('SDK-INV-04', step, `legal ${canonical(c)} rejected: ${r.code}`);
-        } catch (e) {
-          fail('SDK-INV-04', step, `legal ${canonical(c)} threw: ${String(e)}`);
+      if (m.legal) {
+        const samples = Math.min(opts.legalSamples ?? 2, legal.length);
+        for (let i = 0; i < samples; i++) {
+          const c = rng.pick(legal);
+          try {
+            const r = guarded(purity, () => m.apply(s, p.seat, c));
+            if (!r.ok) fail('SDK-INV-04', step, `legal ${canonical(c)} rejected: ${r.code}`);
+          } catch (e) {
+            fail('SDK-INV-04', step, `legal ${canonical(c)} threw: ${String(e)}`);
+          }
+        }
+      } else {
+        for (const c of sampled) {
+          if (!m.commandSchema.safeParse(c).success) {
+            fail('SDK-INV-04', step, `sampled ${canonical(c)} failed commandSchema`);
+            continue;
+          }
+          try {
+            const r = guarded(purity, () => m.apply(s, p.seat, c));
+            if (!r.ok) fail('SDK-INV-04', step, `sampled ${canonical(c)} rejected: ${r.code}`);
+          } catch (e) {
+            fail('SDK-INV-04', step, `sampled ${canonical(c)} threw: ${String(e)}`);
+          }
         }
       }
 
@@ -223,16 +302,20 @@ export function fuzz<S, C, V, E>(m: GameModule<S, C, V, E>, opts: FuzzOptions<S,
       const illegalN = opts.illegalSamples ?? 2;
       for (let i = 0; i < illegalN; i++) {
         const seat = rng.int(seatCount);
-        const candidates: C[] = [...legal, ...log.slice(-30).map((l) => l.cmd)];
+        const candidates: C[] = [...(m.legal ? legal : sampled), ...log.slice(-30).map((l) => l.cmd)];
         const c = rng.pick(candidates);
-        let seatLegal: Set<string>;
-        try {
-          seatLegal = new Set(m.legal(m.view(s, seatViewer(seat)), seat).map((x) => canonical(x)));
-        } catch {
-          seatLegal = new Set();
-        }
         const pendingSeat = pending.some((x) => x.seat === seat);
-        if (pendingSeat && seatLegal.has(canonical(c))) continue;
+        if (m.legal) {
+          let seatLegal: Set<string>;
+          try {
+            seatLegal = new Set(m.legal(m.view(s, seatViewer(seat)), seat).map((x) => canonical(x)));
+          } catch {
+            seatLegal = new Set();
+          }
+          if (pendingSeat && seatLegal.has(canonical(c))) continue;
+        } else if (pendingSeat) {
+          continue;
+        }
         try {
           const r = guarded(purity, () => m.apply(s, seat, c));
           if (r.ok) fail('SDK-INV-04', step, `illegal ${canonical(c)} accepted for seat ${seat}`);
@@ -241,7 +324,8 @@ export function fuzz<S, C, V, E>(m: GameModule<S, C, V, E>, opts: FuzzOptions<S,
         }
       }
 
-      const cmd = opts.choose ? opts.choose({ state: s, seat: p.seat, pending: p, legal, rng }) : rng.pick(legal);
+      const pool = m.legal ? legal : sampled;
+      const cmd = opts.choose ? opts.choose({ state: s, seat: p.seat, pending: p, legal: pool, rng }) : rng.pick(pool);
       let r;
       try {
         r = guarded(purity, () => m.apply(s, p.seat, cmd));

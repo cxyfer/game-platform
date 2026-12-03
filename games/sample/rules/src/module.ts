@@ -235,7 +235,7 @@ function hiddenFacts(s: SampleState): HiddenFact[] {
 }
 
 /** 驗證遊戲：小型手牌遊戲，用來證明「照 SDK 做就能接上平台」，也當平台測試的對手 */
-export const sample: GameModule<SampleState, SampleCmd, SampleView, SampleEvent> = {
+export const sample: GameModule<SampleState, SampleCmd, SampleView, SampleEvent> & { legal(v: SampleView, seat: SeatId): SampleCmd[] } = {
   id: 'sample',
   rulesVersion: RULES_VERSION,
   rulesets: RULESETS,
