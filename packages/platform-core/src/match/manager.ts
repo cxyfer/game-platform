@@ -4,6 +4,7 @@ import { lockSettlement } from '../sequence';
 import { settleReport } from '../settlement';
 import { randomSeed, uuid } from '../util';
 import { MatchActor, type MatchDeps, type MatchInit, type MatchSeat, type MatchSettings, type Subscriber } from './actor';
+import type { TimingPreset } from './timing';
 
 /** 暫存的對局預設保存 30 天（MATCH-35）；`MatchDeps.suspendTtlMs` 可以覆寫 */
 export const DEFAULT_SUSPEND_TTL_MS = 30 * 24 * 3600_000;
@@ -44,7 +45,7 @@ export class MatchManager {
     };
   }
 
-  async create(init: { roomId: string; gameId: string; rulesetId: string; gameOptions: unknown; seats: MatchSeat[]; settings: MatchSettings }): Promise<MatchActor> {
+  async create(init: { roomId: string; gameId: string; rulesetId: string; gameOptions: unknown; seats: MatchSeat[]; settings: Omit<MatchSettings, 'timing'> & { timing?: TimingPreset } }): Promise<MatchActor> {
     // 外接遊戲的規則不在平台上執行（EXT-02），平台不能替它開託管對局
     if (this.deps.registry.current(init.gameId)?.external) throw new Error(`external game cannot be hosted: ${init.gameId}`);
     const full: MatchInit = { id: uuid(), seed: randomSeed(), ...init };

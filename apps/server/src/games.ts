@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GameRegistry, type Logger } from '@platform/core';
-import { REPORT_TEXT_MAX, SDK_VERSION, achievementProblems, gameManifest, isReportText, resumeProblems, type GameServerEntry } from '@platform/game-sdk';
+import { REPORT_TEXT_MAX, SDK_VERSION, achievementProblems, gameManifest, isReportText, resumeProblems, rulesetProblems, type GameServerEntry } from '@platform/game-sdk';
 import { PLATFORM_PATHS } from '@platform/protocol/routes';
 import { DEV_GAMES } from './dev-games';
 
@@ -99,7 +99,7 @@ async function loadPackage(dir: string, name: string): Promise<LoadedGame> {
   };
 }
 
-const MODULE_FNS = ['setup', 'pending', 'apply', 'view', 'redact', 'legal', 'onTimeout', 'outcome'] as const;
+const MODULE_FNS = ['setup', 'pending', 'apply', 'view', 'redact', 'onTimeout', 'outcome'] as const;
 
 /**
  * 規則版本、規則組與統計鍵的識別字會進入結算報告，必須符合報告契約的長度限制（SDK-07c）；成就宣告也在這裡檢查（SDK-08a）：
@@ -110,6 +110,8 @@ function checkIdentifiers(module: GameServerEntry['modules'][number]['module']):
   for (const r of module.rulesets) {
     if (!isReportText(r?.id)) throw new Error(`ruleset id must be 1 to ${REPORT_TEXT_MAX} characters`);
     if (!isReportText(r?.family)) throw new Error(`ruleset family of "${r.id}" must be 1 to ${REPORT_TEXT_MAX} characters`);
+    const rsProblems = rulesetProblems(r);
+    if (rsProblems.length) throw new Error(`invalid ruleset: ${rsProblems.join('; ')}`);
   }
   if (module.statKeys !== undefined) {
     if (!Array.isArray(module.statKeys)) throw new Error('module.statKeys must be an array');
@@ -138,6 +140,11 @@ export function checkServerEntry(x: unknown, id: string): GameServerEntry {
       throw new Error('module needs rulesVersion and rulesets');
     }
     for (const fn of MODULE_FNS) if (typeof module[fn] !== 'function') throw new Error(`module.${fn} is not a function`);
+    if (module.legal !== undefined && typeof module.legal !== 'function') throw new Error('module.legal must be a function');
+    if (module.sampleCommand !== undefined && typeof module.sampleCommand !== 'function') throw new Error('module.sampleCommand must be a function');
+    if (typeof module.legal !== 'function' && typeof module.sampleCommand !== 'function') {
+      throw new Error('module needs legal or sampleCommand');
+    }
     if (typeof module.commandSchema?.safeParse !== 'function') throw new Error('module.commandSchema must be a zod schema');
     if (!bots || bots.gameId !== id || typeof bots.policies !== 'object') throw new Error(`bots.gameId must be "${id}"`);
     checkIdentifiers(module);

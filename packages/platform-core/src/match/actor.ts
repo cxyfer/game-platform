@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import {
   canonical,
+  resolveBotLevel,
   resumeLevelOf,
   seatViewer,
   SPECTATOR,
+  unpackBotDecision,
+  type BotDecision,
   type BotLevel,
   type SeatAttributes,
   type Outcome,
@@ -94,7 +97,7 @@ export interface MatchInit {
   rulesetId: string;
   gameOptions: unknown;
   seats: MatchSeat[];
-  settings: MatchSettings;
+  settings: Omit<MatchSettings, 'timing'> & { timing?: TimingPreset };
   seed: Uint8Array;
 }
 
@@ -167,14 +170,19 @@ export class MatchActor {
   private hooks: MatchHooks;
   private chain: Promise<unknown> = Promise.resolve();
   private subs = new Map<string, { sub: Subscriber; viewer: Viewer }>();
+  private readonly timeBankMs: number;
+  private readonly graceMs: number;
   private banks: number[];
   private clocks = new Map<SeatId, SeatClock>();
   private window: OpenWindow | null = null;
   private botJobs = new Map<SeatId, string>();
+  private rechecks = new Map<SeatId, { gen: string; handle: TimerHandle }>();
+  private recheckCounts = new Map<SeatId, { gen: string; count: number }>();
   private presence: Presence[];
   private autopass = new Set<SeatId>();
   private dedupe = new Map<string, Result>();
   private recent: Array<{ version: number; events: unknown[] }> = [];
+  private botHistory: unknown[] = [];
   private abandon: TimerHandle | null = null;
   private proposal: Proposal | null = null;
   private closed = false;
@@ -188,7 +196,6 @@ export class MatchActor {
     this.gameId = init.gameId;
     this.rulesetId = init.rulesetId;
     this.rulesVersion = init.rulesVersion;
-    this.settings = init.settings;
     // 正規化玩家資料快照：電腦座位固定為空物件，省略視為沒有設定
     this.seats = init.seats.map((x) => ({ ...x, attributes: x.bot ? {} : { ...(x.attributes ?? {}) } }));
     this.gameOptions = init.gameOptions;
@@ -196,7 +203,11 @@ export class MatchActor {
     this.startedAt = init.startedAt;
     this.game = deps.registry.get(init.gameId, init.rulesVersion);
     if (this.game) this.m = this.game.module;
-    this.banks = init.seats.map(() => TIME_BANK_MS);
+    const ruleset = this.game?.module.rulesets.find((r) => r.id === init.rulesetId);
+    this.timeBankMs = ruleset?.timeBankMs ?? TIME_BANK_MS;
+    this.graceMs = ruleset?.graceMs ?? this.pacing.graceMs;
+    this.settings = { ...init.settings, timing: init.settings.timing ?? ruleset?.defaultTiming ?? 'standard' };
+    this.banks = init.seats.map(() => this.timeBankMs);
     // 開局時所有真人都視為已連線；實際連線狀態由 hub 回報
     this.presence = init.seats.map(() => ({ connected: true, autopilot: false, left: false, grace: null }));
   }
@@ -293,6 +304,7 @@ export class MatchActor {
       const r = a.m.apply(s, c.seat, JSON.parse(c.payload));
       if (!r.ok) throw new Error(`recovery: command v${c.version} rejected (${r.code})`);
       s = r.state;
+      a.botHistory.push(...r.events);
       if (c.command_id) a.dedupe.set(c.command_id, { kind: 'ack', version: c.version });
     }
     a.s = s;
@@ -388,7 +400,7 @@ export class MatchActor {
         // 重連後從下一個決策開始恢復控制（P-MATCH-22）：已排程的代打決策照常送出
         if (!p.left) p.autopilot = false;
       } else if (!p.left) {
-        p.grace = this.deps.clock.setTimeout(() => void this.run(async () => this.graceExpired(seat)), this.pacing.graceMs);
+        p.grace = this.deps.clock.setTimeout(() => void this.run(async () => this.graceExpired(seat)), this.graceMs);
       }
       this.broadcastPresence();
       this.checkAbandon();
@@ -468,24 +480,29 @@ export class MatchActor {
     return res;
   }
 
-  /** 所有來源的指令共用入口：回應窗口時先緩衝，其餘直接 commit */
+  /** 所有來源的指令共用入口：先通過 schema 格式驗證（MATCH-40），回應窗口時先緩衝，其餘直接 commit */
   private async input(seat: SeatId, cmd: unknown, source: CommandSource, commandId: string | null, sub: Subscriber | null): Promise<Result> {
     const pend = this.m.pending(this.s).find((p: Pending) => p.seat === seat);
     if (!pend) return ERR('not-pending');
+    const parsed = this.m.commandSchema.safeParse(cmd);
+    if (!parsed.success) return { kind: 'reject', code: 'bad-command', messageKey: `${this.gameId}.err.bad-command`, resync: false };
     const w = this.window;
     if (w && pend.window === 'response' && w.seats.includes(seat)) {
       if (w.subs.has(seat)) return ERR('already-submitted');
-      const parsed = this.m.commandSchema.safeParse(cmd);
-      if (!parsed.success) return { kind: 'reject', code: 'bad-command', messageKey: `${this.gameId}.err.bad-command`, resync: false };
-      const key = canonical(parsed.data);
-      const legal = this.m.legal(this.m.view(this.s, seatViewer(seat)), seat) as unknown[];
-      if (!legal.some((c) => canonical(c) === key)) return { kind: 'reject', code: 'illegal', messageKey: `${this.gameId}.err.illegal`, resync: false };
+      if (this.m.legal) {
+        const key = canonical(parsed.data);
+        const legal = this.m.legal(this.m.view(this.s, seatViewer(seat)), seat) as unknown[];
+        if (!legal.some((c) => canonical(c) === key)) return { kind: 'reject', code: 'illegal', messageKey: `${this.gameId}.err.illegal`, resync: false };
+      } else {
+        const check = this.m.apply(this.s, seat, parsed.data);
+        if (!check.ok) return { kind: 'reject', code: check.code, messageKey: check.messageKey, resync: false };
+      }
       w.subs.set(seat, { cmd: parsed.data, source, commandId, sub });
       if (sub) for (const x of this.subs.values()) if (x.sub.userId === sub.userId) x.sub.send(this.viewMsg(x.viewer));
       this.maybeCloseWindow();
       return { kind: 'queued' };
     }
-    return this.commit([{ seat, cmd, source, commandId, sub }]);
+    return this.commit([{ seat, cmd: parsed.data, source, commandId, sub }]);
   }
 
   private reply(sub: Subscriber | null, commandId: string | null, res: Result): void {
@@ -557,6 +574,7 @@ export class MatchActor {
     this.version = v;
     this.recent.push(...perVersion);
     if (this.recent.length > 200) this.recent.splice(0, this.recent.length - 200);
+    for (const pv of perVersion) this.botHistory.push(...pv.events);
     for (const [i, item] of batch.entries()) {
       if (item.commandId) {
         this.dedupe.set(item.commandId, { kind: 'ack', version: rows[i]!.version });
@@ -594,8 +612,18 @@ export class MatchActor {
     const now = this.deps.clock.now();
     const pend: Pending[] = this.m.pending(this.s);
     const isWindow = pend.length > 0 && pend.every((p) => p.window === 'response');
+    const curGen = `${this.version}:${isWindow ? (pend[0]!.windowId ?? `v${this.version}`) : ''}`;
+    for (const [seat, rec] of this.rechecks) {
+      if (rec.gen !== curGen || !pend.some((x) => x.seat === seat)) {
+        rec.handle.cancel();
+        this.rechecks.delete(seat);
+      }
+    }
+    for (const [seat, cnt] of this.recheckCounts) {
+      if (cnt.gen !== curGen) this.recheckCounts.delete(seat);
+    }
     for (const [seat, c] of this.clocks) {
-      const p = pend.find((x) => x.seat === seat && this.clockKey(x) === c.key);
+      const p = pend.find((x) => !x.optional && x.seat === seat && this.clockKey(x) === c.key);
       const isTurn = c.key.startsWith('turn:');
       if (isWindow && isTurn) {
         if (c.pausedAt === null) {
@@ -622,7 +650,8 @@ export class MatchActor {
     }
     this.window = null;
     for (const p of pend) {
-      if (!this.clocks.has(p.seat)) this.startClock(p);
+      // 選答型待決行動（MATCH-39a）：不建立計時鐘、不扣時間銀行也不觸發逾時
+      if (!p.optional && !this.clocks.has(p.seat)) this.startClock(p);
       if (this.controlledByBot(p.seat)) this.scheduleBot(p.seat, p);
     }
   }
@@ -664,7 +693,7 @@ export class MatchActor {
 
   private async clockExpired(seat: SeatId, c: SeatClock): Promise<void> {
     if (this.status !== 'playing' || this.clocks.get(seat) !== c || c.pausedAt !== null) return;
-    const p = this.m.pending(this.s).find((x: Pending) => x.seat === seat);
+    const p = this.m.pending(this.s).find((x: Pending) => x.seat === seat && !x.optional);
     if (!p) return;
     this.banks[seat] = 0;
     // 時間到：伺服器以系統身分送出逾時指令（P-MATCH-10）
@@ -691,10 +720,10 @@ export class MatchActor {
     if (responseMs !== null) w.deadlineHandle = this.deps.clock.setTimeout(() => void this.run(async () => this.windowDeadline(w)), responseMs);
     let anyResponse = false;
     for (const p of pend) {
-      const legal = this.m.legal(this.m.view(this.s, seatViewer(p.seat)), p.seat) as unknown[];
+      const legal = this.m.legal ? (this.m.legal(this.m.view(this.s, seatViewer(p.seat)), p.seat) as unknown[]) : null;
       const auto = this.m.onTimeout(this.s, p);
-      if (legal.length > 1) anyResponse = true;
-      if (legal.length <= 1) {
+      if (legal === null || legal.length > 1) anyResponse = true;
+      if (legal !== null && legal.length <= 1) {
         // 沒有合法回應：伺服器自動略過（P-MATCH-12）
         w.subs.set(p.seat, { cmd: auto, source: 'auto', commandId: null, sub: null });
       } else if (this.seats[p.seat]!.userId && this.autopass.has(p.seat) && !this.controlledByBot(p.seat)) {
@@ -748,8 +777,9 @@ export class MatchActor {
     this.scheduleBot(seat, p);
   }
 
-  private botRngSeed(seat: SeatId): number[] {
-    const h = createHash('sha256').update(this.seed).update(`${this.version}:${seat}:${this.window?.id ?? ''}`).digest();
+  private botRngSeed(seat: SeatId, attempt = 0): number[] {
+    const suffix = attempt > 0 ? `${this.version}:${seat}:${this.window?.id ?? ''}:${attempt}` : `${this.version}:${seat}:${this.window?.id ?? ''}`;
+    const h = createHash('sha256').update(this.seed).update(suffix).digest();
     return [...h.subarray(0, 16)];
   }
 
@@ -757,14 +787,28 @@ export class MatchActor {
     return (this.deps.random ?? Math.random)();
   }
 
+  private redactedEventsFor(seat: SeatId): unknown[] {
+    const viewer = seatViewer(seat);
+    const out: unknown[] = [];
+    for (const e of this.botHistory) {
+      const r = this.m.redact(e, viewer);
+      if (r !== null) out.push(r);
+    }
+    return out;
+  }
+
   private scheduleBot(seat: SeatId, p: Pending): void {
     const gen = `${this.version}:${this.window?.id ?? ''}`;
-    if (this.botJobs.get(seat) === gen) return;
+    if (this.botJobs.get(seat) === gen || this.rechecks.get(seat)?.gen === gen) return;
     this.botJobs.set(seat, gen);
-    const level: BotLevel = this.seats[seat]!.bot ?? 'normal';
+    const prevCount = this.recheckCounts.get(seat);
+    const attempt = prevCount?.gen === gen ? prevCount.count : 0;
+    const requestedLevel: BotLevel = this.seats[seat]!.bot ?? 'normal';
+    const ruleset = this.m.rulesets.find((r) => r.id === this.rulesetId);
+    const level = resolveBotLevel(requestedLevel, ruleset?.botLevels);
     const view = this.m.view(this.s, seatViewer(seat));
-    const legal = this.m.legal(view, seat) as unknown[];
-    const fallback = this.m.onTimeout(this.s, p);
+    const hasLegal = typeof this.m.legal === 'function';
+    const legal = hasLegal ? (this.m.legal!(view, seat) as unknown[]) : [];
     const inWindow = p.window === 'response';
     const [lo, hi] = inWindow ? this.pacing.botWindow : this.pacing.botDecision;
     let delay = this.hasHumans ? lo + this.random() * (hi - lo) : this.pacing.allBotStep;
@@ -772,36 +816,40 @@ export class MatchActor {
     const started = this.deps.clock.now();
     const budgetMs = BOT_BUDGET_MS[level];
     const source: CommandSource = this.seats[seat]!.bot ? 'bot' : 'autopilot';
+    const events = this.redactedEventsFor(seat);
+    const FALLBACK = Symbol('bot-fallback');
 
-    const decided = (async () => {
-      if (legal.length === 1) return legal[0];
+    const decided = (async (): Promise<BotDecision<unknown> | typeof FALLBACK> => {
+      if (hasLegal && !p.optional && legal.length === 1) return legal[0];
       try {
-        // 電腦只拿得到該座位的 view（P-BOT-02、P-MATCH-21）
+        // 電腦只拿得到該座位的 view 與遮蔽後歷史事件（BOT-02、MATCH-21、MATCH-41）
         const work = this.deps.bots.decide({
           gameId: this.gameId,
           rulesVersion: this.rulesVersion,
+          rulesetId: this.rulesetId,
           level,
           view,
           seat,
           legal,
           budgetMs,
-          rngSeed: this.botRngSeed(seat),
+          rngSeed: this.botRngSeed(seat, attempt),
+          events,
         });
         const timeout = new Promise<'timeout'>((r) => this.deps.clock.setTimeout(() => r('timeout'), budgetMs + 2_000));
         const res = await Promise.race([work, timeout]);
         if (res === 'timeout') {
           this.deps.log.warn('bot over budget', { matchId: this.id, seat, level });
-          return fallback;
+          return FALLBACK;
         }
-        return res;
+        return res as BotDecision<unknown>;
       } catch (e) {
-        // 拋錯或超時就改用逾時預設動作，並記錄（P-BOT-03）
+        // 拋錯或超時就改用逾時預設動作，並記錄（BOT-03）
         this.deps.log.warn('bot failed', { matchId: this.id, seat, level, error: String(e) });
-        return fallback;
+        return FALLBACK;
       }
     })();
 
-    void decided.then((cmd) => {
+    void decided.then((raw) => {
       const wait = Math.max(0, delay - (this.deps.clock.now() - started));
       const go = () =>
         void this.run(async () => {
@@ -811,7 +859,41 @@ export class MatchActor {
           this.botJobs.delete(seat);
           // 真人重連後，已排程的代打決策照常送出；但真人已經自己動手的話就不送
           if (this.window?.subs.has(seat)) return;
-          await this.input(seat, cmd, source, null, null);
+          const latestPending = this.m.pending(this.s).find((x: Pending) => x.seat === seat);
+          if (!latestPending) return;
+
+          if (raw === FALLBACK) {
+            if (!latestPending.optional) await this.input(seat, this.m.onTimeout(this.s, latestPending), source, null, null);
+            return;
+          }
+          const { cmd, recheckAfterMs } = unpackBotDecision(raw);
+          if (cmd !== null) {
+            await this.input(seat, cmd, source, null, null);
+            return;
+          }
+          // 電腦回傳 null／{ cmd: null }：有正數延遲重查時間則排程重查；選答無重查則略過；必答無重查退回逾時（SDK-12a、BOT-03a）
+          if (typeof recheckAfterMs === 'number' && Number.isFinite(recheckAfterMs) && recheckAfterMs > 0) {
+            const recheckWait = this.hasHumans ? Math.min(recheckAfterMs, 60_000) : Math.min(recheckAfterMs, this.pacing.allBotStep);
+            const handle = this.deps.clock.setTimeout(
+              () =>
+                void this.run(async () => {
+                  const rec = this.rechecks.get(seat);
+                  if (!rec || rec.gen !== gen || rec.handle !== handle) return;
+                  this.rechecks.delete(seat);
+                  if (this.closed || this.status !== 'playing') return;
+                  if (`${this.version}:${this.window?.id ?? ''}` !== gen) return;
+                  const currentPending = this.m.pending(this.s).find((x: Pending) => x.seat === seat);
+                  if (currentPending && this.controlledByBot(seat) && !this.window?.subs.has(seat)) {
+                    this.recheckCounts.set(seat, { gen, count: attempt + 1 });
+                    this.scheduleBot(seat, currentPending);
+                  }
+                }),
+              recheckWait,
+            );
+            this.rechecks.set(seat, { gen, handle });
+            return;
+          }
+          if (!latestPending.optional) await this.input(seat, this.m.onTimeout(this.s, latestPending), source, null, null);
         });
       if (wait > 0) this.deps.clock.setTimeout(go, wait);
       else go();
@@ -1012,6 +1094,9 @@ export class MatchActor {
     this.abandon?.cancel();
     this.proposal?.timer.cancel();
     this.proposal = null;
+    for (const rec of this.rechecks.values()) rec.handle.cancel();
+    this.rechecks.clear();
+    this.recheckCounts.clear();
     this.botJobs.clear();
   }
 
@@ -1072,6 +1157,7 @@ export class MatchActor {
       pending,
       deadlines: this.status === 'playing' ? deadlines : {},
       banks,
+      timeBankMs: this.timeBankMs,
       // 只回給本人，而且只有自己真的送出的才顯示（自動略過不算）
       queued: mineQueued && mineQueued.source === 'player' ? mineQueued.cmd : null,
       autopass: seat !== null && this.autopass.has(seat),

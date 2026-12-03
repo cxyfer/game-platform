@@ -853,7 +853,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.get('/api/matches/:id/replay', async (c) => {
     const r = await replayOf(db, cipher, c.req.param('id'));
     if (!r) throw new HttpError(404, 'not-found');
-    return c.json(r);
+    const timeBankMs = registry.get(r.gameId, r.rulesVersion)?.module.rulesets.find((x) => x.id === r.rulesetId)?.timeBankMs;
+    return c.json(timeBankMs !== undefined ? { ...r, timeBankMs } : r);
   });
 
   /** 外接對局：座位玩家取得入場憑證（EXT-05） */

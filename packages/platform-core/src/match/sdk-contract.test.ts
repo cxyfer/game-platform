@@ -84,7 +84,7 @@ describe('[SDK-03] 回應窗口以 windowId 辨識', () => {
   });
 });
 
-describe('[SDK-04a] 電腦超過預算或出錯時改送逾時指令', () => {
+describe('[SDK-04a][BOT-03] 電腦超過預算或出錯時改送逾時指令', () => {
   it('策略拋出錯誤：平台替該座位送出逾時指令，對局繼續進行', async () => {
     const w = await toyWorld();
     w.deps.bots.decide = async () => {
@@ -115,7 +115,7 @@ describe('[SDK-04a] 電腦超過預算或出錯時改送逾時指令', () => {
   });
 });
 
-describe('[SDK-04b] 缺少的電腦等級退到較低的等級', () => {
+describe('[SDK-04b][BOT-04] 缺少的電腦等級退到較低的等級', () => {
   /** 記下被呼叫的策略等級的提供者；優先結束回合，避免零延遲的全電腦對局一直開窗口而不前進 */
   function recording(levels: Array<'easy' | 'normal' | 'hard'>, calls: string[]): BotProvider<ToyView, ToyCmd> {
     const policies: BotProvider<ToyView, ToyCmd>['policies'] = {};

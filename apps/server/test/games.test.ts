@@ -366,8 +366,8 @@ describe('續玩層級的宣告（SDK-09）', () => {
       .replace("gameId: 'toy'", `gameId: '${name}'`)
       .replace('export default', `Object.assign(module, { resume: ${resume} });\nexport default`);
 
-  it('[SDK-09b] 平台支援的格式版本是 5，格式 4 的套件被跳過', async () => {
-    expect(SDK_VERSION).toBe(5);
+  it('[SDK-09b] 續玩層級使格式版本遞增為 5，之後的版本仍然拒絕格式 4 的套件', async () => {
+    expect(SDK_VERSION).toBeGreaterThanOrEqual(5);
     const dir = tmp();
     writePackage({ dir, name: 'toy' });
     writePackage({ dir, name: 'four', manifest: { id: 'four', format: 4 } });
@@ -408,5 +408,84 @@ describe('續玩層級的宣告（SDK-09）', () => {
     expect(skipped.substitute).toMatch(/substitute.*reserved/);
     expect(skipped.unknown).toMatch(/resume/);
     expect(skipped.nonstring).toMatch(/resume/);
+  });
+});
+
+describe('SDK v6 模組與規則組載入檢核', () => {
+  it('[SDK-14] 平台支援的格式版本是 6，格式 5 的套件被跳過', async () => {
+    expect(SDK_VERSION).toBe(6);
+    const dir = tmp();
+    writePackage({ dir, name: 'toy' });
+    writePackage({ dir, name: 'five', manifest: { id: 'five', format: 5 } });
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id)).toEqual(['toy']);
+    expect(lines.find((l) => l.msg === 'game package skipped' && /five/.test(String(l.data?.dir)))?.data?.error).toMatch(/unsupported package format 5 /);
+  });
+
+  it('[SDK-10][SDK-10a] 省略 legal 但提供 sampleCommand 的套件可載入；兩者皆無的套件被拒絕', async () => {
+    const dir = tmp();
+    writePackage({ dir, name: 'toy' });
+    writePackage({
+      dir,
+      name: 'sampler',
+      manifest: { id: 'sampler' },
+      server: TOY_SERVER.replace("id: 'toy'", "id: 'sampler'")
+        .replace("gameId: 'toy'", "gameId: 'sampler'")
+        .replace('legal: () => [],', 'sampleCommand: () => null,'),
+    });
+    writePackage({
+      dir,
+      name: 'neither',
+      manifest: { id: 'neither' },
+      server: TOY_SERVER.replace("id: 'toy'", "id: 'neither'")
+        .replace("gameId: 'toy'", "gameId: 'neither'")
+        .replace('legal: () => [],', ''),
+    });
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id).sort()).toEqual(['sampler', 'toy']);
+    expect(lines.find((l) => l.msg === 'game package skipped' && /neither/.test(String(l.data?.dir)))?.data?.error).toMatch(/legal or sampleCommand/);
+  });
+
+  it('[SDK-13][SDK-13a][SDK-13b] 保留合法的規則組擴充宣告，並拒絕無效的擴充欄位', async () => {
+    const dir = tmp();
+    writePackage({
+      dir,
+      name: 'good',
+      manifest: { id: 'good' },
+      server: TOY_SERVER.replace("id: 'toy'", "id: 'good'")
+        .replace("gameId: 'toy'", "gameId: 'good'")
+        .replace(
+          "rankedEligible: false }",
+          "rankedEligible: false, groupKey: 'catan.base', quickMatchEligible: false, botLevels: ['easy', 'normal'], defaultTiming: 'untimed', timeBankMs: 300000, graceMs: 120000 }",
+        ),
+    });
+    const badRuleset = (name: string, patch: string) =>
+      TOY_SERVER.replace("id: 'toy'", `id: '${name}'`)
+        .replace("gameId: 'toy'", `gameId: '${name}'`)
+        .replace('rankedEligible: false }', `rankedEligible: false, ${patch} }`);
+    const badCases: Record<string, string> = {
+      emptybot: badRuleset('emptybot', 'botLevels: []'),
+      dupbot: badRuleset('dupbot', "botLevels: ['easy', 'easy']"),
+      badgroup: badRuleset('badgroup', "groupKey: ''"),
+      badbank: badRuleset('badbank', 'timeBankMs: 0'),
+      badgrace: badRuleset('badgrace', 'graceMs: -5'),
+    };
+    for (const [name, server] of Object.entries(badCases)) writePackage({ dir, name, manifest: { id: name }, server });
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id)).toEqual(['good']);
+    const rs = games[0]!.entry.modules[0]!.module.rulesets[0]!;
+    expect(rs).toMatchObject({
+      groupKey: 'catan.base',
+      quickMatchEligible: false,
+      botLevels: ['easy', 'normal'],
+      defaultTiming: 'untimed',
+      timeBankMs: 300_000,
+      graceMs: 120_000,
+    });
+    const skipped = Object.fromEntries(lines.filter((l) => l.msg === 'game package skipped').map((l) => [String(l.data?.dir).split(/[\\/]/).pop(), String(l.data?.error)]));
+    expect(Object.keys(skipped).sort()).toEqual(Object.keys(badCases).sort());
   });
 });
