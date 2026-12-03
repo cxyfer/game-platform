@@ -13,15 +13,21 @@ export function useCountdown(deadline: number | null | undefined, serverNow: () 
   return Math.max(0, deadline - now);
 }
 
-/**
- * 計時環（ART §5.1 提示列）：外圈是本次決策時間，用完後改顯示時間庫（虛線）。
- * total＝本次決策的總時間，用來算比例。
- */
-export function TimerRing({ remaining, total, bank, size = 44, label }: { remaining: number | null; total: number; bank?: number; size?: number; label?: string }) {
-  if (remaining === null) return null;
+/** 計算計時環比例（0..1）；進入時間庫模式時依 bankTotal（預設 60_000ms）計算剩餘比例（MATCH-43） */
+export function timerFraction(remaining: number, total: number, bank?: number, bankTotal = 60_000): { inBank: boolean; shown: number; frac: number } {
   const inBank = remaining <= 0 && (bank ?? 0) > 0;
   const shown = inBank ? (bank ?? 0) : remaining;
-  const frac = inBank ? Math.min(1, (bank ?? 0) / 60_000) : Math.min(1, remaining / Math.max(1, total));
+  const frac = inBank ? Math.min(1, (bank ?? 0) / Math.max(1, bankTotal)) : Math.min(1, remaining / Math.max(1, total));
+  return { inBank, shown, frac };
+}
+
+/**
+ * 計時環（ART §5.1 提示列）：外圈是本次決策時間，用完後改顯示時間庫（虛線）。
+ * total＝本次決策的總時間，bankTotal＝時間銀行上限（預設 60_000），用來算比例。
+ */
+export function TimerRing({ remaining, total, bank, bankTotal = 60_000, size = 44, label }: { remaining: number | null; total: number; bank?: number; bankTotal?: number; size?: number; label?: string }) {
+  if (remaining === null) return null;
+  const { inBank, shown, frac } = timerFraction(remaining, total, bank, bankTotal);
   const r = 18;
   const c = 2 * Math.PI * r;
   const urgent = !inBank && remaining < 5_000;

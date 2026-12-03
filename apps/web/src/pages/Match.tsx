@@ -3,7 +3,7 @@ import { Button, Dialog, Drawer, Toggle, type TableSeat } from '@platform/ui-kit
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChatPanel } from '../components/ChatPanel';
 import { ResultsDialog } from '../components/ResultsDialog';
-import { GAME_CLIENTS, preloadGame, rulesFor } from '../games';
+import { GAME_CLIENTS, legalCommands, preloadGame, rulesFor } from '../games';
 import { useLocale, useT } from '../i18n';
 import { realtime } from '../lib/realtime';
 import { navigate } from '../lib/router';
@@ -34,15 +34,11 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
     if (suspend?.reason) toast(t(`match.suspend.reason.${suspend.reason}`));
   }, [suspend?.seq, suspend?.reason, t]);
 
-  // 合法指令在前端用同一個 GameModule 計算（D-PLAT-14）
+  // 合法指令在前端用同一個 GameModule 計算（D-PLAT-14）；非枚舉遊戲省略 legal 時安全退回空陣列（SDK-10）
   const legal = useMemo(() => {
     if (!rulesModule || seat === null || match.status !== 'playing' || match.queued) return [];
     if (!match.pending.some((p) => p.seat === seat)) return [];
-    try {
-      return rulesModule.legal(match.view, seat) as unknown[];
-    } catch {
-      return [];
-    }
+    return legalCommands(rulesModule, match.view, seat);
   }, [rulesModule, match.view, match.pending, match.queued, match.status, seat]);
 
   const seats: TableSeat[] = useMemo(
@@ -147,6 +143,7 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
           pending={match.pending}
           deadlines={match.deadlines}
           banks={match.banks}
+          timeBankMs={match.timeBankMs}
           events={match.events}
           eventSeq={match.eventSeq}
           queued={match.queued}
