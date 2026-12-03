@@ -21,6 +21,7 @@
 | `platform/SPEC.md` | P-ID-11（玩家性別）、P-REC-06（開局座位快照） | 已一般化並遷移至 `id`、`rec` spec（變更 generalize-player-attributes） |
 | `platform/SPEC.md` | §8 積分與排行榜（P-RATE-01～08）、P-REC-05（保存期限） | 已遷移至 `rate`、`rec` spec（變更 add-match-report）；P-RATE-06 由 RATE-06 與 `report` spec 的 REPORT-09、REPORT-12 取代 |
 | `platform/SPEC.md` | §5.1 對局 actor（P-MATCH-01～06）、§5.3 斷線與代打（P-MATCH-20～24） | 已遷移至 `match` spec（變更 add-suspend-resume）；P-MATCH-24 以實作為準，並加上暫存的例外 |
+| `platform/SPEC.md` | §7 電腦玩家執行環境（P-BOT-01～05） | 已遷移至 `bot` spec（變更 sdk-v6-hosted-extensions）；保留數字並納入事件紀錄與延遲重查語意 |
 | `platform/SPEC.md` | §3 帳號與身分（P-ID-01～10） | 已遷移至 `id` spec（變更 harden-login）；以實作現況為準，並加上驗證後才建立憑證、OAuth 改為 POST 發起、限流與管理員設定的新行為 |
 | `platform/SPEC.md` | 其餘章節 | 未遷移 |
 | `platform/API.md` | `/api/me`、`PATCH /api/me`、重播回應的性別相關欄位 | 已改成 `attributes`（變更 generalize-player-attributes） |
