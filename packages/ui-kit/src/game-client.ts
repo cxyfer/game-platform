@@ -68,6 +68,8 @@ export type OptionFieldDef =
       labelKey: string;
       type?: 'boolean';
       default: boolean;
+      /** 依規則組指定的預設值；未宣告時退回 default */
+      defaultsByRuleset?: Readonly<Record<string, boolean>>;
       /** 若宣告，只在選取這些規則組時才顯示此欄位（ROOM-11b） */
       rulesets?: readonly string[];
     }
@@ -77,6 +79,8 @@ export type OptionFieldDef =
       type: 'select';
       options: readonly OptionSelectChoice[];
       default: string;
+      /** 依規則組指定的預設值；未宣告時退回規則組 schema 預設值或 default */
+      defaultsByRuleset?: Readonly<Record<string, string>>;
       /** 若宣告，只在選取這些規則組時才顯示此欄位（ROOM-11b） */
       rulesets?: readonly string[];
     };

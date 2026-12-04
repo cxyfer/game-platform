@@ -34,12 +34,14 @@ describe('跨 Repo SDK 套件發佈建置（PKG-06a）', () => {
     }
     // 符號連結：指向 repo 內原始碼、或指向一般暫存目錄的連結都拒絕（不沿連結清空目標）
     const tmp = makeTemp('sdk-link-');
-    mkdirSync(join(tmp, 'target'));
+    mkdirSync(join(tmp, 'target', 'nested-real'), { recursive: true });
     writeFileSync(join(tmp, 'target', 'keep.txt'), 'keep');
+    writeFileSync(join(tmp, 'target', 'nested-real', 'keep.txt'), 'keep');
     symlinkSync(join(REPO_ROOT, 'packages'), join(tmp, 'to-repo'), 'dir');
     symlinkSync(join(tmp, 'target'), join(tmp, 'to-tmp'), 'dir');
-    for (const link of ['to-repo', 'to-tmp']) expect(() => run(join(tmp, link)), link).toThrow(/Refusing to wipe unsafe outDir/);
+    for (const link of ['to-repo', 'to-tmp', 'to-tmp/nested-real']) expect(() => run(join(tmp, link)), link).toThrow(/Refusing to wipe unsafe outDir/);
     expect(existsSync(join(tmp, 'target', 'keep.txt'))).toBe(true);
+    expect(existsSync(join(tmp, 'target', 'nested-real', 'keep.txt'))).toBe(true);
     expect(existsSync(join(REPO_ROOT, 'packages/game-sdk/package.json'))).toBe(true);
     expect(existsSync(join(REPO_ROOT, 'packages/game-build/src/index.ts'))).toBe(true);
     expect(existsSync(join(REPO_ROOT, '..dist'))).toBe(false);

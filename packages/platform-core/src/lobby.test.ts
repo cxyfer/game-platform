@@ -494,6 +494,48 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
     expect(w.lobby.get(r.id)!.seats.some((s) => s.userId === legacy.id)).toBe(false);
     expect(w.lobby.get(r.id)!.seats.some((s) => s.userId === host.id)).toBe(true);
   });
+
+  it('[ROOM-03][ROOM-06] 等待賽季／會員查詢期間移交房主或離房時拒絕舊請求，且開局中的背景退座不會卡住重試', async () => {
+    const w = await world();
+    const [host, nextHost] = [await member(w, 'Host'), await member(w, 'Next')];
+    const r = await w.lobby.create(host, casual({ seats: 3 }));
+    w.lobby.join(r.id, host, new Recorder(host.id));
+    w.lobby.join(r.id, nextHost, new Recorder(nextHost.id));
+
+    // 1. updateSettings await isVerifiedMember 期間原房主移交房主：原請求拒絕（not-host），不覆寫設定
+    let releaseVerify!: () => void;
+    const origVerify = w.identity.isVerifiedMember.bind(w.identity);
+    w.identity.isVerifiedMember = async (id) => {
+      await new Promise<void>((res) => {
+        releaseVerify = res;
+      });
+      return origVerify(id);
+    };
+    const updating = w.lobby.updateSettings(r.id, host.id, { ranked: true, timing: 'standard' });
+    await new Promise((res) => setTimeout(res, 5));
+    await w.lobby.transfer(r.id, host.id, nextHost.id);
+    releaseVerify();
+    expect(await code(updating)).toBe('not-host');
+    expect(w.lobby.get(r.id)!.settings.ranked).toBe(false);
+    w.identity.isVerifiedMember = origVerify;
+
+    // 2. sit() 在積分房 await isVerifiedMember 期間離房：拒絕 not-in-room，不把已離開的人坐回座位
+    const rRanked = await w.lobby.create(host, casual({ ranked: true, seats: 3 }));
+    w.lobby.join(rRanked.id, host, new Recorder(host.id));
+    w.lobby.join(rRanked.id, nextHost, new Recorder(nextHost.id), 'spectator');
+    w.identity.isVerifiedMember = async (id) => {
+      await new Promise<void>((res) => {
+        releaseVerify = res;
+      });
+      return origVerify(id);
+    };
+    const sitting = w.lobby.sit(rRanked.id, nextHost.id, 1);
+    await new Promise((res) => setTimeout(res, 5));
+    await w.lobby.leave(rRanked.id, nextHost.id);
+    releaseVerify();
+    expect(await code(sitting)).toBe('not-in-room');
+    expect(w.lobby.get(rRanked.id)!.seats[1]!.userId).toBeNull();
+  });
 });
 
 /** 讓 `attributes.snapshot` 停住直到呼叫回傳的 release，模擬開局 I/O 的空窗 */

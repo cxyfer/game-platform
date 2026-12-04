@@ -2,7 +2,7 @@
 // 映射為 GitHub Packages 允許的 @cxyfer/platform-* 範圍與 SemVer，供外部遊戲 repo 透過 alias 消費。
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -109,15 +109,18 @@ function assertSafeOutDir(absOut) {
   const realOut = realResolve(absOut);
   const realRoot = realpathSync(REPO_ROOT);
   const realDefault = join(realRoot, '.dist-npm');
+  const absTmp = resolve(tmpdir());
+  const realTmp = realResolve(tmpdir());
   if (realOut === parse(realOut).root) refuse('filesystem root');
   if (realOut === realResolve(homedir())) refuse('home directory');
+  if (realOut === realTmp) refuse('system temp root');
   if (isWithin(realRoot, realOut)) refuse('repository root or one of its parents');
   if (isWithin(realOut, realRoot) && !isWithin(realOut, realDefault)) refuse('inside the repository but not .dist-npm');
-  const lexicalInRepo = isWithin(absOut, REPO_ROOT);
+  // 檢查 outDir 與其上層路徑是否含符號連結（包括 repo 外如 /tmp/sym/sub 的中間目錄），只停在 repo 根目錄或系統 tmp 根邊界
   for (let p = absOut; ; p = dirname(p)) {
-    if (p === REPO_ROOT) break;
+    if (p === REPO_ROOT || p === absTmp || p === realTmp) break;
     if (lexists(p) && lstatSync(p).isSymbolicLink()) refuse(`symbolic link: ${p}`);
-    if (!lexicalInRepo || dirname(p) === p) break;
+    if (dirname(p) === p) break;
   }
 }
 

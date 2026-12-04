@@ -256,7 +256,7 @@ export class Lobby {
   private recheckRankedSeat(r: Room, userId: string): void {
     void this.d.identity.isVerifiedMember(userId).then(
       (ok) => {
-        if (ok || r.state !== 'waiting' || this.starting.has(r.id)) return;
+        if (ok || r.state !== 'waiting') return;
         const cur = r.seatOf(userId);
         if (cur < 0) return;
         r.seats[cur] = { userId: null, bot: null, ready: false, seatedAt: 0 };
@@ -318,7 +318,10 @@ export class Lobby {
     if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
     if (!r.members.has(userId)) throw new LobbyError('not-in-room');
     if (r.settings.ranked && !(await this.d.identity.isVerifiedMember(userId))) throw new LobbyError('ranked-requires-member');
-    if (this.starting.has(r.id) || r.state !== 'waiting') throw new LobbyError(this.starting.has(r.id) ? 'start-in-progress' : 'room-not-waiting');
+    if (this.isClosed(r)) throw new LobbyError('no-room');
+    if (r.state !== 'waiting') throw new LobbyError('room-not-waiting');
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
+    if (!r.members.has(userId)) throw new LobbyError('not-in-room');
     if (seat < 0 || seat >= r.seats.length) throw new LobbyError('bad-seat');
     const s = r.seats[seat]!;
     if (r.resume && !r.resume.reserved.some((x) => x.userId === userId && x.seat === seat)) throw new LobbyError('seat-reserved');
@@ -354,6 +357,7 @@ export class Lobby {
     if (r.resume) throw new LobbyError('resume-locked');
     if (patch.ranked && !r.settings.ranked && !(await this.d.identity.isVerifiedMember(userId))) throw new LobbyError('ranked-requires-member');
     if (this.starting.has(r.id) || r.state !== 'waiting') throw new LobbyError(this.starting.has(r.id) ? 'start-in-progress' : 'room-not-waiting');
+    this.mustHost(r, userId);
     const nextGameId = patch.gameId ?? r.settings.gameId;
     const nextRulesetId = patch.rulesetId ?? r.settings.rulesetId;
     const targetRuleset = this.d.registry.ruleset(nextGameId, nextRulesetId);
@@ -378,6 +382,7 @@ export class Lobby {
       const verified = new Set<string>();
       for (;;) {
         if (this.starting.has(r.id) || r.state !== 'waiting') throw new LobbyError(this.starting.has(r.id) ? 'start-in-progress' : 'room-not-waiting');
+        this.mustHost(r, userId);
         const pending = r.seats.flatMap((s) => (s.userId && !verified.has(s.userId) ? [s.userId] : []));
         if (!pending.length) break;
         for (const u of pending) {
@@ -577,8 +582,11 @@ export class Lobby {
       r.resume = null;
       r.state = 'playing';
       r.matchId = m.id;
-      // 載入的對局預設所有人都連線；續玩房裡目前沒有連線的人要告訴它
-      for (const u of humans) if (!this.d.isOnline(u)) await this.d.matches.setConnected(u, false);
+      // 續玩載入期間離開的真人（含離房後立刻觀戰重進）：對局同步交給電腦代打；仍在原座且離線者標為離線
+      for (const x of info.reserved) {
+        if (r.seatOf(x.userId) !== x.seat) await m.leave(x.userId);
+        else if (!this.d.isOnline(x.userId)) await this.d.matches.setConnected(x.userId, false);
+      }
       await this.changed(r);
       for (const mem of r.members.values()) for (const sub of mem.subs) await m.subscribe(sub);
       return m.id;
@@ -648,20 +656,24 @@ export class Lobby {
 
   /** 外接遊戲的開局（EXT-04）：對局由遊戲伺服器執行，平台只記錄並通知；通知失敗時房間維持等待（EXT-04a） */
   private async startExternal(r: Room, userIds: string[], names?: ReadonlyMap<string, string>): Promise<string> {
-    if (userIds.length < this.d.registry.ruleset(r.settings.gameId, r.settings.rulesetId)!.seats.min) throw new LobbyError('start-not-enough');
+    const settings = { ...r.settings };
+    if (userIds.length < this.d.registry.ruleset(settings.gameId, settings.rulesetId)!.seats.min) throw new LobbyError('start-not-enough');
     let matchId: string;
     try {
       matchId = await this.d.external.start({
         roomId: r.id,
-        gameId: r.settings.gameId,
-        rulesetId: r.settings.rulesetId,
-        gameOptions: r.settings.gameOptions,
+        gameId: settings.gameId,
+        rulesetId: settings.rulesetId,
+        gameOptions: settings.gameOptions,
         seats: userIds.map((userId) => ({ userId, name: names?.get(userId) ?? r.members.get(userId)?.user.name ?? '?' })),
+        canCommit: () => !this.isClosed(r),
       });
     } catch (e) {
+      if (e instanceof ExternalError && e.code === 'room-closed') throw new LobbyError('no-room');
       if (e instanceof ExternalError && e.code === 'external-start-failed') throw new LobbyError('external-start-failed');
       throw e;
     }
+    if (this.isClosed(r)) throw new LobbyError('no-room');
     r.state = 'playing';
     r.matchId = matchId;
     await this.changed(r);

@@ -248,4 +248,19 @@ describe('開局通知期間的互斥（EXT-11）', () => {
     expect(w.external.activeOf(users[1]!.id)).toEqual({ matchId, roomId: room.id });
     expect(w.lobby.get(room.id)).toMatchObject({ state: 'playing', matchId });
   });
+
+  it('[EXT-11] 外接開局通知等待期間所有真人離房關房：不復活房間也不佔用玩家', async () => {
+    const w = await arenaWorld();
+    const { room, users } = await readyRoom(w);
+    const { first } = await hangingStart(w, room, users[0]!.id);
+    for (const u of users) await w.lobby.leave(room.id, u.id);
+    expect(w.lobby.get(room.id)).toBeNull();
+    w.gameServer.mode = 204;
+    await w.clock.advance(5_000);
+    // 讓排在最後通知的 response 完成（timeout/close）；無論如何房間不復活且不佔用玩家
+    const outcome = await first;
+    expect(['no-room', 'external-start-failed']).toContain(outcome);
+    expect(w.lobby.get(room.id)).toBeNull();
+    expect(w.external.activeOf(users[0]!.id)).toBeNull();
+  });
 });

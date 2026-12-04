@@ -182,9 +182,29 @@ describe('平台前端外殼一般化（ROOM-11 系列、PKG-06b/06c、CHAT-02a�
       ).seats,
     ).toBe(6);
 
-    // [ROOM-11b] 從 base（選 fixed）切換至 exp 時，不合法的 fixed 重設為 random，且顯示 friendlyRobber
+    // [ROOM-11b] 從 base（選 fixed）切換至 exp 時，不合法的 fixed 重設為 random，且顯示 friendlyRobber；
+    // 若新規則組依 defaultsByRuleset 指定不同預設（例如 custom），不保留失效舊值時會採用該規則組預設
     const switched = RoomSettingsFormMod.resolveOptionsForRuleset(gamesMod.GAME_CLIENTS.catan!.optionFields, 'catan/exp@1', { boardLayout: 'fixed' });
     expect(switched).toEqual({ boardLayout: 'random', friendlyRobber: false });
+    const withRulesetDefaults = RoomSettingsFormMod.resolveOptionsForRuleset(
+      [
+        {
+          key: 'mode',
+          labelKey: 'catan.opt.layout',
+          type: 'select',
+          default: 'fixed',
+          defaultsByRuleset: { 'catan/exp@1': 'official' },
+          options: [
+            { value: 'fixed', labelKey: 'catan.opt.layout.fixed', rulesets: ['catan/base@1'] },
+            { value: 'random', labelKey: 'catan.opt.layout.random' },
+            { value: 'official', labelKey: 'catan.opt.layout.random', rulesets: ['catan/exp@1'] },
+          ],
+        },
+      ],
+      'catan/exp@1',
+      { mode: 'fixed' },
+    );
+    expect(withRulesetDefaults).toEqual({ mode: 'official' });
     expect(RoomSettingsFormMod.fallbackBotLevel('hard', ['easy', 'normal'])).toBe('normal');
 
     const val: RoomSettings = { ...def, rulesetId: 'catan/exp@1', gameOptions: switched };
