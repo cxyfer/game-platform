@@ -2,7 +2,8 @@
 // 映射為 GitHub Packages 允許的 @cxyfer/platform-* 範圍與 SemVer，供外部遊戲 repo 透過 alias 消費。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -60,8 +61,29 @@ const SPECS = [
   },
 ];
 
+const DEFAULT_OUT_DIR = join(REPO_ROOT, '.dist-npm');
+
+/** child 是否等於 parent 或位於 parent 之內 */
+function isWithin(child, parent) {
+  const rel = relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * 清空 outDir 前的防護：位於 repo 之內時只允許 `.dist-npm`（含子目錄）；
+ * repo 本身、repo 上層、檔案系統根目錄與使用者家目錄一律拒絕，避免 `--out-dir packages` 誤刪原始碼
+ */
+function assertSafeOutDir(absOut) {
+  const unsafe =
+    absOut === parse(absOut).root ||
+    absOut === homedir() ||
+    isWithin(REPO_ROOT, absOut) ||
+    (isWithin(absOut, REPO_ROOT) && !isWithin(absOut, DEFAULT_OUT_DIR));
+  if (unsafe) throw new Error(`Refusing to wipe unsafe outDir: ${absOut}`);
+}
+
 function parseArgs(argv) {
-  let outDir = join(REPO_ROOT, '.dist-npm');
+  let outDir = DEFAULT_OUT_DIR;
   let version = DEFAULT_VERSION;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -169,9 +191,7 @@ function rewriteDeps(deps, version) {
 async function main() {
   const { outDir, version } = parseArgs(process.argv.slice(2));
   const absOut = resolve(outDir);
-  if (absOut === REPO_ROOT || absOut === '/' || REPO_ROOT.startsWith(`${absOut}/`)) {
-    throw new Error(`Refusing to clean unsafe outDir: ${absOut}`);
-  }
+  assertSafeOutDir(absOut);
   rmSync(absOut, { recursive: true, force: true });
   mkdirSync(absOut, { recursive: true });
 
@@ -212,6 +232,8 @@ async function main() {
       version,
       type: 'module',
       repository: { type: 'git', url: 'git+https://github.com/cxyfer/game-platform.git' },
+      // 發佈 workflow 以 gitHead 判斷同版本是否來自同一個 commit（避免同版本不同內容混發）
+      ...(process.env.GITHUB_SHA ? { gitHead: process.env.GITHUB_SHA } : {}),
       ...(rawPkg.sideEffects !== undefined ? { sideEffects: rawPkg.sideEffects } : {}),
       main: './dist/index.js',
       types: './dist/index.d.ts',

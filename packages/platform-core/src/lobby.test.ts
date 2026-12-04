@@ -389,4 +389,57 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
     releaseStart();
     await starting;
   });
+
+  it('[ROOM-06] 未列入進行中賽季核可清單的規則組不能建積分房，也不能進積分佇列', async () => {
+    const w = await world();
+    w.registry.register(
+      {
+        ...sample,
+        id: 'late',
+        setup: (_rulesetId, options, seatCount, seed, seats) => sample.setup('sample/solo@1', options, seatCount, seed, seats),
+        rulesets: [{ id: 'late/solo@1', family: 'late/solo', nameKey: 'late.solo', seats: { min: 3, max: 5 }, options: z.object({}), rankedEligible: true }],
+      },
+      { ...sampleBots, gameId: 'late' },
+    );
+    // 賽季存在，但核可清單沒有這個規則組家族
+    await w.db.insertInto('seasons').values({ id: 'late:s1', game_id: 'late', name: 'S1', started_at: 0, ended_at: null, active: 1, approved: JSON.stringify(['late/other']) }).execute();
+    const m = await member(w, 'Alice');
+    expect(await code(w.lobby.create(m, casual({ gameId: 'late', rulesetId: 'late/solo@1', ranked: true, seats: 3 })))).toBe('ranked-ruleset');
+    expect(await code(w.lobby.queue.join(m, new Recorder(m.id), 'late', 'late/solo@1', true, 1000))).toBe('ranked-ruleset');
+    expect(w.lobby.queue.size()).toBe(0);
+
+    // 休閒房改成積分房同樣被拒絕，房間維持休閒
+    const r = await w.lobby.create(m, casual({ gameId: 'late', rulesetId: 'late/solo@1', seats: 3 }));
+    expect(await code(w.lobby.updateSettings(r.id, m.id, { ranked: true }))).toBe('ranked-ruleset');
+    expect(w.lobby.get(r.id)!.settings.ranked).toBe(false);
+  });
+
+  it('[ROOM-09] 開局 I/O 期間離房的真人：對局同步改由電腦代打，且開局中新加入者不自動入座', async () => {
+    const w = await world();
+    const [a, b, c] = [await guest(w), await guest(w), await guest(w)];
+    const r = await w.lobby.create(a, casual({ seats: 3, botFill: 'easy' }));
+    const ra = new Recorder(a.id);
+    w.lobby.join(r.id, a, ra);
+    w.lobby.join(r.id, b, new Recorder(b.id));
+    await w.lobby.ready(r.id, b.id, true);
+
+    let releaseStart!: () => void;
+    const origSnap = w.attributes.snapshot.bind(w.attributes);
+    w.attributes.snapshot = async (...args) => {
+      await new Promise<void>((res) => {
+        releaseStart = res;
+      });
+      return origSnap(...args);
+    };
+    const starting = w.lobby.start(r.id, a.id);
+    // 開局途中：b 離房（房間座位清掉），c 加入不會被自動安排座位
+    await w.lobby.leave(r.id, b.id);
+    w.lobby.join(r.id, c, new Recorder(c.id));
+    expect(w.lobby.get(r.id)!.seats.some((s) => s.userId === c.id)).toBe(false);
+    releaseStart();
+    const matchId = await starting;
+
+    expect(w.matches.get(matchId)).toBeDefined();
+    expect(ra.last('view')!.presence.find((p) => p.seat === 1)).toMatchObject({ left: true, autopilot: true });
+  });
 });

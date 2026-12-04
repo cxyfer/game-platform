@@ -60,8 +60,13 @@ jobs:
           for pkg in game-sdk ui-kit game-build; do
             pkg_name=$(node -p "JSON.parse(require('fs').readFileSync('.dist-npm/$pkg/package.json','utf8')).name")
             if npm view "${pkg_name}@${SDK_VERSION}" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
-              echo "Skipping ${pkg_name}@${SDK_VERSION} (already published)"
-              continue
+              existing_sha=$(npm view "${pkg_name}@${SDK_VERSION}" gitHead --registry=https://npm.pkg.github.com 2>/dev/null || true)
+              if [ "$existing_sha" = "$GITHUB_SHA" ]; then
+                echo "Skipping ${pkg_name}@${SDK_VERSION} (already published from this commit)"
+                continue
+              fi
+              echo "ERROR: ${pkg_name}@${SDK_VERSION} already published from commit ${existing_sha:-unknown} (current $GITHUB_SHA)" >&2
+              exit 1
             fi
             npm publish ".dist-npm/$pkg" --access restricted
           done

@@ -27,10 +27,18 @@ function makeTemp(prefix: string): string {
 }
 
 describe('跨 Repo SDK 套件發佈建置（PKG-06a）', () => {
+  it('[PKG-06a] 不安全的 --out-dir（repo 內非 .dist-npm、repo 本身或其上層）被拒絕且不刪除原始碼', () => {
+    for (const bad of ['packages', 'packages/game-sdk', '.', '..']) {
+      expect(() => execFileSync(process.execPath, [BUILD_SCRIPT, '--out-dir', bad], { cwd: REPO_ROOT, stdio: 'pipe' }), bad).toThrow(/Refusing to wipe unsafe outDir/);
+    }
+    expect(existsSync(join(REPO_ROOT, 'packages/game-sdk/package.json'))).toBe(true);
+    expect(existsSync(join(REPO_ROOT, 'packages/game-build/src/index.ts'))).toBe(true);
+  });
+
   it('[PKG-06a] 建置映射至 @cxyfer/platform-*、無未解析 workspace:*、並可於外部獨立目錄透過 alias 建置遊戲套件', async () => {
     const version = `${SDK_VERSION}.0.0`;
     const staging = makeTemp('sdk-stage-');
-    execFileSync(process.execPath, [BUILD_SCRIPT, '--out-dir', staging, '--version', version], { cwd: REPO_ROOT });
+    execFileSync(process.execPath, [BUILD_SCRIPT, '--out-dir', staging, '--version', version], { cwd: REPO_ROOT, env: { ...process.env, GITHUB_SHA: 'deadbeef' } });
 
     for (const [dir, scoped] of [
       ['game-sdk', '@cxyfer/platform-game-sdk'],
@@ -52,6 +60,7 @@ describe('跨 Repo SDK 套件發佈建置（PKG-06a）', () => {
       expect(pkg.private).toBeUndefined();
       expect(pkg.publishConfig?.registry).toBe('https://npm.pkg.github.com');
       expect((pkg as { repository?: { url?: string } }).repository?.url).toBe('git+https://github.com/cxyfer/game-platform.git');
+      expect((pkg as { gitHead?: string }).gitHead).toBe('deadbeef');
       expect(existsSync(join(root, 'dist/index.js'))).toBe(true);
       expect(existsSync(join(root, 'dist/index.d.ts'))).toBe(true);
       if (dir !== 'game-sdk') {
