@@ -129,13 +129,34 @@ function readGameList(): GameAsset[] {
 export async function mountGameStyles(gameId: string): Promise<void> {
   const styles = GAME_STYLES[gameId] ?? [];
   if (!styles.length || typeof document === 'undefined') return;
+  const attachListeners = (el: HTMLLinkElement, done: () => void) => {
+    if (typeof el.addEventListener === 'function') {
+      el.addEventListener('load', done, { once: true });
+      el.addEventListener('error', done, { once: true });
+    } else {
+      el.onload = done;
+      el.onerror = done;
+    }
+  };
   await Promise.all(
     styles.map(
       (href) =>
         new Promise<void>((resolve) => {
-          const existing = document.querySelector(`link[rel="stylesheet"][data-game-style="${CSS.escape(gameId)}"][href="${CSS.escape(href)}"]`);
+          const existing = document.querySelector(`link[rel="stylesheet"][data-game-style="${CSS.escape(gameId)}"][href="${CSS.escape(href)}"]`) as HTMLLinkElement | null;
           if (existing) {
-            resolve();
+            if (existing.dataset.loaded === '1' || ('sheet' in existing && existing.sheet)) {
+              existing.dataset.loaded = '1';
+              resolve();
+              return;
+            }
+            let settled = false;
+            const done = () => {
+              if (settled) return;
+              settled = true;
+              existing.dataset.loaded = '1';
+              resolve();
+            };
+            attachListeners(existing, done);
             return;
           }
           const link = document.createElement('link');
@@ -146,15 +167,10 @@ export async function mountGameStyles(gameId: string): Promise<void> {
           const done = () => {
             if (settled) return;
             settled = true;
+            link.dataset.loaded = '1';
             resolve();
           };
-          if (typeof link.addEventListener === 'function') {
-            link.addEventListener('load', done, { once: true });
-            link.addEventListener('error', done, { once: true });
-          } else {
-            link.onload = done;
-            link.onerror = done;
-          }
+          attachListeners(link, done);
           document.head.append(link);
           // 已經有快取或非瀏覽器測試環境（沒有載入事件）時避免永久掛住
           if ('sheet' in link && link.sheet) done();

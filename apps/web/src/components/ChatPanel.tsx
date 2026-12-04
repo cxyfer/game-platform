@@ -21,9 +21,9 @@ export function ChatPanel({ roomId, matchId, gameId }: { roomId: string; matchId
   const [report, setReport] = useState<ChatMessage | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
 
-  const gameQuick = gameId ? config?.games.find((g) => g.id === gameId)?.quickPhrases : undefined;
+  const cfgGame = gameId ? config?.games.find((g) => g.id === gameId) : undefined;
   const clientQuick = gameId ? GAME_CLIENTS[gameId]?.quickPhrases : undefined;
-  const phrases: readonly string[] = gameQuick ?? clientQuick ?? QUICK_PHRASES;
+  const phrases: readonly string[] = cfgGame ? (cfgGame.quickPhrases ?? QUICK_PHRASES) : (clientQuick ?? QUICK_PHRASES);
   const phraseText = (p: string) => {
     if (gameId) {
       const gameKey = `${gameId}.phrase.${p}`;

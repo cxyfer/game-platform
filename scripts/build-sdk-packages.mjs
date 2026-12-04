@@ -1,6 +1,6 @@
 // 建置並封裝 @platform/{game-sdk,ui-kit,game-build} 至乾淨 staging 目錄（PKG-06a），
 // 映射為 GitHub Packages 允許的 @cxyfer/platform-* 範圍與 SemVer，供外部遊戲 repo 透過 alias 消費。
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,6 +124,36 @@ function emitDeclarations(srcDir, distDir, outRoot, useBuiltSdk) {
     });
     throw new Error(`TypeScript declaration emit failed for ${srcDir}:\n${formatted}`);
   }
+  rewriteDtsRelativeSpecifiers(distDir);
+}
+
+/** 為 "type": "module" 套件的 .d.ts 相對路徑補齊 .js 副檔名，支援 Node16/NodeNext 解析 */
+function rewriteDtsRelativeSpecifiers(distDir) {
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!entry.name.endsWith('.d.ts')) continue;
+      const orig = readFileSync(full, 'utf8');
+      const base = dirname(full);
+      const fixSpec = (spec) => {
+        if (!spec.startsWith('./') && !spec.startsWith('../')) return spec;
+        if (/\.(?:[cm]?js|json|css|d\.[cm]?ts)$/.test(spec)) return spec;
+        if (existsSync(resolve(base, `${spec}.d.ts`))) return `${spec}.js`;
+        if (existsSync(resolve(base, spec, 'index.d.ts'))) return `${spec}/index.js`;
+        return spec;
+      };
+      const next = orig
+        .replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, a, s, b) => `${a}${fixSpec(s)}${b}`)
+        .replace(/(import\s*\(\s*['"])(\.\.?\/[^'"]+)(['"]\s*\))/g, (_, a, s, b) => `${a}${fixSpec(s)}${b}`)
+        .replace(/(import\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, a, s, b) => `${a}${fixSpec(s)}${b}`);
+      if (next !== orig) writeFileSync(full, next);
+    }
+  };
+  walk(distDir);
 }
 
 function rewriteDeps(deps, version) {
@@ -138,8 +168,12 @@ function rewriteDeps(deps, version) {
 
 async function main() {
   const { outDir, version } = parseArgs(process.argv.slice(2));
-  rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(outDir, { recursive: true });
+  const absOut = resolve(outDir);
+  if (absOut === REPO_ROOT || absOut === '/' || REPO_ROOT.startsWith(`${absOut}/`)) {
+    throw new Error(`Refusing to clean unsafe outDir: ${absOut}`);
+  }
+  rmSync(absOut, { recursive: true, force: true });
+  mkdirSync(absOut, { recursive: true });
 
   for (const spec of SPECS) {
     const pkgRoot = join(REPO_ROOT, 'packages', spec.dir);
@@ -177,6 +211,7 @@ async function main() {
       name: scopedName,
       version,
       type: 'module',
+      repository: { type: 'git', url: 'git+https://github.com/cxyfer/game-platform.git' },
       ...(rawPkg.sideEffects !== undefined ? { sideEffects: rawPkg.sideEffects } : {}),
       main: './dist/index.js',
       types: './dist/index.d.ts',

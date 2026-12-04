@@ -195,6 +195,34 @@ describe('多遊戲與零遊戲選擇輔助', () => {
 
     unmountGameStyles('ga');
     expect(headLinks).toEqual([]);
+
+    // 已存在但尚未載入完成的 <link> 須等待 load 事件後才 resolve
+    let triggerExistingLoad!: () => void;
+    const pendingLink = {
+      rel: 'stylesheet',
+      href: '/games/gb/b.css',
+      dataset: { gameStyle: 'gb' } as Record<string, string>,
+      sheet: null as unknown,
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'load') triggerExistingLoad = fn;
+      },
+      remove: () => {
+        const idx = headLinks.indexOf(pendingLink);
+        if (idx >= 0) headLinks.splice(idx, 1);
+      },
+    };
+    headLinks.push(pendingLink);
+    let resolved = false;
+    const p = mountGameStyles('gb').then(() => {
+      resolved = true;
+    });
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+    pendingLink.sheet = {};
+    triggerExistingLoad();
+    await p;
+    expect(resolved).toBe(true);
+    expect(pendingLink.dataset.loaded).toBe('1');
   });
 
   it('[RATE-03c] rankedGames 只保留至少有一個可計分規則組的遊戲', () => {

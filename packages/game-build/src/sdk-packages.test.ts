@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const BUILD_SCRIPT = join(REPO_ROOT, 'scripts/build-sdk-packages.mjs');
+const reqRoot = createRequire(join(REPO_ROOT, 'package.json'));
 const reqBuild = createRequire(join(REPO_ROOT, 'packages/game-build/package.json'));
 const reqSdk = createRequire(join(REPO_ROOT, 'packages/game-sdk/package.json'));
 const reqUi = createRequire(join(REPO_ROOT, 'packages/ui-kit/package.json'));
+const ts = reqRoot('typescript') as typeof import('typescript');
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -49,6 +51,7 @@ describe('跨 Repo SDK 套件發佈建置（PKG-06a）', () => {
       expect(pkg.version).toBe(version);
       expect(pkg.private).toBeUndefined();
       expect(pkg.publishConfig?.registry).toBe('https://npm.pkg.github.com');
+      expect((pkg as { repository?: { url?: string } }).repository?.url).toBe('git+https://github.com/cxyfer/game-platform.git');
       expect(existsSync(join(root, 'dist/index.js'))).toBe(true);
       expect(existsSync(join(root, 'dist/index.d.ts'))).toBe(true);
       if (dir !== 'game-sdk') {
@@ -116,8 +119,37 @@ describe('跨 Repo SDK 套件發佈建置（PKG-06a）', () => {
     linkDep(reqBuild, 'vite');
     linkDep(reqBuild, 'esbuild');
     linkDep(reqBuild, '@vitejs/plugin-react');
+    linkDep(reqRoot, '@types/node');
+    linkDep(reqRoot, '@types/react');
 
     mkdirSync(join(ext, 'src'), { recursive: true });
+    writeFileSync(
+      join(ext, 'src/typecheck-nodenext.ts'),
+      `import type { GameModule, BotPolicy } from '@platform/game-sdk';
+import { fuzz } from '@platform/game-sdk/testing';
+import { Button, type GameClientModule } from '@platform/ui-kit';
+import { buildGamePackage, sharedModulesPlugin } from '@platform/game-build';
+export type Check = [GameModule, BotPolicy<unknown, unknown>, GameClientModule, typeof fuzz, typeof Button, typeof buildGamePackage, typeof sharedModulesPlugin];
+`,
+    );
+    const { options, errors } = ts.convertCompilerOptionsFromJson(
+      {
+        target: 'ES2023',
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        lib: ['ES2023', 'DOM', 'DOM.Iterable'],
+        types: ['node'],
+        jsx: 'react-jsx',
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      ext,
+    );
+    expect(errors).toEqual([]);
+    const program = ts.createProgram([join(ext, 'src/typecheck-nodenext.ts')], options);
+    const diags = ts.getPreEmitDiagnostics(program).filter((d) => d.category === ts.DiagnosticCategory.Error);
+    expect(diags.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([]);
     writeFileSync(
       join(ext, 'src/server.ts'),
       `import { z } from 'zod';

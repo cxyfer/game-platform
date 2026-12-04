@@ -334,4 +334,59 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
     expect(recCustom.last('chat')!.message.phrase).toBe('trade');
     expect(await code(w.lobby.chat(rCustom.id, b, undefined, 'hello'))).toBe('bad-phrase');
   });
+
+  it('[ROOM-11f] 積分局保留規則組預設 gameOptions，且 z.transform() 選項透過快速配對僅單次解析', async () => {
+    const w = await world();
+    const doubleOpts = z.object({ count: z.number().default(1).transform((n) => n * 2) });
+    w.registry.register(
+      {
+        ...sample,
+        id: 'tgame',
+        setup: (_rulesetId, options, seatCount, seed, seats) => sample.setup('sample/solo@1', options, seatCount, seed, seats),
+        rulesets: [
+          { id: 'tgame/solo@1', family: 'tgame/solo', nameKey: 'tgame.solo', seats: { min: 3, max: 5 }, options: doubleOpts, rankedEligible: true },
+        ],
+      },
+      { ...sampleBots, gameId: 'tgame' },
+    );
+    await w.db.insertInto('seasons').values({ id: 'tgame:s1', game_id: 'tgame', name: 'S1', started_at: 0, ended_at: null, active: 1, approved: JSON.stringify(['tgame/solo']) }).execute();
+    const m = await member(w, 'Alice');
+    const r = await w.lobby.create(m, casual({ gameId: 'tgame', rulesetId: 'tgame/solo@1', ranked: true, seats: 3, botFill: 'hard', gameOptions: { count: 99 } }));
+    expect(r.settings).toMatchObject({ ranked: true, botFill: null, windowMode: 'standard', gameOptions: { count: 2 } });
+
+    const g = await guest(w);
+    await w.lobby.queue.join(g, new Recorder(g.id), 'tgame', 'tgame/solo@1', false, 1000);
+    await w.clock.advance(46_000);
+    const qm = w.matches.activeMatchOf(g.id)!;
+    expect(qm.gameOptions).toEqual({ count: 2 });
+  });
+
+  it('[ROOM-06][ROOM-03] 訪客無法在積分房入座或讓含訪客的房間轉積分；開局中拒絕 updateSettings', async () => {
+    const w = await world();
+    const host = await member(w, 'Host');
+    const gst = await guest(w);
+    const rRanked = await w.lobby.create(host, casual({ ranked: true, seats: 3 }));
+    w.lobby.join(rRanked.id, gst, new Recorder(gst.id));
+    expect(rRanked.seats.some((s) => s.userId === gst.id)).toBe(false);
+    expect(await code(w.lobby.sit(rRanked.id, gst.id, 1))).toBe('ranked-requires-member');
+
+    const rCasual = await w.lobby.create(host, casual({ seats: 3, botFill: 'easy' }));
+    w.lobby.join(rCasual.id, host, new Recorder(host.id));
+    w.lobby.join(rCasual.id, gst, new Recorder(gst.id));
+    expect(await code(w.lobby.updateSettings(rCasual.id, host.id, { ranked: true }))).toBe('ranked-requires-member');
+
+    await w.lobby.kick(rCasual.id, host.id, gst.id);
+    let releaseStart!: () => void;
+    const origSnap = w.attributes.snapshot.bind(w.attributes);
+    w.attributes.snapshot = async (...args) => {
+      await new Promise<void>((res) => {
+        releaseStart = res;
+      });
+      return origSnap(...args);
+    };
+    const starting = w.lobby.start(rCasual.id, host.id);
+    expect(await code(w.lobby.updateSettings(rCasual.id, host.id, { timing: 'fast' }))).toBe('start-in-progress');
+    releaseStart();
+    await starting;
+  });
 });

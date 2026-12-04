@@ -167,7 +167,13 @@ describe('i18n 對等（G8）', () => {
     expect(PLATFORM_MESSAGES['zh-TW']['chat.phrase.trust']).toBeUndefined();
     expect(PLATFORM_MESSAGES['zh-TW']['chat.phrase.suspect']).toBeUndefined();
     for (const g of GAMES) {
-      const phrases = new Set([...(g.rules.at(-1)?.quickPhrases ?? []), ...(g.quickPhrases ?? [])]);
+      const serverPhrases = g.rules.at(-1)?.quickPhrases;
+      if (g.quickPhrases !== undefined && serverPhrases !== undefined) {
+        expect([...g.quickPhrases], `${g.id} quickPhrases 須與規則模組一致`).toEqual([...serverPhrases]);
+      } else if (g.quickPhrases !== undefined) {
+        expect(serverPhrases, `${g.id} 規則模組缺少對應 quickPhrases`).toBeDefined();
+      }
+      const phrases = new Set([...(serverPhrases ?? []), ...(g.quickPhrases ?? [])]);
       for (const p of phrases) {
         for (const locale of ['zh-TW', 'en'] as const) {
           expect(`${g.id}.phrase.${p}` in g.messages[locale], `${g.id}.phrase.${p} ${locale}`).toBe(true);

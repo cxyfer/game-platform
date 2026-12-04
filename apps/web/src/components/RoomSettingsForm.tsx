@@ -104,10 +104,10 @@ export function defaultSettings(config: PublicConfig, over: Partial<RoomSettings
   const rawTiming = over.timing ?? rs.defaultTiming ?? 'standard';
   const timing = ranked && rawTiming === 'untimed' ? 'standard' : rawTiming;
   const defaultOptions = ranked ? {} : resolveOptionsForRuleset(client?.optionFields, rs.id, over.gameOptions ?? {});
+  const seats = Math.min(rs.seats.max, Math.max(rs.seats.min, over.seats ?? 5));
   return {
     gameId: g.id,
     rulesetId: rs.id,
-    seats: Math.min(rs.seats.max, Math.max(rs.seats.min, 5)),
     visibility: 'public',
     ranked,
     timing,
@@ -115,6 +115,7 @@ export function defaultSettings(config: PublicConfig, over: Partial<RoomSettings
     botFill: null,
     spectators: true,
     ...over,
+    seats,
     gameOptions: ranked ? {} : { ...defaultOptions, ...over.gameOptions },
   };
 }
@@ -158,7 +159,7 @@ export function RoomSettingsForm({
               const rs = game.rulesets.find((r) => r.id === e.target.value)!;
               const nextAllowed = allowedBotLevels(rs);
               const nextRanked = rs.rankedEligible ? value.ranked : false;
-              const nextTiming = rs.defaultTiming ?? value.timing;
+              const nextTiming = rs.defaultTiming ?? 'standard';
               onChange({
                 rulesetId: rs.id,
                 seats: Math.min(rs.seats.max, Math.max(rs.seats.min, value.seats)),

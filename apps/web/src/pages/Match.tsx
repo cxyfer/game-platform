@@ -22,22 +22,20 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
   const [seenChat, setSeenChat] = useState(0);
   const suspend = useStore((s) => (s.suspend?.matchId === match.matchId ? s.suspend : null));
   const client = GAME_CLIENTS[match.gameId];
-  const [stylesReady, setStylesReady] = useState(() => !hasGameStyles(match.gameId));
+  const [styledGameId, setStyledGameId] = useState<string | null>(null);
+  const stylesReady = !hasGameStyles(match.gameId) || styledGameId === match.gameId;
   useEffect(() => {
     void preloadGame(match.gameId);
   }, [match.gameId]);
   useEffect(() => {
-    if (!hasGameStyles(match.gameId)) {
-      setStylesReady(true);
-      return;
-    }
+    if (!hasGameStyles(match.gameId)) return;
     let active = true;
-    setStylesReady(false);
     void mountGameStyles(match.gameId).then(() => {
-      if (active) setStylesReady(true);
+      if (active) setStyledGameId(match.gameId);
     });
     return () => {
       active = false;
+      setStyledGameId(null);
       unmountGameStyles(match.gameId);
     };
   }, [match.gameId]);

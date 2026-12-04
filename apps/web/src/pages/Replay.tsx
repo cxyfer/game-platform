@@ -33,28 +33,37 @@ export function Replay({ matchId }: { matchId: string }) {
   const [speed, setSpeed] = useState(1);
 
   useEffect(() => {
+    let cancelled = false;
+    setData(null);
+    setStep(0);
+    setPlaying(false);
     api<ReplayResponse>('GET', `/api/matches/${encodeURIComponent(matchId)}/replay`)
-      .then(setData)
-      .catch(() => setData('missing'));
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setData('missing');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [matchId]);
 
   const replayGameId = data && data !== 'missing' ? data.gameId : null;
-  const [stylesReady, setStylesReady] = useState(() => (replayGameId ? !hasGameStyles(replayGameId) : false));
+  const [styledGameId, setStyledGameId] = useState<string | null>(null);
+  const stylesReady = !!replayGameId && (!hasGameStyles(replayGameId) || styledGameId === replayGameId);
 
   useEffect(() => {
     if (!replayGameId) return;
     void preloadGame(replayGameId);
-    if (!hasGameStyles(replayGameId)) {
-      setStylesReady(true);
-      return;
-    }
+    if (!hasGameStyles(replayGameId)) return;
     let active = true;
-    setStylesReady(false);
     void mountGameStyles(replayGameId).then(() => {
-      if (active) setStylesReady(true);
+      if (active) setStyledGameId(replayGameId);
     });
     return () => {
       active = false;
+      setStyledGameId(null);
       unmountGameStyles(replayGameId);
     };
   }, [replayGameId]);

@@ -167,10 +167,20 @@ describe('平台前端外殼一般化（ROOM-11 系列、PKG-06b/06c、CHAT-02a�
     };
     setBaseStore(cfg.games);
 
-    // [ROOM-11f] defaultSettings 採用規則組預設計時檔位與預設選項
+    // [ROOM-11f] defaultSettings 採用規則組預設計時檔位與預設選項，並夾限傳入的 seats
     const def = RoomSettingsFormMod.defaultSettings(cfg, { gameId: 'catan' });
     expect(def.timing).toBe('untimed');
     expect(def.gameOptions).toEqual({ boardLayout: 'random' });
+    expect(RoomSettingsFormMod.defaultSettings(cfg, { gameId: 'catan', seats: 6 }).seats).toBe(4);
+    expect(
+      RoomSettingsFormMod.defaultSettings(
+        {
+          ...cfg,
+          games: [{ ...cfg.games[0]!, rulesets: [{ id: 'catan/six@1', family: 'catan/six', nameKey: 'catan.rs.base', seats: { min: 6, max: 6 }, rankedEligible: false }] }],
+        },
+        { gameId: 'catan', seats: 4 },
+      ).seats,
+    ).toBe(6);
 
     // [ROOM-11b] 從 base（選 fixed）切換至 exp 時，不合法的 fixed 重設為 random，且顯示 friendlyRobber
     const switched = RoomSettingsFormMod.resolveOptionsForRuleset(gamesMod.GAME_CLIENTS.catan!.optionFields, 'catan/exp@1', { boardLayout: 'fixed' });
@@ -362,6 +372,16 @@ describe('平台前端外殼一般化（ROOM-11 系列、PKG-06b/06c、CHAT-02a�
     const defaultHtml = renderToStaticMarkup(<ChatPanelMod.ChatPanel roomId="r2" gameId="sample" />);
     expect(defaultHtml).toContain('你好');
     expect(defaultHtml).not.toContain('我相信你');
+
+    // config.games 有該遊戲但未宣告 quickPhrases 時，即使前端 client 單方面宣告 quickPhrases 也不應覆蓋伺服器契約
+    registerMockGame('mismatch', { quickPhrases: ['secret'] }, {
+      'zh-TW': { 'mismatch.name': 'M', 'mismatch.phrase.secret': '未授權短語' },
+      en: { 'mismatch.name': 'M', 'mismatch.phrase.secret': 'Secret' },
+    });
+    setBaseStore([{ id: 'mismatch', rulesVersion: '1', rulesets: [], playerFields: [], statKeys: [], season: null, external: null }]);
+    const mismatchHtml = renderToStaticMarkup(<ChatPanelMod.ChatPanel roomId="r3" gameId="mismatch" />);
+    expect(mismatchHtml).toContain('你好');
+    expect(mismatchHtml).not.toContain('未授權短語');
   });
 
   it('[RATE-03b][RATE-03c] 排行榜與管理員賽季面板隔離無積分局遊戲並讀取各遊戲自身的 season', () => {

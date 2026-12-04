@@ -78,11 +78,11 @@ export function GameHome({ gameId }: { gameId: string }) {
 
   const practice = () => {
     const rs = selectedP;
-    void createRoom(defaultSettings(config, { gameId, rulesetId: rs.id, seats: Math.min(rs.seats.max, 5), visibility: 'private', botFill: effectivePLevel, windowMode: 'standard' }), '?autostart=1');
+    void createRoom(defaultSettings(config, { gameId, rulesetId: rs.id, seats: Math.min(rs.seats.max, Math.max(rs.seats.min, 5)), visibility: 'private', botFill: effectivePLevel, windowMode: 'standard' }), '?autostart=1');
   };
   const watch = () => {
     const rs = selectedP;
-    void createRoom(defaultSettings(config, { gameId, rulesetId: rs.id, seats: Math.min(rs.seats.max, 6), visibility: 'private', botFill: effectivePLevel }), '?autostart=1&watch=1');
+    void createRoom(defaultSettings(config, { gameId, rulesetId: rs.id, seats: Math.min(rs.seats.max, Math.max(rs.seats.min, 6)), visibility: 'private', botFill: effectivePLevel }), '?autostart=1&watch=1');
   };
 
   const joinCode = async () => {
