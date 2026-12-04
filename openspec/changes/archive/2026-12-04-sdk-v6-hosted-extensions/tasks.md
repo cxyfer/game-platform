@@ -24,5 +24,5 @@ Workflow Gate（`CLAUDE.md`）：本變更為 OpenSpec 規格與契約設計，*
 
 - [x] C1 先寫失敗測試並更新前端對局、重播與計時環（`packages/ui-kit/src/game-client.ts`、`packages/ui-kit/src/timer.tsx`、`apps/web/src/pages/Match.tsx`、`apps/web/src/pages/Replay.tsx`、`games/sample/client/src/Table.tsx`、E2E 與單元測試）：涵蓋 `[MATCH-43]` 與無 `legal` 遊戲前端渲染，為 `TableProps` 新增 `timeBankMs?`，確保 `Match.tsx` 對省略 `legal` 的模組安全退回空陣列、`Match.tsx` 與 `Replay.tsx` 皆傳遞 `timeBankMs` 給 `<Table />`，且 `games/sample/client/src/Table.tsx` 將 `props.timeBankMs` 傳入 `<TimerRing bankTotal={props.timeBankMs} />` 依實際上限計算計時環比例
 - [x] C2 更新契約產生產物與既有文件（若影響 schema 則重新產生 `contracts/` 並確認無手改漂移）；銜接後續 PR2（`platform-multi-game-shell`）於 GitHub Packages 發佈 `@platform/*` v6 供 Katan `0.5.0` 消費
-- [ ] C3 於 GitHub Codespace 執行完整驗證：`pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`/home/usaya/.local/bin/openspec validate --all --strict` 與 `pnpm trace`，確認全數通過後發送 PR
-- [ ] C4 PR Codex 審查迴圈（`@codex review`，最多 3～5 輪）修正並 resolve 所有 threads → 使用者確認後 squash merge → 開立 `openspec archive sdk-v6-hosted-extensions` PR（更新 `CLAUDE.md` 實測紀錄與驗證歸檔後 `sdk`、`match`、`bot` 條數一致）
+- [x] C3 於 GitHub Codespace 執行完整驗證：`pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`/home/usaya/.local/bin/openspec validate --all --strict` 與 `pnpm trace`，確認全數通過後發送 PR（已於 PR #7 Codespace 驗證通過）
+- [x] C4 PR Codex 審查迴圈（`@codex review`，最多 3～5 輪）修正並 resolve 所有 threads → 使用者確認後 squash merge → 開立 `openspec archive sdk-v6-hosted-extensions` PR（更新 `CLAUDE.md` 實測紀錄與驗證歸檔後 `sdk`、`match`、`bot` 條數一致；PR #7 已 squash merge 至 `main`，進行歸檔）

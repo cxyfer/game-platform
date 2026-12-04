@@ -36,6 +36,7 @@
 - 實測（變更 6 `add-external-game-servers`，2026-11-23）：ADDED 建立新 spec（`ext` 17 條）正常；對既有的 `report` 用 ADDED 新增 4 條帶編號的需求（REPORT-11、11a、11b、11c），archive 合併正常（`report` 由 19 條變 23 條）；這個變更也沒有 MODIFIED。
 - 實測（變更 7 `add-suspend-resume`，2026-11-23）：ADDED 建立新 spec（`pkg` 5 條，delta 的 `## Purpose` 被採用）正常；對既有的 `match` 用 ADDED 新增 24 條帶編號的需求（舊文件遷移的 MATCH-01～06、20～24，加上新的 30～38），對 `sdk` 新增 3 條（SDK-09、09a、09b）、對 `rec` 新增 1 條（REC-07），archive 合併正常（`match` 由 20 條變 44 條、`sdk` 由 21 條變 24 條、`rec` 由 5 條變 6 條）；這個變更也沒有 MODIFIED。
 - 實測（變更 `harden-login`，2026-12-01）：對既有的 `id` 用 ADDED 新增 54 條帶編號的需求（舊文件遷移的 ID-01～10 系列與 ID-12 系列，含新的 03b、04b～04t、07c、07d、08b、09b～09g、12a、12b），archive 合併正常（`id` 由 4 條變 58 條）；Purpose 先在主 spec 直接改寫，archive 時保留，但 `## Purpose` 與 `## Requirements` 之間的空行被吃掉，手動補回；這個變更也沒有 MODIFIED。
+- 實測（變更 `sdk-v6-hosted-extensions`，2026-12-04）：ADDED 建立新 spec（`bot` 6 條，delta 的 `## Purpose` 被採用）正常；對既有的 `sdk`、`match` 用 ADDED 新增帶編號的需求，archive 合併正常（`sdk` 由 24 條變 35 條、`match` 由 44 條變 53 條，總計 +26 條），`## Purpose` 與 `## Requirements` 之間空行完整保留；這個變更沒有 MODIFIED。
 - 尚未驗證：標題帶編號時 MODIFIED 的比對（到目前為止的變更都沒有 MODIFIED），留到第一個有 MODIFIED 的變更實測，結果補在這裡。
 
 ### 追溯
