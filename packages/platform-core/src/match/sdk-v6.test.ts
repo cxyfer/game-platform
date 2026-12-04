@@ -204,7 +204,7 @@ describe('SDK v6 對局引擎行為', () => {
 
   it('[MATCH-39a] 回應窗口同時存在必答與 optional: true 座位時，不對選答座位設截止時間、呼叫 onTimeout 或阻塞窗口關閉', async () => {
     const w = await world();
-    const base = makeV6Module();
+    const base = makeV6Module({ omitLegal: true });
     const timeoutSeats: number[] = [];
     const withOptionalInWindow: typeof base = {
       ...base,
@@ -243,7 +243,9 @@ describe('SDK v6 對局引擎行為', () => {
 
     // 只有必答座位 0 提交並過最短持續時間後，窗口即關閉（不等待座位 1）；僅有 2 筆指令，無超時提交
     await m.submit(r0, { commandId: 'r0-ok', expectedVersion: m.version, payload: { t: 'resp', ok: true } });
+    expect(r0.of('reject')).toEqual([]);
     await w.clock.advance(3_000);
+    expect(r0.last('ack')?.version).toBe(2);
     expect(m.version).toBe(2);
     expect(timeoutSeats).not.toContain(1);
     const cmds = await w.db.selectFrom('match_commands').selectAll().where('match_id', '=', m.id).orderBy('version').execute();
