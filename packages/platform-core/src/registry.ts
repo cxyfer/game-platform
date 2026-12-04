@@ -1,4 +1,4 @@
-import type { BotLevel, BotProvider, GameModule } from '@platform/game-sdk';
+import { resolveBotLevel, type BotLevel, type BotProvider, type GameModule } from '@platform/game-sdk';
 import { externalModule, type ExternalGame } from './external';
 
 // 平台只依賴 GameModule 介面，不 import 任何遊戲型別（SPEC §2）
@@ -52,9 +52,16 @@ export class GameRegistry {
     return this.current(gameId)?.module.rulesets.find((r) => r.id === rulesetId) ?? null;
   }
 
-  policy(gameId: string, rulesVersion: string, level: BotLevel) {
+  policy(gameId: string, rulesVersion: string, level: BotLevel, rulesetId?: string) {
     const g = this.get(gameId, rulesVersion);
     if (!g) return null;
+    const allowed = rulesetId ? g.module.rulesets.find((r) => r.id === rulesetId)?.botLevels : undefined;
+    if (allowed) {
+      const first = resolveBotLevel(level, allowed);
+      const order: BotLevel[] = [first, ...(['normal', 'easy'] as const).filter((x) => x !== first && allowed.includes(x))];
+      for (const l of order) if (g.bots.policies[l]) return g.bots.policies[l]!;
+      return null;
+    }
     return g.bots.policies[level] ?? g.bots.policies.normal ?? g.bots.policies.easy ?? null;
   }
 }

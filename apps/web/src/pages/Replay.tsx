@@ -98,6 +98,7 @@ export function Replay({ matchId }: { matchId: string }) {
   if (!versionOk) return <p className="page">{t('replay.version', { v: data.rulesVersion })}</p>;
   const client = GAME_CLIENTS[data.gameId];
   if (!client || !frames || !view) return <Spinner label={t('common.loading')} />;
+  const timeBankMs = data.timeBankMs ?? rules?.rulesets.find((x) => x.id === data.rulesetId)?.timeBankMs;
   const Table = client.Table;
 
   return (
@@ -182,6 +183,7 @@ export function Replay({ matchId }: { matchId: string }) {
           pending={[]}
           deadlines={{}}
           banks={{}}
+          timeBankMs={timeBankMs}
           events={events}
           eventSeq={step}
           queued={null}

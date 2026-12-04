@@ -30,7 +30,7 @@ export class FakeClock implements Clock {
     return this.t;
   }
   setTimeout(fn: () => void, ms: number): TimerHandle {
-    const timer = { at: this.t + Math.max(0, ms), fn, id: this.seq++, dead: false };
+    const timer = { at: this.t + Math.round(Math.max(0, ms)), fn, id: this.seq++, dead: false };
     this.timers.push(timer);
     return { cancel: () => void (timer.dead = true) };
   }

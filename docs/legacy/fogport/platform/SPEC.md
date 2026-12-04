@@ -143,6 +143,8 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 
 ## 7. 電腦玩家執行環境（P-BOT）
 
+> 已遷移至 openspec/specs/bot/spec.md（變更 sdk-v6-hosted-extensions）：P-BOT-01～05 → BOT-01～05，本節不再維護。
+
 | ID | 需求 |
 |---|---|
 | P-BOT-01 | 電腦在 worker thread pool 裡執行，主執行緒不跑搜尋 |

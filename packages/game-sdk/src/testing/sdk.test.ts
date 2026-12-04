@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { canonical, stateHash } from '../canonical';
+import { SDK_VERSION } from '../package';
 import { makeRng, rngFromInt, rngStateFromSeed } from '../rng';
-import type { GameModule, Viewer } from '../types';
+import { resolveBotLevel, rulesetProblems, unpackBotDecision } from '../rulesets';
+import type { BotDecision, BotInput, BotPolicy, BotProvider, GameModule, Viewer } from '../types';
 import { checkRedaction } from './redaction';
 import { fuzz, seedBytes } from './fuzz';
 import { replay } from './replay';
@@ -137,5 +139,116 @@ describe('testing tools', () => {
     const impure: typeof toy = { ...toy, pending: (s) => (Math.random() > 2 ? [] : toy.pending(s)) };
     const rep = fuzz(impure, { games: 1, rulesetIds: ['toy@1'], seatCounts: [2] });
     expect(rep.failures.some((f) => f.invariant === 'SDK-INV-01')).toBe(true);
+  });
+
+  it('[SDK-10][SDK-10b] 省略 legal 並使用 sampleCommand 的模組通過 fuzz，並抓到 sampleCommand 回 null 與 onTimeout 失敗', () => {
+    const { legal: _legal, ...rest } = makeToy(false);
+    const nonEnum: GameModule<ToyState, ToyCmd, ToyView, ToyEvent> = {
+      ...rest,
+      sampleCommand: (v, seat, rng) => (v.done || v.turn !== seat ? null : { t: 'guess', high: rng.int(2) === 0 }),
+    };
+    const ok = fuzz(nonEnum, { games: 20, rulesetIds: ['toy@1'], seatCounts: [2, 3], redactionEvery: 1 });
+    expect(ok.failures).toEqual([]);
+
+    const nullSampler: GameModule<ToyState, ToyCmd, ToyView, ToyEvent> = {
+      ...nonEnum,
+      sampleCommand: () => null,
+    };
+    const rNull = fuzz(nullSampler, { games: 1, rulesetIds: ['toy@1'], seatCounts: [2] });
+    expect(rNull.failures.some((f) => f.invariant === 'SDK-INV-07')).toBe(true);
+
+    const badTimeout: GameModule<ToyState, ToyCmd, ToyView, ToyEvent> = {
+      ...nonEnum,
+      onTimeout: () => ({ t: 'guess', high: 'bad' as unknown as boolean }),
+    };
+    const rTimeout = fuzz(badTimeout, { games: 1, rulesetIds: ['toy@1'], seatCounts: [2] });
+    expect(rTimeout.failures.some((f) => f.invariant === 'SDK-INV-05')).toBe(true);
+  });
+
+  it('[SDK-11][SDK-11a] optional 選答待決行動放寬非空與 onTimeout 檢查；只有 optional 且未終局時回報 SDK-INV-07', () => {
+    const base = makeToy(false);
+    // 座位 0..n-1 輪流必答，同時其餘座位為 optional: true（而且沒有合法選答動作，onTimeout 刻意會回傳非回合座位）
+    const withOptional: GameModule<ToyState, ToyCmd, ToyView, ToyEvent> = {
+      ...base,
+      pending: (s) =>
+        s.round >= 4
+          ? []
+          : [
+              { seat: s.turn, kind: 'guess', timeoutClass: 'decision' },
+              { seat: (s.turn + 1) % s.n, kind: 'trade', timeoutClass: 'decision', optional: true },
+            ],
+      legal: (v, seat) => (v.done || v.turn !== seat ? [] : [{ t: 'guess', high: true }, { t: 'guess', high: false }]),
+    };
+    const ok = fuzz(withOptional, { games: 10, rulesetIds: ['toy@1'], seatCounts: [2, 3], seed: 12 });
+    expect(ok.failures).toEqual([]);
+
+    const onlyOptional: GameModule<ToyState, ToyCmd, ToyView, ToyEvent> = {
+      ...base,
+      pending: (s) => (s.round >= 4 ? [] : [{ seat: s.turn, kind: 'trade', timeoutClass: 'decision', optional: true }]),
+    };
+    const bad = fuzz(onlyOptional, { games: 1, rulesetIds: ['toy@1'], seatCounts: [2] });
+    expect(bad.failures.some((f) => f.invariant === 'SDK-INV-07')).toBe(true);
+  });
+});
+
+describe('SDK v6 型別與輔助函式', () => {
+  it('[SDK-12][SDK-12a] BotInput.events 與 BotPolicy 延遲重查決策型別及解包一致', () => {
+    const policy: BotPolicy<ToyView, ToyCmd, ToyEvent, BotDecision<ToyCmd>> = {
+      level: 'hard',
+      decide: (input: BotInput<ToyView, ToyCmd, ToyEvent>): BotDecision<ToyCmd> => {
+        if ((input.events?.length ?? 0) === 0) return { cmd: null, recheckAfterMs: 6000 };
+        return { t: 'guess', high: true };
+      },
+    };
+    const provider: BotProvider<ToyView, ToyCmd, ToyEvent> = { gameId: 'toy', policies: { hard: policy } };
+    const d1 = provider.policies.hard!.decide({
+      view: { me: null, turn: 0, score: [0, 0], done: false },
+      seat: 0,
+      legal: [],
+      budgetMs: 1500,
+      rng: rngFromInt(1),
+      events: [],
+    });
+    expect(unpackBotDecision(d1)).toEqual({ cmd: null, recheckAfterMs: 6000 });
+    expect(unpackBotDecision({ t: 'guess', high: false })).toEqual({ cmd: { t: 'guess', high: false } });
+    expect(unpackBotDecision(null)).toEqual({ cmd: null });
+    // 指令本身就是 { cmd: 'pass' } 形狀時，配合 commandSchema 不得誤拆包
+    const cmdKeySchema = z.object({ cmd: z.enum(['pass', 'end']) });
+    expect(unpackBotDecision({ cmd: 'pass' }, cmdKeySchema)).toEqual({ cmd: { cmd: 'pass' } });
+    expect(unpackBotDecision({ cmd: null, recheckAfterMs: 6000 }, cmdKeySchema)).toEqual({ cmd: null, recheckAfterMs: 6000 });
+    expect(unpackBotDecision({ cmd: { cmd: 'pass' }, recheckAfterMs: 3000 }, cmdKeySchema)).toEqual({ cmd: { cmd: 'pass' }, recheckAfterMs: 3000 });
+  });
+
+  it('[SDK-13][SDK-13a][SDK-13b][SDK-14] RulesetDef 擴充檢查、電腦等級限制與格式版本 6', () => {
+    expect(SDK_VERSION).toBe(6);
+    expect(
+      rulesetProblems({
+        id: 'catan/base@1',
+        family: 'catan/base',
+        nameKey: 'catan.base',
+        seats: { min: 3, max: 4 },
+        options: z.object({}),
+        rankedEligible: false,
+        groupKey: 'catan.group.base',
+        quickMatchEligible: true,
+        botLevels: ['easy', 'normal', 'hard'],
+        defaultTiming: 'untimed',
+        timeBankMs: 300_000,
+        graceMs: 120_000,
+      }),
+    ).toEqual([]);
+    expect(rulesetProblems({ id: 'bad', botLevels: [] }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', botLevels: ['easy', 'easy'] }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', botLevels: ['godlike'] }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', groupKey: '' }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', groupKey: 'x'.repeat(65) }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', quickMatchEligible: 'yes' }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', defaultTiming: 'turbo' }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', timeBankMs: 0 }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', timeBankMs: Number.POSITIVE_INFINITY }).length).toBeGreaterThan(0);
+    expect(rulesetProblems({ id: 'bad', graceMs: -10 }).length).toBeGreaterThan(0);
+    expect(resolveBotLevel('hard', ['easy', 'normal'])).toBe('normal');
+    expect(resolveBotLevel('hard', ['easy'])).toBe('easy');
+    expect(resolveBotLevel('normal', ['easy', 'normal', 'hard'])).toBe('normal');
   });
 });

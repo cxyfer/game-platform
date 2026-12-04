@@ -85,6 +85,10 @@ export interface AchievementDef {
   tiers: readonly number[];
 }
 
+export type TimedPreset = 'fast' | 'standard' | 'relaxed';
+export type TimingPreset = TimedPreset | 'untimed';
+export type BotLevel = 'easy' | 'normal' | 'hard';
+
 export interface RulesetDef {
   /** 例如 'sample/solo@1' */
   id: string;
@@ -96,6 +100,18 @@ export interface RulesetDef {
   /** 房主可以調整的選項 */
   options: ZodType;
   rankedEligible: boolean;
+  /** 選用：規則組所屬分組顯示鍵（SDK-13） */
+  groupKey?: string;
+  /** 選用：是否允許快速配對；省略時視為允許（SDK-13） */
+  quickMatchEligible?: boolean;
+  /** 選用：支援的電腦難度等級；省略時視為支援全部等級（SDK-13） */
+  botLevels?: readonly BotLevel[];
+  /** 選用：預設計時檔位；省略時沿用平台預設（SDK-13a） */
+  defaultTiming?: TimingPreset;
+  /** 選用：開局時間銀行上限（毫秒）；省略時沿用平台預設 60_000（SDK-13a） */
+  timeBankMs?: number;
+  /** 選用：玩家斷線寬限期（毫秒）；省略時沿用平台預設 30_000（SDK-13a） */
+  graceMs?: number;
 }
 
 export type TimeoutClass = 'turn' | 'decision' | 'response';
@@ -113,6 +129,8 @@ export interface Pending {
   windowId?: string;
   /** 平台依計時檔位換算成秒數 */
   timeoutClass: TimeoutClass;
+  /** 選答型待決行動（SDK-11）：true 表示可主動互動但不計時、不扣銀行、不觸發逾時 */
+  optional?: true;
 }
 
 export interface OutcomeSeat {
@@ -172,8 +190,10 @@ export interface GameModule<S, C, V, E> {
   apply(s: S, seat: SeatId, cmd: C): ApplyResult<S, E>;
   view(s: S, viewer: Viewer): V;
   redact(e: E, viewer: Viewer): E | null;
-  /** 只吃行動者自己的 view */
-  legal(v: V, seat: SeatId): C[];
+  /** 選用（SDK-10）：只吃行動者自己的 view；非枚舉指令空間可省略並改提供 `sampleCommand` */
+  legal?(v: V, seat: SeatId): C[];
+  /** 選用（SDK-10）：非枚舉指令空間供測試工具依可見畫面與亂數抽樣合法指令 */
+  sampleCommand?(v: V, seat: SeatId, rng: Rng): C | null;
   onTimeout(s: S, p: Pending): C;
   outcome(s: S): Outcome | null;
 
@@ -183,23 +203,26 @@ export interface GameModule<S, C, V, E> {
   sampleWorld?(v: V, seat: SeatId, rng: Rng): S;
 }
 
-export type BotLevel = 'easy' | 'normal' | 'hard';
+export type BotDecision<C> = C | { cmd: C | null; recheckAfterMs?: number };
 
-export interface BotInput<V, C> {
+export interface BotInput<V, C, E = unknown> {
   view: V;
   seat: SeatId;
   legal: C[];
   budgetMs: number;
   rng: Rng;
+  /** 選用（SDK-12）：該電腦座位依 `redact` 權限可見的歷史事件紀錄 */
+  events?: readonly E[];
 }
 
-export interface BotPolicy<V, C> {
+/** `D` 預設為 `C`，讓既有唯同步回傳指令的遊戲零修改相容；需要延遲重查的策略可宣告 `BotPolicy<V, C, E, BotDecision<C>>` 或直接放入 `BotProvider` */
+export interface BotPolicy<V, C, E = unknown, D extends BotDecision<C> = C> {
   level: BotLevel;
-  decide(input: BotInput<V, C>): C;
+  decide(input: BotInput<V, C, E>): D;
 }
 
 /** 平台依（遊戲 id、等級）取得策略 */
-export interface BotProvider<V, C> {
+export interface BotProvider<V, C, E = unknown> {
   gameId: string;
-  policies: Partial<Record<BotLevel, BotPolicy<V, C>>>;
+  policies: Partial<Record<BotLevel, BotPolicy<V, C, E, BotDecision<C>>>>;
 }

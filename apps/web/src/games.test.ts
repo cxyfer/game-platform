@@ -1,7 +1,7 @@
 import type { GameModule } from '@platform/game-sdk';
-import type { GameClientModule } from '@platform/ui-kit';
+import { timerFraction, type GameClientModule } from '@platform/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { formatGameStat, GAME_CLIENTS, GAME_RULES, pickGame, preloadGame, registerGame } from './games';
+import { formatGameStat, GAME_CLIENTS, GAME_RULES, legalCommands, pickGame, preloadGame, registerGame } from './games';
 
 const dummyRules = (id: string): GameModule<unknown, unknown, unknown, unknown> => ({
   id,
@@ -92,5 +92,25 @@ describe('多遊戲與零遊戲選擇輔助', () => {
     expect(formatGameStat(games, 'faction', 'tide', 'zh-TW')).toBe('青潮會');
     expect(formatGameStat(games, 'faction', 'alpha-f', 'en', ['beta'])).toBe('Alpha Faction');
     expect(formatGameStat(games, 'faction', 'unknown', 'zh-TW')).toBe('unknown');
+  });
+
+  it('[SDK-10] 省略 legal 的遊戲模組於前端安全退回空陣列，正常模組回傳合法指令', () => {
+    const { legal: _omitted, ...withoutLegal } = dummyRules('katan');
+    expect(legalCommands(withoutLegal, {}, 0)).toEqual([]);
+    const withLegal: GameModule<unknown, unknown, unknown, unknown> = { ...withoutLegal, legal: () => [{ t: 'roll' }] };
+    expect(legalCommands(withLegal, {}, 0)).toEqual([{ t: 'roll' }]);
+    const broken: GameModule<unknown, unknown, unknown, unknown> = {
+      ...withoutLegal,
+      legal: () => {
+        throw new Error('bad view');
+      },
+    };
+    expect(legalCommands(broken, {}, 0)).toEqual([]);
+  });
+
+  it('[MATCH-43] 計時環比例依規則組時間銀行上限計算（預設 60_000）', () => {
+    expect(timerFraction(0, 40_000, 150_000, 300_000)).toEqual({ inBank: true, shown: 150_000, frac: 0.5 });
+    expect(timerFraction(0, 40_000, 30_000)).toEqual({ inBank: true, shown: 30_000, frac: 0.5 });
+    expect(timerFraction(20_000, 40_000, 300_000, 300_000)).toEqual({ inBank: false, shown: 20_000, frac: 0.5 });
   });
 });

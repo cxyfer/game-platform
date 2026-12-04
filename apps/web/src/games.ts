@@ -23,6 +23,16 @@ export function rulesFor(gameId: string, rulesVersion: string): AnyRules | undef
   return RULES_BY_VERSION.get(`${gameId}@${rulesVersion}`);
 }
 
+/** 在前端計算合法指令；省略 `legal` 的模組安全回傳空陣列（SDK-10） */
+export function legalCommands(rulesModule: AnyRules | undefined, view: unknown, seat: number): unknown[] {
+  if (!rulesModule?.legal) return [];
+  try {
+    return rulesModule.legal(view, seat) as unknown[];
+  } catch {
+    return [];
+  }
+}
+
 /** 預先載入遊戲的字型與圖像（不阻塞渲染，同一款遊戲只觸發一次） */
 export function preloadGame(gameId: string): Promise<void> {
   const existing = PRELOADED.get(gameId);

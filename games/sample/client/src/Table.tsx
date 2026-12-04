@@ -4,11 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 
 type Props = TableProps<SampleView, SampleCmd, SampleEvent>;
 
-function SeatTimer({ deadline, bank, serverNow }: { deadline: number | undefined; bank: number | undefined; serverNow: () => number }) {
+function SeatTimer({ deadline, bank, bankTotal, serverNow }: { deadline: number | undefined; bank: number | undefined; bankTotal?: number; serverNow: () => number }) {
   const remaining = useCountdown(deadline, serverNow);
   // 沒有截止時間（例如不計時對局）就不顯示倒數，也不顯示時間銀行
   if (remaining === null) return null;
-  return <TimerRing remaining={remaining} total={Math.max(remaining, 1)} bank={bank} size={32} />;
+  return <TimerRing remaining={remaining} total={Math.max(remaining, 1)} bank={bank} bankTotal={bankTotal} size={32} />;
 }
 
 /** 日誌：線上對局累積每批新事件；重播時 events 是從開局到目前的完整歷史，直接重建 */
@@ -28,7 +28,7 @@ function useLog(events: SampleEvent[], eventSeq: number, mode: Props['mode']): S
 }
 
 export function SampleTable(props: Props) {
-  const { view, viewer, legal, pending, deadlines, banks, seats, t, send, serverNow, mode, events, eventSeq, queued } = props;
+  const { view, viewer, legal, pending, deadlines, banks, timeBankMs, seats, t, send, serverNow, mode, events, eventSeq, queued } = props;
   const log = useLog(events, eventSeq, mode);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,7 +84,7 @@ export function SampleTable(props: Props) {
             <span className="sm-seat__score">{t('sample.label.score')} {score}</span>
             <span className="sm-seat__cards">{t('sample.label.cards', { n: view.handCounts[seat] ?? 0 })}</span>
             {view.hands && <span className="sm-seat__open">{view.hands[seat]!.join(' ')}</span>}
-            <SeatTimer deadline={deadlines[seat]} bank={banks[seat]} serverNow={serverNow} />
+            <SeatTimer deadline={deadlines[seat]} bank={banks[seat]} bankTotal={timeBankMs} serverNow={serverNow} />
           </li>
         ))}
       </ul>

@@ -81,6 +81,8 @@ export interface PendingPublic {
   window?: 'response';
   windowId?: string;
   timeoutClass: 'turn' | 'decision' | 'response';
+  /** 選答型待決行動（SDK-11） */
+  optional?: true;
 }
 
 export interface PresenceSeat {
@@ -174,6 +176,8 @@ export type ServerMsg =
       deadlines: Record<number, number>;
       /** 每個座位剩下的時間銀行（ms） */
       banks: Record<number, number>;
+      /** 本局計時時間銀行上限（ms，MATCH-43）；省略時視為 60_000 */
+      timeBankMs?: number;
       /** 本人在目前回應窗口已提交、尚未結算的指令 */
       queued: unknown | null;
       autopass: boolean;
@@ -395,4 +399,6 @@ export interface ReplayResponse {
   commands: Array<{ version: number; seat: number; source: string; payload: unknown; at: number }>;
   outcome: unknown | null;
   status: string;
+  /** 本局規則組的時間銀行上限（ms，MATCH-43）；省略時視為 60_000 */
+  timeBankMs?: number;
 }

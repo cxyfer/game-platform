@@ -33,6 +33,8 @@ export interface TableProps<V = unknown, C = unknown, E = unknown> {
   deadlines: Record<SeatId, number>;
   /** 各座位剩下的時間庫（ms） */
   banks: Record<SeatId, number>;
+  /** 本局時間銀行上限（ms，MATCH-43）；省略時由 TimerRing 預設為 60_000 */
+  timeBankMs?: number;
   /**
    * 只用來播動畫與寫日誌。live：本次更新的新事件；
    * replay：從開局到目前步驟的完整歷史（可任意跳步，牌桌應整個重建日誌）

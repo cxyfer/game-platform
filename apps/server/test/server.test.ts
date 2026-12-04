@@ -2139,8 +2139,8 @@ describe('積分重算與個人戰績（REPORT-09、REPORT-09a、RATE-08）', ()
   });
 });
 
-describe('bot worker pool（P-BOT-01）', () => {
-  it('在 worker thread 裡算出合法指令', async () => {
+describe('[BOT-01] bot worker pool', () => {
+  it('[BOT-01] 在 worker thread 裡算出合法指令，並傳遞遮蔽後歷史事件給電腦策略', async () => {
     // 沒有 GAMES_DIR 的非 production 環境：worker 用 workspace 內的遊戲原始碼
     const pool = new WorkerBotPool(1, silentLogger, { production: false });
     try {
@@ -2148,7 +2148,7 @@ describe('bot worker pool（P-BOT-01）', () => {
       const p = sample.pending(s)[0]!;
       const view = sample.view(s, seatViewer(p.seat));
       const legal = sample.legal(view, p.seat) as unknown[];
-      const cmd = await pool.decide({ gameId: 'sample', rulesVersion: sample.rulesVersion, level: 'normal', view, seat: p.seat, legal, budgetMs: 100, rngSeed: Array(32).fill(1) });
+      const cmd = await pool.decide({ gameId: 'sample', rulesVersion: sample.rulesVersion, rulesetId: 'sample/solo@1', level: 'normal', view, seat: p.seat, legal, budgetMs: 100, rngSeed: Array(32).fill(1), events: [] });
       expect(legal.map((x) => JSON.stringify(x))).toContain(JSON.stringify(cmd));
     } finally {
       await pool.close();

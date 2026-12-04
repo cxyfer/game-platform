@@ -7,8 +7,10 @@ import type { BotProvider, GameModule } from './types';
  * 3：對局結果的統計鍵必須由 `statKeys` 宣告（SDK-07、SDK-07b）；未宣告的鍵在結算時被丟棄。
  * 4：`GameModule.achievements` 宣告遊戲成就（SDK-08、SDK-08b）。
  * 5：`GameModule.resume` 宣告續玩層級（SDK-09、SDK-09b）。
+ * 6：支援非枚舉指令空間（`legal?`、`sampleCommand?`）、選答待決行動（`Pending.optional?`）、
+ *    電腦事件紀錄與延遲重查（`BotInput.events?`、`BotDecision`）及 `RulesetDef` 擴充（SDK-10～SDK-14）。
  */
-export const SDK_VERSION = 5;
+export const SDK_VERSION = 6;
 
 /** 前端共用模組：一律由平台提供單一份，遊戲建置時不能自己打包 */
 export const SHARED_MODULES = ['react', 'react-dom', 'react/jsx-runtime', '@platform/ui-kit'] as const;

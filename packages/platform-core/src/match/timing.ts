@@ -1,9 +1,6 @@
-import type { TimeoutClass } from '@platform/game-sdk';
+import type { TimedPreset, TimingPreset, TimeoutClass } from '@platform/game-sdk';
 
-/** 有倒數的計時檔位 */
-export type TimedPreset = 'fast' | 'standard' | 'relaxed';
-/** 房間的計時設定：另外有「不計時」（MATCH-17），沒有任何倒數 */
-export type TimingPreset = TimedPreset | 'untimed';
+export type { TimedPreset, TimingPreset };
 
 export interface TimingSpec {
   /** 各計時類別的基本秒數（毫秒） */
