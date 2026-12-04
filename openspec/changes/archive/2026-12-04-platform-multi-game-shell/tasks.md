@@ -26,4 +26,4 @@
 ## D. GitHub Codespace 驗證、PR 審查與歸檔
 
 - [x] D1 於 **GitHub Codespace** 執行完整驗證：`pnpm typecheck && pnpm test && pnpm build && pnpm e2e && pnpm contracts:check`、`openspec validate --all --strict`、`pnpm trace`，以及在 Codespace 以 `@platform/game-build` 實測包含 3D R3F 與 `.katan-table-root` CSS 隔離的打包與 `sharedModulesPlugin()` interop（對接 Katan `0.5.0`）
-- [ ] D2 發送 PR 後執行 Codex 審查迴圈（`@codex review`，最多 3～5 輪），處理所有評論並 resolve threads 後以 squash merge 合併；接著開立並合併 archive PR 完成 `openspec archive platform-multi-game-shell`
+- [x] D2 發送 PR 後執行 Codex 審查迴圈（`@codex review`，最多 3～5 輪），處理所有評論並 resolve threads 後以 squash merge 合併；接著開立並合併 archive PR 完成 `openspec archive platform-multi-game-shell`
