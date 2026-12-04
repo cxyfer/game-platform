@@ -832,9 +832,10 @@ export class MatchActor {
     const source: CommandSource = this.seats[seat]!.bot ? 'bot' : 'autopilot';
     const events = this.redactedEventsFor(seat);
     const FALLBACK = Symbol('bot-fallback');
+    const SHORTCUT = Symbol('bot-shortcut');
 
-    const decided = (async (): Promise<BotDecision<unknown> | typeof FALLBACK> => {
-      if (hasLegal && !p.optional && legal.length === 1) return legal[0];
+    const decided = (async (): Promise<BotDecision<unknown> | typeof FALLBACK | typeof SHORTCUT> => {
+      if (hasLegal && !p.optional && legal.length === 1) return SHORTCUT;
       try {
         // 電腦只拿得到該座位的 view 與遮蔽後歷史事件（BOT-02、MATCH-21、MATCH-41）
         const work = this.deps.bots.decide({
@@ -876,13 +877,25 @@ export class MatchActor {
           const latestPending = this.m.pending(this.s).find((x: Pending) => x.seat === seat);
           if (!latestPending) return;
 
+          const submitOrFallback = async (c: unknown) => {
+            const r = await this.input(seat, c, source, null, null);
+            if (r.kind === 'reject' && !latestPending.optional) {
+              this.deps.log.warn('bot command rejected', { matchId: this.id, seat, level, code: r.code });
+              await this.input(seat, this.m.onTimeout(this.s, latestPending), source, null, null);
+            }
+          };
+
           if (raw === FALLBACK) {
             if (!latestPending.optional) await this.input(seat, this.m.onTimeout(this.s, latestPending), source, null, null);
             return;
           }
-          const { cmd, recheckAfterMs } = unpackBotDecision(raw);
+          if (raw === SHORTCUT) {
+            await submitOrFallback(legal[0]);
+            return;
+          }
+          const { cmd, recheckAfterMs } = unpackBotDecision(raw, this.m.commandSchema);
           if (cmd !== null) {
-            await this.input(seat, cmd, source, null, null);
+            await submitOrFallback(cmd);
             return;
           }
           // 電腦回傳 null／{ cmd: null }：有正數延遲重查時間則排程重查；選答無重查則略過；必答無重查退回逾時（SDK-12a、BOT-03a）

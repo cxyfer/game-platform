@@ -67,9 +67,13 @@ export function rulesetProblems(ruleset: unknown): string[] {
   return out;
 }
 
-/** 解包電腦策略決策：相容直接回傳指令 `C` 或結構化 `{ cmd, recheckAfterMs? }`（SDK-12a） */
-export function unpackBotDecision<C>(d: BotDecision<C> | null | undefined): { cmd: C | null; recheckAfterMs?: number } {
+/** 解包電腦策略決策：若符合模組 commandSchema 則視為原始指令直接保留，否則拆解 `{ cmd, recheckAfterMs? }`（SDK-12a） */
+export function unpackBotDecision<C>(
+  d: BotDecision<C> | null | undefined,
+  commandSchema?: { safeParse: (v: unknown) => { success: boolean } },
+): { cmd: C | null; recheckAfterMs?: number } {
   if (d === null || d === undefined) return { cmd: null };
+  if (commandSchema?.safeParse(d).success) return { cmd: d as C };
   if (typeof d === 'object' && 'cmd' in d && Object.keys(d).every((k) => k === 'cmd' || k === 'recheckAfterMs')) {
     const obj = d as { cmd: C | null; recheckAfterMs?: number };
     return { cmd: obj.cmd, ...(obj.recheckAfterMs !== undefined ? { recheckAfterMs: obj.recheckAfterMs } : {}) };

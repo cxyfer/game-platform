@@ -475,4 +475,81 @@ describe('SDK v6 對局引擎行為', () => {
     expect(calledLevels).toContain('normal');
     expect(calledLevels).not.toContain('hard');
   });
+
+  it('[SDK-12a][BOT-03] 指令形狀為 { cmd } 時不誤拆包且 single-legal shortcut 正常推進；必答電腦指令被拒時退回 onTimeout', async () => {
+    const w = await world();
+    type CmdKeyCmd = { cmd: 'step' | 'end' };
+    const cmdKeySchema = z.object({ cmd: z.enum(['step', 'end']) });
+    let returnInvalidOnce = false;
+    const cmdKeyMod: GameModule<{ step: number; done: boolean }, CmdKeyCmd, { step: number; done: boolean }, never> = {
+      id: 'cmd-key',
+      rulesVersion: '1',
+      rulesets: [{ id: 'cmd-key@1', family: 'cmd-key', nameKey: 'cmd.key', seats: { min: 2, max: 2 }, options: z.object({}), rankedEligible: false }],
+      commandSchema: cmdKeySchema,
+      setup: () => ({ step: 0, done: false }),
+      pending: (s) => (s.done ? [] : [{ seat: 0, kind: 'main', timeoutClass: 'turn' }]),
+      apply(prev, seat, cmd) {
+        if (prev.done || seat !== 0) return { ok: false, code: 'illegal', messageKey: 'cmd-key.err.illegal' };
+        if (prev.step === 0 && cmd.cmd === 'end') return { ok: false, code: 'need-step', messageKey: 'cmd-key.err.need-step' };
+        const next = { step: prev.step + 1, done: cmd.cmd === 'end' };
+        return { ok: true, state: next, events: [] };
+      },
+      view: (s) => ({ step: s.step, done: s.done }),
+      redact: (e) => e,
+      // step === 0 時只有 1 個合法指令 { cmd: 'step' }（走 shortcut）；step >= 1 有 2 個合法指令（走 decide）
+      legal: (v) => (v.done ? [] : v.step === 0 ? [{ cmd: 'step' }] : [{ cmd: 'step' }, { cmd: 'end' }]),
+      onTimeout: (s) => (s.step === 0 ? { cmd: 'step' } : { cmd: 'end' }),
+      outcome: (s) => (s.done ? { seats: [{ seat: 0, result: 'draw', team: 'p0' }, { seat: 1, result: 'draw', team: 'p1' }], summaryKey: 'cmd-key.done' } : null),
+      hiddenFacts: () => [],
+    };
+    const bots: BotProvider<{ step: number; done: boolean }, CmdKeyCmd> = {
+      gameId: 'cmd-key',
+      policies: {
+        normal: {
+          level: 'normal',
+          decide: () => {
+            if (returnInvalidOnce) {
+              returnInvalidOnce = false;
+              return { bogus: true } as unknown as CmdKeyCmd;
+            }
+            return { cmd: 'end' };
+          },
+        },
+      },
+    };
+    w.registry.register(cmdKeyMod, bots);
+
+    // 1. 不計時對局：step 0 走 single-legal shortcut 提交 { cmd: 'step' }；step 1 走 decide 直接回 { cmd: 'end' } 順利結束
+    const m = await w.matches.create({
+      roomId: 'r-cmd-key',
+      gameId: 'cmd-key',
+      rulesetId: 'cmd-key@1',
+      gameOptions: {},
+      seats: [
+        { seat: 0, userId: null, bot: 'normal', name: 'bot-0' },
+        { seat: 1, userId: 'u1', bot: null, name: 'P1' },
+      ],
+      settings: { timing: 'untimed', windowMode: 'standard', ranked: false, spectators: true },
+    });
+    await w.clock.advance(4_000);
+    expect(m.status).toBe('finished');
+    expect(m.version).toBe(2);
+
+    // 2. 若 decide 回傳會被 input() 拒絕的非法指令（如壞格式），必答座位必須退回 onTimeout 而不卡死
+    returnInvalidOnce = true;
+    const m2 = await w.matches.create({
+      roomId: 'r-cmd-key-2',
+      gameId: 'cmd-key',
+      rulesetId: 'cmd-key@1',
+      gameOptions: {},
+      seats: [
+        { seat: 0, userId: null, bot: 'normal', name: 'bot-0' },
+        { seat: 1, userId: 'u1', bot: null, name: 'P1' },
+      ],
+      settings: { timing: 'untimed', windowMode: 'standard', ranked: false, spectators: true },
+    });
+    await w.clock.advance(4_000);
+    expect(m2.status).toBe('finished');
+    expect(m2.version).toBe(2);
+  });
 });

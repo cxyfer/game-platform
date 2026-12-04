@@ -212,6 +212,11 @@ describe('SDK v6 型別與輔助函式', () => {
     expect(unpackBotDecision(d1)).toEqual({ cmd: null, recheckAfterMs: 6000 });
     expect(unpackBotDecision({ t: 'guess', high: false })).toEqual({ cmd: { t: 'guess', high: false } });
     expect(unpackBotDecision(null)).toEqual({ cmd: null });
+    // 指令本身就是 { cmd: 'pass' } 形狀時，配合 commandSchema 不得誤拆包
+    const cmdKeySchema = z.object({ cmd: z.enum(['pass', 'end']) });
+    expect(unpackBotDecision({ cmd: 'pass' }, cmdKeySchema)).toEqual({ cmd: { cmd: 'pass' } });
+    expect(unpackBotDecision({ cmd: null, recheckAfterMs: 6000 }, cmdKeySchema)).toEqual({ cmd: null, recheckAfterMs: 6000 });
+    expect(unpackBotDecision({ cmd: { cmd: 'pass' }, recheckAfterMs: 3000 }, cmdKeySchema)).toEqual({ cmd: { cmd: 'pass' }, recheckAfterMs: 3000 });
   });
 
   it('[SDK-13][SDK-13a][SDK-13b][SDK-14] RulesetDef 擴充檢查、電腦等級限制與格式版本 6', () => {
