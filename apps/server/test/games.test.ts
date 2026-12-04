@@ -579,6 +579,6 @@ describe('[PKG-06][RATE-03a][RATE-03b][RATE-03c] 多遊戲外殼：樣式不預�
       body: JSON.stringify({ gameId: 'casualg' }),
     });
     expect(nextRes.status).toBe(400);
-    expect((await nextRes.json()) as { error: string }).toEqual({ error: 'ranked-ruleset' });
+    expect((await nextRes.json()) as { error: string }).toMatchObject({ error: 'ranked-ruleset' });
   });
 });

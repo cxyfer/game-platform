@@ -89,8 +89,24 @@ describe('跨 Repo SDK 套件發佈建置（PKG-06a）', () => {
     cpSync(join(staging, 'game-sdk'), join(nm, '@platform/game-sdk'), { recursive: true });
     cpSync(join(staging, 'ui-kit'), join(nm, '@platform/ui-kit'), { recursive: true });
     cpSync(join(staging, 'game-build'), join(nm, '@platform/game-build'), { recursive: true });
+    const resolvePkgRoot = (req: NodeJS.Require, name: string): string => {
+      try {
+        return dirname(realpathSync(req.resolve(`${name}/package.json`)));
+      } catch {
+        let dir = dirname(realpathSync(req.resolve(name)));
+        while (true) {
+          const pkgPath = join(dir, 'package.json');
+          if (existsSync(pkgPath) && (JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: string }).name === name) {
+            return dir;
+          }
+          const parent = dirname(dir);
+          if (parent === dir) throw new Error(`Could not resolve package root for ${name}`);
+          dir = parent;
+        }
+      }
+    };
     const linkDep = (req: NodeJS.Require, name: string) => {
-      const target = dirname(realpathSync(req.resolve(`${name}/package.json`)));
+      const target = resolvePkgRoot(req, name);
       const dest = join(nm, name);
       mkdirSync(dirname(dest), { recursive: true });
       if (!existsSync(dest)) symlinkSync(target, dest, 'dir');

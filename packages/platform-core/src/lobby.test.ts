@@ -197,7 +197,9 @@ describe('房間（ROOM）', () => {
     const matchId = await w.lobby.start(r.id, a.id);
     await w.lobby.leave(r.id, b.id);
     expect(ra.last('presence')!.seats[1]).toMatchObject({ left: true, autopilot: true });
-    expect(w.matches.activeMatchOf(b.id)).toBeNull();
+    expect(w.lobby.get(r.id)!.members.has(b.id)).toBe(false);
+    expect(rb.last('room.closed')).toEqual({ type: 'room.closed', roomId: r.id, reason: 'left' });
+    expect(w.matches.activeMatchOf(b.id)?.id).toBe(matchId);
     expect(w.matches.get(matchId)).toBeDefined();
   });
 
@@ -262,10 +264,11 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
         ...sample,
         id: 'custom',
         quickPhrases: ['trade', 'robber'],
+        setup: (_rulesetId, options, seatCount, seed, seats) => sample.setup('sample/solo@1', options, seatCount, seed, seats),
         rulesets: [
-          { id: 'custom/full@1', family: 'custom/full', nameKey: 'custom.full', seats: { min: 2, max: 4 }, options: layoutOpts, rankedEligible: true, botLevels: ['easy', 'normal', 'hard'] },
-          { id: 'custom/casual@1', family: 'custom/casual', nameKey: 'custom.casual', seats: { min: 2, max: 4 }, options: layoutOpts, rankedEligible: false, quickMatchEligible: true, botLevels: ['easy', 'normal'], defaultTiming: 'untimed' },
-          { id: 'custom/noqm@1', family: 'custom/noqm', nameKey: 'custom.noqm', seats: { min: 2, max: 4 }, options: layoutOpts, rankedEligible: false, quickMatchEligible: false, botLevels: ['easy'] },
+          { id: 'custom/full@1', family: 'custom/full', nameKey: 'custom.full', seats: { min: 3, max: 5 }, options: layoutOpts, rankedEligible: true, botLevels: ['easy', 'normal', 'hard'] },
+          { id: 'custom/casual@1', family: 'custom/casual', nameKey: 'custom.casual', seats: { min: 3, max: 5 }, options: layoutOpts, rankedEligible: false, quickMatchEligible: true, botLevels: ['easy', 'normal'], defaultTiming: 'untimed' },
+          { id: 'custom/noqm@1', family: 'custom/noqm', nameKey: 'custom.noqm', seats: { min: 3, max: 5 }, options: layoutOpts, rankedEligible: false, quickMatchEligible: false, botLevels: ['easy'] },
         ],
       },
       { ...sampleBots, gameId: 'custom' },
@@ -307,7 +310,7 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
     const m = w.matches.activeMatchOf(g.id)!;
     expect(m.settings.timing).toBe('untimed');
     expect(m.gameOptions).toEqual({ layout: 'random' });
-    expect(m.seats.map((s) => (s.userId ? 'human' : s.bot))).toEqual(['human', 'normal']);
+    expect(m.seats.map((s) => (s.userId ? 'human' : s.bot))).toEqual(['human', 'normal', 'normal']);
   });
 
   it('[CHAT-02a] 平台預設短語不含遊戲專用語，且聊天依所屬遊戲 quickPhrases 驗證', async () => {
@@ -317,7 +320,7 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
     registerCustom(w);
     const [a, b] = [await guest(w), await guest(w)];
     const rSample = await w.lobby.create(a, casual());
-    const rCustom = await w.lobby.create(b, casual({ gameId: 'custom', rulesetId: 'custom/full@1', seats: 2 }));
+    const rCustom = await w.lobby.create(b, casual({ gameId: 'custom', rulesetId: 'custom/full@1', seats: 3 }));
     const recSample = new Recorder(a.id);
     const recCustom = new Recorder(b.id);
     w.lobby.join(rSample.id, a, recSample);
