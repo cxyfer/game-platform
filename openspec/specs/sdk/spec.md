@@ -348,7 +348,7 @@
 - **THEN** `BotInput.events` 包含該座位依 `redact` 規則可見的事件，且不含其他座位的私有資訊
 
 ### Requirement: SDK-12a 電腦策略可回傳延遲重查而不立即送出指令
-`BotPolicy.decide` SHALL 支援回傳一般指令或結構化延遲重查決策（`{ cmd: C | null; recheckAfterMs?: number }`），並在 `BotInput` 額外提供 `recheckAttempt?: number`（同一 `(version, window)` 世代初次評估為 `0`，未經歷狀態推進的連續定時重查每次遞增 `1`，狀態版本推進時重設為 `0`），使電腦策略在等待其他玩家互動期間能暫緩動作並於指定時間後由平台於無狀態多執行緒池重新呼叫並做出一致決策，而不視為逾時或錯誤（若為必答待決座位回傳 `{ cmd: null }` 且未提供有效正數 `recheckAfterMs`，則立即退回 `onTimeout`）。
+`BotPolicy.decide` SHALL 支援回傳一般指令或結構化延遲重查決策（`{ cmd: C | null; recheckAfterMs?: number }`），並在 `BotInput` 額外提供 `recheckAttempt?: number`（保證於同一 `(version, window)` 世代初次評估為 `0`、未經歷狀態推進的連續定時重查每次遞增 `1`、狀態版本推進時重設為 `0`），使電腦策略在等待其他玩家互動期間能暫緩動作，並於請求延遲經平台以整數毫秒四捨五入（`Math.round`）並受排程上限約束後（有人類參與的對局上限 `60_000ms`，純電腦對局上限 `allBotStep`），由平台（含 `InlineBotRunner` 與無狀態多工作執行緒池）重新呼叫並做出一致決策，而不視為逾時或錯誤（若為必答待決座位回傳 `{ cmd: null }` 且未提供有效正數 `recheckAfterMs`，則立即退回 `onTimeout`）。
 
 #### Scenario: 回傳延遲重查決策
 - **GIVEN** 一個電腦策略在等待對手回覆報價時回傳 `{ cmd: null, recheckAfterMs: 6000 }`
