@@ -849,6 +849,7 @@ export class MatchActor {
           budgetMs,
           rngSeed: this.botRngSeed(seat, attempt),
           events,
+          recheckAttempt: attempt,
         });
         const timeout = new Promise<'timeout'>((r) => this.deps.clock.setTimeout(() => r('timeout'), budgetMs + 2_000));
         const res = await Promise.race([work, timeout]);

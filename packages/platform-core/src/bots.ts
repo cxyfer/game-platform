@@ -14,6 +14,8 @@ export interface BotRequest {
   rngSeed: number[];
   /** 選用（SDK-12）：該電腦座位依 `redact` 權限遮蔽後的歷史事件紀錄 */
   events?: readonly unknown[];
+  /** 選用（SDK-12a）：同一狀態版本下連續延遲重查的次數（初次呼叫為 0，每次重查遞增 1） */
+  recheckAttempt?: number;
 }
 
 /** 電腦玩家的執行環境（BOT-01～03）；實作可以是同一執行緒或 worker pool */
@@ -42,6 +44,7 @@ export function runBot(registry: GameRegistry, req: BotRequest): unknown {
     budgetMs: req.budgetMs,
     rng,
     ...(req.events !== undefined ? { events: req.events } : {}),
+    recheckAttempt: req.recheckAttempt ?? 0,
   });
 }
 

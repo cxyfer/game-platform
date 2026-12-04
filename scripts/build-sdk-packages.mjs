@@ -17,7 +17,7 @@ const esbuild = reqBuild('esbuild');
 
 const SCOPE = '@cxyfer';
 const REGISTRY = 'https://npm.pkg.github.com';
-const DEFAULT_VERSION = '6.0.0';
+const DEFAULT_VERSION = '6.0.1';
 
 const PACKAGE_MAP = {
   '@platform/game-sdk': `${SCOPE}/platform-game-sdk`,

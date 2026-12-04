@@ -1,8 +1,11 @@
 import { seatViewer, type BotDecision, type BotProvider, type GameModule, type Pending, type Viewer } from '@platform/game-sdk';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { InlineBotRunner, runBot, type BotRunner } from '../bots';
+import { GameRegistry } from '../registry';
 import { Recorder, world, type World } from '../testkit';
 import { MatchActor, type MatchSeat } from './actor';
+import { MatchManager } from './manager';
 import { TIME_BANK_MS } from './timing';
 
 interface V6State {
@@ -416,6 +419,109 @@ describe('SDK v6 對局引擎行為', () => {
     await w.clock.advance(2_000);
     const timeoutCmds = await w.db.selectFrom('match_commands').selectAll().where('match_id', '=', m.id).where('seat', '=', 0).execute();
     expect(timeoutCmds.some((c) => JSON.parse(c.payload).t === 'end')).toBe(true);
+  });
+
+  it('[SDK-12a] 連續延遲重查派發至無狀態 runner 實例依序收到 recheckAttempt 0 -> 1 -> 2，選答推進版本後重設為 0', async () => {
+    const w = await world();
+    const mod = makeV6Module();
+    const observed: Array<{ worker: number; attempt: number | undefined }> = [];
+    const makeStatelessBots = (worker: number): BotProvider<{ turn: number; optionalOpen: boolean }, V6Cmd, V6Event> => ({
+      gameId: V6_ID,
+      policies: {
+        normal: {
+          level: 'normal',
+          decide: ({ view, seat, recheckAttempt }): BotDecision<V6Cmd> => {
+            if (view.turn !== seat) return { cmd: null };
+            observed.push({ worker, attempt: recheckAttempt });
+            return (recheckAttempt ?? 0) < 2 ? { cmd: null, recheckAfterMs: 6_000 } : { t: 'end' };
+          },
+        },
+      },
+    });
+
+    // runBot 省略 recheckAttempt 時向後相容預設為 0
+    const compatReg = new GameRegistry();
+    compatReg.register(mod, makeStatelessBots(99));
+    expect(
+      runBot(compatReg, {
+        gameId: V6_ID,
+        rulesVersion: '1',
+        rulesetId: V6_RULESET_DEFAULT,
+        level: 'normal',
+        view: { turn: 0, optionalOpen: true },
+        seat: 0,
+        legal: [],
+        budgetMs: 200,
+        rngSeed: [1, 2, 3, 4],
+      }),
+    ).toEqual({ cmd: null, recheckAfterMs: 6_000 });
+    expect(observed.pop()).toEqual({ worker: 99, attempt: 0 });
+
+    // 兩個彼此無共享閉包狀態的 worker runner 輪流處理同場對局的連續重查
+    w.registry.register(mod, { gameId: V6_ID, policies: {} });
+    const workers = [0, 1].map((worker) => {
+      const reg = new GameRegistry();
+      reg.register(mod, makeStatelessBots(worker));
+      return new InlineBotRunner(reg);
+    });
+    let rr = 0;
+    const poolRunner: BotRunner = {
+      decide: (req) => workers[rr++ % workers.length]!.decide(req),
+      close: async () => {
+        await Promise.all(workers.map((x) => x.close()));
+      },
+    };
+    const poolMatches = new MatchManager({ ...w.deps, bots: poolRunner });
+    const seats: MatchSeat[] = [
+      { seat: 0, userId: null, bot: 'normal', name: 'bot-0' },
+      { seat: 1, userId: 'u1', bot: null, name: 'P1' },
+    ];
+    const m = await poolMatches.create({
+      roomId: 'r-recheck-attempt',
+      gameId: V6_ID,
+      rulesetId: V6_RULESET_DEFAULT,
+      gameOptions: {},
+      seats,
+      settings: { timing: 'untimed', windowMode: 'standard', ranked: false, spectators: true },
+    });
+    const r1 = new Recorder('u1');
+    await m.subscribe(r1);
+
+    // 同一 (version, window) 下跨 worker 連續重查：0 -> 1 -> 2 才送出 end
+    await w.clock.advance(2_000);
+    expect(m.version).toBe(0);
+    await w.clock.advance(8_000);
+    expect(m.version).toBe(0);
+    await w.clock.advance(8_000);
+    expect(m.version).toBe(1);
+    expect(observed).toEqual([
+      { worker: 0, attempt: 0 },
+      { worker: 1, attempt: 1 },
+      { worker: 0, attempt: 2 },
+    ]);
+
+    // 換回座位 0 先重查到 attempt 1，接著由選答（optional）座位提交 opt 推進版本 → 下一次評估重設回 0
+    await m.submit(r1, { commandId: 'u1-turn-back', expectedVersion: m.version, payload: { t: 'end' } });
+    await w.clock.advance(2_000);
+    await w.clock.advance(8_000);
+    expect(observed.slice(3)).toEqual([
+      { worker: 1, attempt: 0 },
+      { worker: 0, attempt: 1 },
+    ]);
+    expect(m.version).toBe(2);
+
+    await m.submit(r1, { commandId: 'u1-opt-advance', expectedVersion: m.version, payload: { t: 'opt' } });
+    expect(m.version).toBe(3);
+    await w.clock.advance(2_000);
+    expect(observed[5]).toEqual({ worker: 1, attempt: 0 });
+    await w.clock.advance(8_000);
+    await w.clock.advance(8_000);
+    expect(m.version).toBe(4);
+    expect(observed.slice(5)).toEqual([
+      { worker: 1, attempt: 0 },
+      { worker: 0, attempt: 1 },
+      { worker: 1, attempt: 2 },
+    ]);
   });
 
   it('[MATCH-43][MATCH-43a][MATCH-43b][BOT-04] 規則組覆寫時間銀行、寬限期、預設計時與限制電腦難度等級', async () => {
