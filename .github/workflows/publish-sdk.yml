@@ -57,16 +57,29 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SDK_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          for pkg in game-sdk ui-kit game-build; do
-            pkg_name=$(node -p "JSON.parse(require('fs').readFileSync('.dist-npm/$pkg/package.json','utf8')).name")
-            if npm view "${pkg_name}@${SDK_VERSION}" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
-              existing_sha=$(npm view "${pkg_name}@${SDK_VERSION}" gitHead --registry=https://npm.pkg.github.com 2>/dev/null || true)
-              if [ "$existing_sha" = "$GITHUB_SHA" ]; then
-                echo "Skipping ${pkg_name}@${SDK_VERSION} (already published from this commit)"
-                continue
+          registry=https://npm.pkg.github.com
+          pkgs="game-sdk ui-kit game-build"
+          name_of() {
+            node -p "JSON.parse(require('fs').readFileSync('.dist-npm/$1/package.json','utf8')).name"
+          }
+          # 階段 1（Preflight）：發佈任何套件之前，先確認已存在的同版本都來自同一個 commit，
+          # 避免三個套件發到一半才發現版本衝突，留下不同 commit 混發的版本組合
+          for pkg in $pkgs; do
+            pkg_name=$(name_of "$pkg")
+            if npm view "${pkg_name}@${SDK_VERSION}" version --registry="$registry" >/dev/null 2>&1; then
+              existing_sha=$(npm view "${pkg_name}@${SDK_VERSION}" gitHead --registry="$registry" 2>/dev/null || true)
+              if [ "$existing_sha" != "$GITHUB_SHA" ]; then
+                echo "ERROR: ${pkg_name}@${SDK_VERSION} already published from commit ${existing_sha:-unknown} (current $GITHUB_SHA)" >&2
+                exit 1
               fi
-              echo "ERROR: ${pkg_name}@${SDK_VERSION} already published from commit ${existing_sha:-unknown} (current $GITHUB_SHA)" >&2
-              exit 1
+            fi
+          done
+          # 階段 2（Publish）：略過同一個 commit 已發佈的套件（重跑冪等），發佈其餘套件
+          for pkg in $pkgs; do
+            pkg_name=$(name_of "$pkg")
+            if npm view "${pkg_name}@${SDK_VERSION}" version --registry="$registry" >/dev/null 2>&1; then
+              echo "Skipping ${pkg_name}@${SDK_VERSION} (already published from this commit)"
+              continue
             fi
             npm publish ".dist-npm/$pkg" --access restricted
           done

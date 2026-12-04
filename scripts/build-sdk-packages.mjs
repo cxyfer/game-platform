@@ -1,9 +1,9 @@
 // 建置並封裝 @platform/{game-sdk,ui-kit,game-build} 至乾淨 staging 目錄（PKG-06a），
 // 映射為 GitHub Packages 允許的 @cxyfer/platform-* 範圍與 SemVer，供外部遊戲 repo 透過 alias 消費。
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,23 +63,62 @@ const SPECS = [
 
 const DEFAULT_OUT_DIR = join(REPO_ROOT, '.dist-npm');
 
-/** child 是否等於 parent 或位於 parent 之內 */
+/** child 是否等於 parent 或位於 parent 之內（`..foo` 這種以兩個點開頭的目錄名不是上層路徑） */
 function isWithin(child, parent) {
   const rel = relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function lexists(p) {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** realpath 正規化：取最深的既有上層目錄做 realpath，再接回尚不存在的剩餘路徑 */
+function realResolve(p) {
+  let cur = resolve(p);
+  const rest = [];
+  while (!lexists(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    rest.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    return join(realpathSync(cur), ...rest);
+  } catch {
+    // 懸空的符號連結等無法 realpath 的情況：退回字面路徑，後面的符號連結檢查仍會拒絕
+    return resolve(p);
+  }
 }
 
 /**
- * 清空 outDir 前的防護：位於 repo 之內時只允許 `.dist-npm`（含子目錄）；
- * repo 本身、repo 上層、檔案系統根目錄與使用者家目錄一律拒絕，避免 `--out-dir packages` 誤刪原始碼
+ * 清空 outDir 前的防護：
+ * - 以 realpath 正規化後，位於 repo 之內時只允許 `.dist-npm`（含子目錄）；repo 本身、repo 上層、檔案系統根目錄與家目錄一律拒絕；
+ * - outDir 本身，以及它在 repo 內時一路往上到 repo 之間的既有目錄都不得是符號連結，
+ *   避免 `.dist-npm` 是 symlink 時沿連結刪到別處的原始碼。
  */
 function assertSafeOutDir(absOut) {
-  const unsafe =
-    absOut === parse(absOut).root ||
-    absOut === homedir() ||
-    isWithin(REPO_ROOT, absOut) ||
-    (isWithin(absOut, REPO_ROOT) && !isWithin(absOut, DEFAULT_OUT_DIR));
-  if (unsafe) throw new Error(`Refusing to wipe unsafe outDir: ${absOut}`);
+  const refuse = (why) => {
+    throw new Error(`Refusing to wipe unsafe outDir: ${absOut} (${why})`);
+  };
+  const realOut = realResolve(absOut);
+  const realRoot = realpathSync(REPO_ROOT);
+  const realDefault = join(realRoot, '.dist-npm');
+  if (realOut === parse(realOut).root) refuse('filesystem root');
+  if (realOut === realResolve(homedir())) refuse('home directory');
+  if (isWithin(realRoot, realOut)) refuse('repository root or one of its parents');
+  if (isWithin(realOut, realRoot) && !isWithin(realOut, realDefault)) refuse('inside the repository but not .dist-npm');
+  const lexicalInRepo = isWithin(absOut, REPO_ROOT);
+  for (let p = absOut; ; p = dirname(p)) {
+    if (p === REPO_ROOT) break;
+    if (lexists(p) && lstatSync(p).isSymbolicLink()) refuse(`symbolic link: ${p}`);
+    if (!lexicalInRepo || dirname(p) === p) break;
+  }
 }
 
 function parseArgs(argv) {

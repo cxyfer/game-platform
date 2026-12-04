@@ -4,7 +4,7 @@ import { sample } from '@sample/rules';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { LobbyError } from './lobby';
-import { guest, member, Recorder, world } from './testkit';
+import { guest, member, Recorder, world, type World } from './testkit';
 import { INVITE_ALPHABET } from './util';
 
 const casual = (over: Partial<RoomSettings> = {}): RoomSettings => ({
@@ -441,5 +441,70 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
 
     expect(w.matches.get(matchId)).toBeDefined();
     expect(ra.last('view')!.presence.find((p) => p.seat === 1)).toMatchObject({ left: true, autopilot: true });
+    // 離房的玩家名稱在開局前就快照，不會因為 members 已移除而變成 '?'
+    expect(w.matches.get(matchId)!.seats[1]!.name).toBe(b.name);
+  });
+
+  it('[ROOM-09] 開局 I/O 期間離房後立刻以觀戰身分重進：座位仍不會自動回來，對局同步改由電腦代打', async () => {
+    const w = await world();
+    const [a, b] = [await guest(w), await guest(w)];
+    const r = await w.lobby.create(a, casual({ seats: 3, botFill: 'easy' }));
+    const ra = new Recorder(a.id);
+    w.lobby.join(r.id, a, ra);
+    w.lobby.join(r.id, b, new Recorder(b.id));
+    await w.lobby.ready(r.id, b.id, true);
+    const release = holdAttributeSnapshot(w);
+    const starting = w.lobby.start(r.id, a.id);
+    await w.lobby.leave(r.id, b.id);
+    w.lobby.join(r.id, b, new Recorder(b.id), 'spectator');
+    expect(w.lobby.get(r.id)!.members.has(b.id)).toBe(true);
+    release();
+    const matchId = await starting;
+    expect(ra.last('view')!.presence.find((p) => p.seat === 1)).toMatchObject({ left: true, autopilot: true });
+    expect(w.matches.get(matchId)!.seats[1]!.name).toBe(b.name);
+  });
+
+  it('[ROOM-09] 開局 I/O 期間所有真人離房導致房間關閉：中止開局，不建立孤兒對局也不復活房間', async () => {
+    const w = await world();
+    const a = await guest(w);
+    const r = await w.lobby.create(a, casual({ seats: 3, botFill: 'easy' }));
+    w.lobby.join(r.id, a, new Recorder(a.id));
+    const release = holdAttributeSnapshot(w);
+    const starting = w.lobby.start(r.id, a.id);
+    await w.lobby.leave(r.id, a.id);
+    expect(w.lobby.get(r.id)).toBeNull();
+    release();
+    expect(await code(starting)).toBe('no-room');
+    expect(w.matches.activeMatchOf(a.id)).toBeNull();
+    expect(w.lobby.get(r.id)).toBeNull();
+    const row = await w.db.selectFrom('rooms').select('state').where('id', '=', r.id).executeTakeFirst();
+    expect(row?.state).toBe('closed');
+  });
+
+  it('[ROOM-06] 自動入座積分等待房後背景補查：帳號 kind 是 member 但沒有任何已驗證憑證時讓出座位', async () => {
+    const w = await world();
+    const host = await member(w, 'Host');
+    const legacy = await guest(w);
+    await w.db.updateTable('users').set({ kind: 'member' }).where('id', '=', legacy.id).execute();
+    const r = await w.lobby.create(host, casual({ ranked: true, seats: 3 }));
+    w.lobby.join(r.id, host, new Recorder(host.id));
+    w.lobby.join(r.id, { ...legacy, kind: 'member' }, new Recorder(legacy.id));
+    expect(w.lobby.get(r.id)!.seats.some((s) => s.userId === legacy.id)).toBe(true);
+    for (let i = 0; i < 100 && w.lobby.get(r.id)!.seats.some((s) => s.userId === legacy.id); i++) await new Promise((res) => setTimeout(res, 5));
+    expect(w.lobby.get(r.id)!.seats.some((s) => s.userId === legacy.id)).toBe(false);
+    expect(w.lobby.get(r.id)!.seats.some((s) => s.userId === host.id)).toBe(true);
   });
 });
+
+/** 讓 `attributes.snapshot` 停住直到呼叫回傳的 release，模擬開局 I/O 的空窗 */
+function holdAttributeSnapshot(w: World): () => void {
+  let release: () => void = () => undefined;
+  const orig = w.attributes.snapshot.bind(w.attributes);
+  w.attributes.snapshot = async (...args) => {
+    await new Promise<void>((res) => {
+      release = res;
+    });
+    return orig(...args);
+  };
+  return () => release();
+}

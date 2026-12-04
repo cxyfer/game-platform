@@ -27,12 +27,22 @@ function makeTemp(prefix: string): string {
 }
 
 describe('跨 Repo SDK 套件發佈建置（PKG-06a）', () => {
-  it('[PKG-06a] 不安全的 --out-dir（repo 內非 .dist-npm、repo 本身或其上層）被拒絕且不刪除原始碼', () => {
-    for (const bad of ['packages', 'packages/game-sdk', '.', '..']) {
-      expect(() => execFileSync(process.execPath, [BUILD_SCRIPT, '--out-dir', bad], { cwd: REPO_ROOT, stdio: 'pipe' }), bad).toThrow(/Refusing to wipe unsafe outDir/);
+  it('[PKG-06a] 不安全的 --out-dir（repo 內非 .dist-npm、`..dist` 這類 repo 內目錄、repo 本身或其上層、符號連結）被拒絕且不刪除原始碼', () => {
+    const run = (outDir: string) => execFileSync(process.execPath, [BUILD_SCRIPT, '--out-dir', outDir], { cwd: REPO_ROOT, stdio: 'pipe' });
+    for (const bad of ['packages', 'packages/game-sdk', '..dist', '.', '..']) {
+      expect(() => run(bad), bad).toThrow(/Refusing to wipe unsafe outDir/);
     }
+    // 符號連結：指向 repo 內原始碼、或指向一般暫存目錄的連結都拒絕（不沿連結清空目標）
+    const tmp = makeTemp('sdk-link-');
+    mkdirSync(join(tmp, 'target'));
+    writeFileSync(join(tmp, 'target', 'keep.txt'), 'keep');
+    symlinkSync(join(REPO_ROOT, 'packages'), join(tmp, 'to-repo'), 'dir');
+    symlinkSync(join(tmp, 'target'), join(tmp, 'to-tmp'), 'dir');
+    for (const link of ['to-repo', 'to-tmp']) expect(() => run(join(tmp, link)), link).toThrow(/Refusing to wipe unsafe outDir/);
+    expect(existsSync(join(tmp, 'target', 'keep.txt'))).toBe(true);
     expect(existsSync(join(REPO_ROOT, 'packages/game-sdk/package.json'))).toBe(true);
     expect(existsSync(join(REPO_ROOT, 'packages/game-build/src/index.ts'))).toBe(true);
+    expect(existsSync(join(REPO_ROOT, '..dist'))).toBe(false);
   });
 
   it('[PKG-06a] 建置映射至 @cxyfer/platform-*、無未解析 workspace:*、並可於外部獨立目錄透過 alias 建置遊戲套件', async () => {
