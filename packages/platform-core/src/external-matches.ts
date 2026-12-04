@@ -122,6 +122,14 @@ export class ExternalMatches {
     return id;
   }
 
+  /** 開局在 `start()` 完成後到房間切入 `playing` 之間的空窗被關房時，退回索引並標記失敗 */
+  async cancelPendingStart(matchId: string): Promise<void> {
+    const row = await this.d.db.selectFrom('external_matches').select(['seats', 'status']).where('id', '=', matchId).executeTakeFirst();
+    if (!row || row.status !== 'playing') return;
+    this.unindex(matchId, JSON.parse(row.seats) as ExternalSeat[]);
+    await this.d.db.updateTable('external_matches').set({ status: 'failed', ended_at: this.d.clock.now() }).where('id', '=', matchId).where('status', '=', 'playing').execute();
+  }
+
   /** 送出簽章的開局通知；2xx 才算接受，逾時、連線失敗與其他回應都算失敗（記錄原因，不含密鑰） */
   private async notify(game: ExternalGame, body: string): Promise<boolean> {
     const ctrl = new AbortController();

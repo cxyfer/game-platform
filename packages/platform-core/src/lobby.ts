@@ -688,7 +688,10 @@ export class Lobby {
       if (e instanceof ExternalError && e.code === 'external-start-failed') throw new LobbyError('external-start-failed');
       throw e;
     }
-    if (this.isClosed(r)) throw new LobbyError('no-room');
+    if (this.isClosed(r)) {
+      await this.d.external.cancelPendingStart(matchId);
+      throw new LobbyError('no-room');
+    }
     r.state = 'playing';
     r.matchId = matchId;
     await this.changed(r);

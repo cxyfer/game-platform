@@ -263,4 +263,19 @@ describe('開局通知期間的互斥（EXT-11）', () => {
     expect(w.lobby.get(room.id)).toBeNull();
     expect(w.external.activeOf(users[0]!.id)).toBeNull();
   });
+
+  it('[EXT-11] 外接開局回傳瞬間關房：cancelPendingStart 退回索引並將該筆標為失敗', async () => {
+    const w = await arenaWorld();
+    const { room, users } = await readyRoom(w);
+    const origStart = w.external.start.bind(w.external);
+    w.external.start = async (init) => {
+      const id = await origStart(init);
+      for (const u of users) await w.lobby.leave(room.id, u.id);
+      return id;
+    };
+    expect(await code(w.lobby.start(room.id, users[0]!.id))).toBe('no-room');
+    expect(w.lobby.get(room.id)).toBeNull();
+    expect(w.external.activeOf(users[0]!.id)).toBeNull();
+    expect(await w.db.selectFrom('external_matches').select('status').execute()).toEqual([{ status: 'failed' }]);
+  });
 });
