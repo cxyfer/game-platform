@@ -522,7 +522,10 @@ export class MatchActor {
    * 套用一批指令，在同一個 transaction 內寫入指令、版本與快照（必要時含結算），
    * commit 之後才更新記憶體並推播（P-MATCH-04、P-NFR-02）。
    */
-  private async commit(batch: Array<{ seat: SeatId; cmd: unknown; source: CommandSource; commandId: string | null; sub: Subscriber | null }>): Promise<Result> {
+  private async commit(
+    batch: Array<{ seat: SeatId; cmd: unknown; source: CommandSource; commandId: string | null; sub: Subscriber | null }>,
+    fromWindow = false,
+  ): Promise<Result> {
     const now = this.deps.clock.now();
     let s = this.s;
     let v = this.version;
@@ -533,7 +536,7 @@ export class MatchActor {
       let cmd = item.cmd;
       let r = this.m.apply(s, item.seat, cmd);
       if (!r.ok) {
-        if (batch.length === 1) return { kind: 'reject', code: r.code, messageKey: r.messageKey, resync: false };
+        if (!fromWindow && batch.length === 1) return { kind: 'reject', code: r.code, messageKey: r.messageKey, resync: false };
         // 緩衝時已驗證過合法性，理論上不會發生；保險起見改用逾時預設動作
         this.deps.log.error('buffered command rejected', { matchId: this.id, seat: item.seat, code: r.code });
         const p = this.m.pending(s).find((x: Pending) => x.seat === item.seat)!;
@@ -578,7 +581,7 @@ export class MatchActor {
     for (const [i, item] of batch.entries()) {
       if (item.commandId) {
         this.dedupe.set(item.commandId, { kind: 'ack', version: rows[i]!.version });
-        if (batch.length > 1) this.reply(item.sub, item.commandId, { kind: 'ack', version: rows[i]!.version });
+        if (fromWindow || batch.length > 1) this.reply(item.sub, item.commandId, { kind: 'ack', version: rows[i]!.version });
       }
     }
     if (outcome) {
@@ -778,7 +781,7 @@ export class MatchActor {
     w.deadlineHandle?.cancel();
     this.window = null;
     const batch = [...w.seats].sort((a, b) => a - b).map((seat) => ({ seat, ...w.subs.get(seat)! }));
-    await this.commit(batch);
+    await this.commit(batch, true);
   }
 
   private scheduleIfPending(seat: SeatId): void {
