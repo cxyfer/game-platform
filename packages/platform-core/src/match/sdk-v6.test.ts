@@ -232,7 +232,8 @@ describe('SDK v6 對局引擎行為', () => {
       policies: {
         normal: {
           level: 'normal',
-          decide: ({ seat, events }) => {
+          decide: ({ view, seat, events }) => {
+            if (view.turn !== seat) return { cmd: null };
             seenEvents.push({ seat, events });
             return { t: 'end' };
           },
@@ -295,8 +296,8 @@ describe('SDK v6 對局引擎行為', () => {
       policies: {
         normal: {
           level: 'normal',
-          decide: ({ seat }): BotDecision<V6Cmd> => {
-            if (seat === 1) return { cmd: null };
+          decide: ({ view, seat }): BotDecision<V6Cmd> => {
+            if (view.turn !== seat) return { cmd: null };
             calls++;
             if (mode === 'delay-then-act') return calls === 1 ? { cmd: null, recheckAfterMs: 6_000 } : { t: 'end' };
             if (mode === 'delay-forever') return { cmd: null, recheckAfterMs: 6_000 };
