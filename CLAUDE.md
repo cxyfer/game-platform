@@ -38,7 +38,7 @@
 - 實測（變更 `harden-login`，2026-12-01）：對既有的 `id` 用 ADDED 新增 54 條帶編號的需求（舊文件遷移的 ID-01～10 系列與 ID-12 系列，含新的 03b、04b～04t、07c、07d、08b、09b～09g、12a、12b），archive 合併正常（`id` 由 4 條變 58 條）；Purpose 先在主 spec 直接改寫，archive 時保留，但 `## Purpose` 與 `## Requirements` 之間的空行被吃掉，手動補回；這個變更也沒有 MODIFIED。
 - 實測（變更 `sdk-v6-hosted-extensions`，2026-12-04）：ADDED 建立新 spec（`bot` 6 條，delta 的 `## Purpose` 被採用）正常；對既有的 `sdk`、`match` 用 ADDED 新增帶編號的需求，archive 合併正常（`sdk` 由 24 條變 35 條、`match` 由 44 條變 53 條，總計 +26 條），`## Purpose` 與 `## Requirements` 之間空行完整保留；這個變更沒有 MODIFIED。
 - 實測（變更 `platform-multi-game-shell`，2026-12-04）：ADDED 建立新 spec（`room` 18 條、`chat` 4 條，delta 的 `## Purpose` 被採用）正常；對既有的 `pkg`、`rate` 用 ADDED 新增帶編號的需求，archive 合併正常（`pkg` 由 5 條變 9 條、`rate` 由 11 條變 14 條，總計 +29 條），`## Purpose` 與 `## Requirements` 之間空行完整保留；這個變更沒有 MODIFIED。
-- 尚未驗證：標題帶編號時 MODIFIED 的比對（到目前為止的變更都沒有 MODIFIED），留到第一個有 MODIFIED 的變更實測，結果補在這裡。
+- 實測（變更 `bot-recheck-attempt`，2026-12-04）：首次使用帶編號標題的 MODIFIED（`SDK-12a`），archive 比對精準就地更新需求本文並附加上新增情境（無重複條目），`sdk` 條數維持 35 條不變，`## Purpose` 與 `## Requirements` 之間空行完整保留（`openspec validate --all --strict` 通過）。
 
 ### 追溯
 
