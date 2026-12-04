@@ -186,32 +186,33 @@ export function Admin() {
         )}
       </Panel>
 
-      <Dialog
-        open={confirmSeason}
-        onClose={() => setConfirmSeason(false)}
-        title={t('admin.nextSeason')}
-        footer={
-          <>
-            <Button onClick={() => setConfirmSeason(false)}>{t('common.cancel')}</Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setConfirmSeason(false);
-                if (!game) return;
-                api<{ season: string }>('POST', '/api/admin/seasons/next', { gameId: game.id }).then((r) => {
-                  toast(t('admin.seasonStarted', { id: r.season }), 'ok');
-                  void api<PublicConfig>('GET', '/api/config').then((c) => setState({ config: c }), () => undefined);
-                  load();
-                }, fail);
-              }}
-            >
-              {t('common.confirm')}
-            </Button>
-          </>
-        }
-      >
-        <p>{t('admin.nextSeasonConfirm')}</p>
-      </Dialog>
+      {game && (
+        <Dialog
+          open={confirmSeason}
+          onClose={() => setConfirmSeason(false)}
+          title={t('admin.nextSeason')}
+          footer={
+            <>
+              <Button onClick={() => setConfirmSeason(false)}>{t('common.cancel')}</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setConfirmSeason(false);
+                  api<{ season: string }>('POST', '/api/admin/seasons/next', { gameId: game.id }).then((r) => {
+                    toast(t('admin.seasonStarted', { id: r.season }), 'ok');
+                    void api<PublicConfig>('GET', '/api/config').then((c) => setState({ config: c }), () => undefined);
+                    load();
+                  }, fail);
+                }}
+              >
+                {t('common.confirm')}
+              </Button>
+            </>
+          }
+        >
+          <p>{t('admin.nextSeasonConfirm')}</p>
+        </Dialog>
+      )}
     </div>
   );
 }

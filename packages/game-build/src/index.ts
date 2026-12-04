@@ -78,6 +78,8 @@ async function buildClient(entry: string, outDir: string): Promise<{ script: str
     logLevel: 'warn',
     mode: 'production',
     plugins: [sharedModulesPlugin(), react()],
+    // 即使在 vitest（NODE_ENV=test）下呼叫 buildGamePackage，也強制以 production JSX runtime（react/jsx-runtime）建置
+    oxc: { jsx: { development: false } },
     define: { 'process.env.NODE_ENV': '"production"' },
     build: {
       outDir,
