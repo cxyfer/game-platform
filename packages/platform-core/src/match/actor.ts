@@ -487,7 +487,7 @@ export class MatchActor {
     const parsed = this.m.commandSchema.safeParse(cmd);
     if (!parsed.success) return { kind: 'reject', code: 'bad-command', messageKey: `${this.gameId}.err.bad-command`, resync: false };
     const w = this.window;
-    if (w && pend.window === 'response' && w.seats.includes(seat)) {
+    if (w && pend.window === 'response' && !pend.optional && w.seats.includes(seat)) {
       if (w.subs.has(seat)) return ERR('already-submitted');
       if (this.m.legal) {
         const key = canonical(parsed.data);
@@ -611,8 +611,11 @@ export class MatchActor {
     if (this.closed || this.status !== 'playing') return;
     const now = this.deps.clock.now();
     const pend: Pending[] = this.m.pending(this.s);
-    const isWindow = pend.length > 0 && pend.every((p) => p.window === 'response');
-    const curGen = `${this.version}:${isWindow ? (pend[0]!.windowId ?? `v${this.version}`) : ''}`;
+    // 僅針對必答座位判斷是否開回應窗口；optional: true 旁聽座位不納入窗口等待、截止時間與逾時（MATCH-39a）
+    const mandatory = pend.filter((p) => !p.optional);
+    const isWindow = mandatory.length > 0 && mandatory.every((p) => p.window === 'response');
+    const wid = isWindow ? (mandatory[0]!.windowId ?? `v${this.version}`) : '';
+    const curGen = `${this.version}:${wid}`;
     for (const [seat, rec] of this.rechecks) {
       if (rec.gen !== curGen || !pend.some((x) => x.seat === seat)) {
         rec.handle.cancel();
@@ -644,8 +647,16 @@ export class MatchActor {
       }
     }
     if (isWindow) {
-      const wid = pend[0]!.windowId ?? `v${this.version}`;
-      if (!this.window || this.window.id !== wid) this.openWindow(wid, pend);
+      if (!this.window || this.window.id !== wid) {
+        this.openWindow(wid, mandatory);
+      } else {
+        for (const p of mandatory) {
+          if (!this.window.subs.has(p.seat) && this.controlledByBot(p.seat)) this.scheduleBot(p.seat, p);
+        }
+      }
+      for (const p of pend) {
+        if (p.optional && this.controlledByBot(p.seat)) this.scheduleBot(p.seat, p);
+      }
       return;
     }
     this.window = null;
@@ -773,7 +784,7 @@ export class MatchActor {
   private scheduleIfPending(seat: SeatId): void {
     const p = this.m.pending(this.s).find((x: Pending) => x.seat === seat);
     if (!p) return;
-    if (this.window && this.window.subs.has(seat)) return;
+    if (this.window && !p.optional && this.window.subs.has(seat)) return;
     this.scheduleBot(seat, p);
   }
 
@@ -1141,7 +1152,7 @@ export class MatchActor {
     const mineQueued = seat !== null && w?.subs.get(seat);
     const pending: PendingPublic[] =
       this.status === 'playing' && seat !== null
-        ? this.m.pending(this.s).filter((p: Pending) => p.seat === seat && !(w && w.subs.has(seat)))
+        ? this.m.pending(this.s).filter((p: Pending) => p.seat === seat && !(w && !p.optional && w.subs.has(seat)))
         : [];
     const { deadlines, banks } = this.deadlines();
     return {

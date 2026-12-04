@@ -202,6 +202,68 @@ describe('SDK v6 對局引擎行為', () => {
     expect(timeouts).toEqual([]);
   });
 
+  it('[MATCH-39a] 回應窗口同時存在必答與 optional: true 座位時，不對選答座位設截止時間、呼叫 onTimeout 或阻塞窗口關閉', async () => {
+    const w = await world();
+    const base = makeV6Module();
+    const timeoutSeats: number[] = [];
+    const withOptionalInWindow: typeof base = {
+      ...base,
+      pending(s) {
+        if (s.done || !s.window) return base.pending(s);
+        return [
+          { seat: 0, kind: 'resp', window: 'response', windowId: `w${s.step}`, timeoutClass: 'response' },
+          { seat: 1, kind: 'resp', window: 'response', windowId: `w${s.step}`, timeoutClass: 'response', optional: true },
+        ];
+      },
+      onTimeout(s, p) {
+        timeoutSeats.push(p.seat);
+        if (p.optional) throw new Error('onTimeout must not be called for optional seat');
+        return base.onTimeout(s, p);
+      },
+    };
+    w.registry.register(withOptionalInWindow, { gameId: V6_ID, policies: {} });
+    const m = await w.matches.create({
+      roomId: 'r-win-opt',
+      gameId: V6_ID,
+      rulesetId: V6_RULESET_DEFAULT,
+      gameOptions: {},
+      seats: humans(2),
+      settings: { timing: 'standard', windowMode: 'standard', ranked: false, spectators: true },
+    });
+    const r0 = new Recorder('u0');
+    const r1 = new Recorder('u1');
+    await m.subscribe(r0);
+    await m.subscribe(r1);
+
+    await m.submit(r0, { commandId: 'open-opt-win', expectedVersion: m.version, payload: { t: 'open' } });
+    // 只對必答座位 0 設截止時間，不對 optional 座位 1 設截止時間，也不呼叫其 onTimeout
+    expect(Object.keys(r0.last('view')!.deadlines)).toEqual(['0']);
+    expect(r1.last('view')!.deadlines[1]).toBeUndefined();
+    expect(timeoutSeats).not.toContain(1);
+
+    // 只有必答座位 0 提交並過最短持續時間後，窗口即關閉（不等待座位 1）；僅有 2 筆指令，無超時提交
+    await m.submit(r0, { commandId: 'r0-ok', expectedVersion: m.version, payload: { t: 'resp', ok: true } });
+    await w.clock.advance(3_000);
+    expect(m.version).toBe(2);
+    expect(timeoutSeats).not.toContain(1);
+    const cmds = await w.db.selectFrom('match_commands').selectAll().where('match_id', '=', m.id).orderBy('version').execute();
+    expect(cmds.map((c) => [c.seat, c.source])).toEqual([
+      [0, 'player'],
+      [0, 'player'],
+    ]);
+
+    // 續開的 w1 若無人提交並超過回應截止時間（8 秒）：windowDeadline 只對必答座位 0 送出逾時，絕不呼叫座位 1 的 onTimeout
+    await w.clock.advance(9_000);
+    expect(m.version).toBe(3);
+    expect(timeoutSeats).not.toContain(1);
+    const afterDeadline = await w.db.selectFrom('match_commands').selectAll().where('match_id', '=', m.id).orderBy('version').execute();
+    expect(afterDeadline.map((c) => [c.seat, c.source])).toEqual([
+      [0, 'player'],
+      [0, 'player'],
+      [0, 'timeout'],
+    ]);
+  });
+
   it('[MATCH-40] 非回應窗口的一般與選答指令進入 apply 前必先通過 commandSchema 驗證', async () => {
     const w = await world();
     const mod = makeV6Module();
