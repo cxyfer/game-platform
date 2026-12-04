@@ -255,8 +255,8 @@ describe('平台前端外殼一般化（ROOM-11 系列、PKG-06b/06c、CHAT-02a�
     const outcome: Outcome = {
       summaryKey: 'catan.end.win',
       seats: [
-        { seat: 0, result: 'win' },
-        { seat: 1, result: 'loss' },
+        { seat: 0, result: 'win', team: 'p0' },
+        { seat: 1, result: 'loss', team: 'p1' },
       ],
       stats: { 0: { vp: 10, settlements: 4 }, 1: { vp: 7, settlements: 2 } },
     };

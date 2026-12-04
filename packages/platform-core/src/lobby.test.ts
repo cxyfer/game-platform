@@ -38,7 +38,7 @@ describe('房間（ROOM）', () => {
       const r = await w.lobby.create(host, casual());
       expect(r.code).toMatch(new RegExp(`^[${INVITE_ALPHABET}]{6}$`));
       expect(r.code).not.toMatch(/[01OIL]/);
-      expect(w.lobby.findByCode(r.code)).toBe(r.id);
+      expect(w.lobby.idByCode(r.code)).toBe(r.id);
     }
   });
 
