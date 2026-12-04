@@ -1,9 +1,9 @@
 import type { RoomState } from '@platform/protocol';
-import { Button, Dialog, Drawer, Toggle, type TableSeat } from '@platform/ui-kit';
+import { Button, Dialog, Drawer, Spinner, Toggle, type TableSeat } from '@platform/ui-kit';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChatPanel } from '../components/ChatPanel';
 import { ResultsDialog } from '../components/ResultsDialog';
-import { GAME_CLIENTS, legalCommands, preloadGame, rulesFor } from '../games';
+import { GAME_CLIENTS, hasGameStyles, legalCommands, mountGameStyles, preloadGame, rulesFor, unmountGameStyles } from '../games';
 import { useLocale, useT } from '../i18n';
 import { realtime } from '../lib/realtime';
 import { navigate } from '../lib/router';
@@ -22,8 +22,22 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
   const [seenChat, setSeenChat] = useState(0);
   const suspend = useStore((s) => (s.suspend?.matchId === match.matchId ? s.suspend : null));
   const client = GAME_CLIENTS[match.gameId];
+  const [styledGameId, setStyledGameId] = useState<string | null>(null);
+  const stylesReady = !hasGameStyles(match.gameId) || styledGameId === match.gameId;
   useEffect(() => {
     void preloadGame(match.gameId);
+  }, [match.gameId]);
+  useEffect(() => {
+    if (!hasGameStyles(match.gameId)) return;
+    let active = true;
+    void mountGameStyles(match.gameId).then(() => {
+      if (active) setStyledGameId(match.gameId);
+    });
+    return () => {
+      active = false;
+      setStyledGameId(null);
+      unmountGameStyles(match.gameId);
+    };
   }, [match.gameId]);
   // 用開局時的規則版本（P-MATCH-06）；前端沒有那個版本就不提供操作，由代打處理逾時
   const rulesModule = rulesFor(match.gameId, match.rulesVersion);
@@ -54,6 +68,7 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
   const tt = useCallback((k: string, p?: Record<string, string | number>) => t(k, p), [t]);
 
   if (!client) return <p>{match.gameId}</p>;
+  if (!stylesReady) return <Spinner label={t('common.loading')} />;
   const Table = client.Table;
   const summary = client.summary?.(match.view, tt);
   const seated = seat !== null && match.status === 'playing';
@@ -78,7 +93,7 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
           {conn !== 'open' && <span className="uk-badge uk-badge--danger">{t(`conn.${conn}`)}</span>}
         </div>
         <div className="match__tools">
-          {seated && (
+          {seated && client.supportsAutopass && (
             <span title={t('match.autopassHint')}>
               <Toggle checked={match.autopass} onChange={(on) => realtime.send({ type: 'match.autopass', matchId: match.matchId, on })} label={t('match.autopass')} />
             </span>
@@ -157,7 +172,7 @@ export function MatchView({ room, match, end, onDismissEnd }: { room: RoomState;
       </div>
 
       <Drawer open={chat} onClose={() => setChat(false)} title={t('chat.title')}>
-        <ChatPanel roomId={room.id} matchId={match.matchId} />
+        <ChatPanel roomId={room.id} matchId={match.matchId} gameId={match.gameId} />
       </Drawer>
       <Dialog open={rules} onClose={() => setRules(false)} title={t('match.rules')} wide>
         <client.RulesHelp locale={locale} t={tt} />

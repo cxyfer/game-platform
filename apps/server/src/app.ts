@@ -149,7 +149,6 @@ function gameHeadTags(games: LoadedGame[]): string {
   return [
     `<script type="application/json" id="platform-games">${json}</script>`,
     ...list.map((g) => `<link rel="modulepreload" href="${g.script}">`),
-    ...list.flatMap((g) => g.styles.map((s) => `<link rel="stylesheet" href="${s}">`)),
   ].join('');
 }
 
@@ -222,7 +221,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
 
   for (const g of registry.list()) {
     const families = [...new Set(g.rulesets.filter((r) => r.rankedEligible).map((r) => r.family))];
-    await ensureSeason(db, g.id, families, clock.now());
+    if (families.length) await ensureSeason(db, g.id, families, clock.now());
   }
 
   // 重啟恢復（D-PLAT-10）：先恢復對局，再把它們的房間重建回來
@@ -517,6 +516,8 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   // ─── 設定與身分 ───
 
   app.get('/api/config', async (c) => {
+    const activeSeasons = await db.selectFrom('seasons').select(['game_id', 'id', 'name']).where('active', '=', 1).execute();
+    const seasonByGame = new Map(activeSeasons.map((s) => [s.game_id, { id: s.id, name: s.name }]));
     const cfg: PublicConfig = {
       platform: { name: env.PLATFORM_NAME },
       oauth: { google: !!oauth.google, discord: !!oauth.discord },
@@ -524,16 +525,26 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
       games: registry.list().map((g) => ({
         id: g.id,
         rulesVersion: g.rulesVersion,
-        rulesets: g.rulesets.map((r) => ({ id: r.id, family: r.family, nameKey: r.nameKey, seats: r.seats, rankedEligible: r.rankedEligible })),
+        rulesets: g.rulesets.map((r) => ({
+          id: r.id,
+          family: r.family,
+          nameKey: r.nameKey,
+          seats: r.seats,
+          rankedEligible: r.rankedEligible,
+          ...(r.groupKey !== undefined ? { groupKey: r.groupKey } : {}),
+          ...(r.quickMatchEligible !== undefined ? { quickMatchEligible: r.quickMatchEligible } : {}),
+          ...(r.botLevels !== undefined ? { botLevels: [...r.botLevels] } : {}),
+          ...(r.defaultTiming !== undefined ? { defaultTiming: r.defaultTiming } : {}),
+          ...(r.timeBankMs !== undefined ? { timeBankMs: r.timeBankMs } : {}),
+        })),
         playerFields: publicPlayerFields(g),
         statKeys: publicStatKeys(g),
+        season: g.rulesets.some((r) => r.rankedEligible) ? (seasonByGame.get(g.id) ?? null) : null,
+        ...(g.quickPhrases !== undefined ? { quickPhrases: [...g.quickPhrases] } : {}),
         // 外接遊戲沒有前端 bundle：玩家頁面網址與自帶的字串由這裡交給前端；開局通知網址與密鑰不外洩
         external: registry.current(g.id)?.external ? { playUrl: registry.current(g.id)!.external!.descriptor.playUrl, messages: registry.current(g.id)!.external!.descriptor.messages } : null,
       })),
-      season: null,
     };
-    const s = await db.selectFrom('seasons').select(['id', 'name']).where('active', '=', 1).executeTakeFirst();
-    cfg.season = s ?? null;
     return c.json(cfg);
   });
 
@@ -822,7 +833,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   });
 
   app.get('/api/leaderboard', async (c) => {
-    const gameId = c.req.query('gameId') ?? registry.list()[0]?.id ?? '';
+    const gameId = c.req.query('gameId') ?? registry.list().find((g) => g.rulesets.some((r) => r.rankedEligible))?.id ?? '';
     const game = registry.current(gameId);
     if (!game) throw new HttpError(404, 'not-found');
     const families = [...new Set(game.module.rulesets.filter((r) => r.rankedEligible).map((r) => r.family))];
@@ -906,7 +917,9 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.post('/api/admin/seasons/next', async (c) => {
     const admin = needAdmin(c);
     const { gameId } = await body(c, z.strictObject({ gameId: z.string().min(1).max(32) }));
-    if (!registry.current(gameId)) throw new HttpError(404, 'not-found');
+    const g = registry.current(gameId);
+    if (!g) throw new HttpError(404, 'not-found');
+    if (!g.module.rulesets.some((r) => r.rankedEligible)) throw new HttpError(400, 'ranked-ruleset');
     return c.json({ ok: true, season: await nextSeason(db, gameId, clock.now(), admin.id) });
   });
 

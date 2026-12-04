@@ -163,7 +163,7 @@ describe('平台提供遊戲套件（D-PLAT-32、D-PLAT-34）', () => {
       const json = html.match(/<script type="application\/json" id="platform-games">(.*?)<\/script>/)?.[1];
       expect(JSON.parse(json!)).toEqual([{ id: 'toy', version: '1.2.3', script: '/games/toy/client-abc.js', styles: ['/games/toy/client-abc.css'] }]);
       expect(html).toContain('<link rel="modulepreload" href="/games/toy/client-abc.js">');
-      expect(html).toContain('<link rel="stylesheet" href="/games/toy/client-abc.css"></head>');
+      expect(html).not.toContain('<link rel="stylesheet"');
     }
 
     const js = await fetch(`${base}/games/toy/client-abc.js`);
@@ -487,5 +487,98 @@ describe('SDK v6 模組與規則組載入檢核', () => {
     });
     const skipped = Object.fromEntries(lines.filter((l) => l.msg === 'game package skipped').map((l) => [String(l.data?.dir).split(/[\\/]/).pop(), String(l.data?.error)]));
     expect(Object.keys(skipped).sort()).toEqual(Object.keys(badCases).sort());
+  });
+
+  it('[CHAT-02a] 檢查模組 quickPhrases 宣告（非空、無重複、長度 ≤ 32）', async () => {
+    const dir = tmp();
+    const withPhrases = (name: string, patch: string) =>
+      TOY_SERVER.replace("id: 'toy'", `id: '${name}'`)
+        .replace("gameId: 'toy'", `gameId: '${name}'`)
+        .replace('rulesVersion: \'1\',', `rulesVersion: '1', ${patch},`);
+    writePackage({ dir, name: 'okp', manifest: { id: 'okp' }, server: withPhrases('okp', "quickPhrases: ['trade', 'robber']") });
+    const bad: Record<string, string> = {
+      emptyp: withPhrases('emptyp', 'quickPhrases: []'),
+      dupp: withPhrases('dupp', "quickPhrases: ['a', 'a']"),
+      blankp: withPhrases('blankp', "quickPhrases: ['']"),
+      longp: withPhrases('longp', `quickPhrases: ['${'x'.repeat(33)}']`),
+    };
+    for (const [name, server] of Object.entries(bad)) writePackage({ dir, name, manifest: { id: name }, server });
+    const { log, lines } = recordingLogger();
+    const games = await loadGames({ gamesDir: dir, production: true }, log);
+    expect(games.map((g) => g.id)).toEqual(['okp']);
+    expect(games[0]!.entry.modules[0]!.module.quickPhrases).toEqual(['trade', 'robber']);
+    const skipped = Object.fromEntries(lines.filter((l) => l.msg === 'game package skipped').map((l) => [String(l.data?.dir).split(/[\\/]/).pop(), String(l.data?.error)]));
+    expect(Object.keys(skipped).sort()).toEqual(Object.keys(bad).sort());
+  });
+});
+
+describe('[PKG-06][RATE-03a][RATE-03b][RATE-03c] 多遊戲外殼：樣式不預載、賽季依遊戲隔離與公開設定透傳', () => {
+  it('[PKG-06][RATE-03a][RATE-03b][RATE-03c][CHAT-02a] 只為可計分遊戲建賽季、/api/config 分別回報、/api/leaderboard 與換季端點隔離純休閒遊戲', async () => {
+    const games = tmp();
+    writePackage({
+      dir: games,
+      name: 'casualg',
+      manifest: { id: 'casualg' },
+      server: TOY_SERVER.replace("id: 'toy'", "id: 'casualg'")
+        .replace("gameId: 'toy'", "gameId: 'casualg'")
+        .replace("rankedEligible: false }", "rankedEligible: false, groupKey: 'casualg.base', quickMatchEligible: false, botLevels: ['easy'], defaultTiming: 'untimed' }"),
+    });
+    writePackage({
+      dir: games,
+      name: 'rankedg',
+      manifest: { id: 'rankedg' },
+      server: TOY_SERVER.replace("id: 'toy'", "id: 'rankedg'")
+        .replace("gameId: 'toy'", "gameId: 'rankedg'")
+        .replace("rulesVersion: '1',", "rulesVersion: '1', quickPhrases: ['trade'],")
+        .replace("rankedEligible: false }", "rankedEligible: true, groupKey: 'rankedg.base', botLevels: ['easy', 'normal'], defaultTiming: 'standard', timeBankMs: 90000 }"),
+    });
+    const web = tmp();
+    writeFileSync(join(web, 'index.html'), '<!doctype html><html><head><title>t</title></head><body></body></html>');
+
+    const config = loadConfig({ NODE_ENV: 'test', DATABASE_URL: 'sqlite::memory:', PUBLIC_ORIGIN: ORIGIN, BOT_WORKERS: '0', WEB_DIST: web, GAMES_DIR: games });
+    const server = await createPlatformServer({ config, log: silentLogger, mailer: null });
+    servers.push(server);
+    const base = `http://127.0.0.1:${await server.listen(0, '127.0.0.1')}`;
+
+    const html = await (await fetch(base + '/')).text();
+    expect(html).not.toContain('<link rel="stylesheet"');
+
+    // [RATE-03a] 全休閒遊戲 casualg 不會產生賽季列
+    const seasonRows = await server.ctx.db.selectFrom('seasons').selectAll().execute();
+    expect(seasonRows.map((s) => s.game_id)).toEqual(['rankedg']);
+
+    // [RATE-03b] /api/config 依各遊戲回傳各自 season 與 ruleset 擴充欄位
+    const cfg = (await (await fetch(`${base}/api/config`)).json()) as {
+      games: Array<{
+        id: string;
+        season: { id: string; name: string } | null;
+        quickPhrases?: string[];
+        rulesets: Array<{ groupKey?: string; quickMatchEligible?: boolean; botLevels?: string[]; defaultTiming?: string; timeBankMs?: number }>;
+      }>;
+    };
+    const cg = cfg.games.find((g) => g.id === 'casualg')!;
+    const rg = cfg.games.find((g) => g.id === 'rankedg')!;
+    expect(cg.season).toBeNull();
+    expect(cg.rulesets[0]).toMatchObject({ groupKey: 'casualg.base', quickMatchEligible: false, botLevels: ['easy'], defaultTiming: 'untimed' });
+    expect(rg.season).toEqual({ id: 'rankedg:s1', name: 'S1' });
+    expect(rg.quickPhrases).toEqual(['trade']);
+    expect(rg.rulesets[0]).toMatchObject({ groupKey: 'rankedg.base', botLevels: ['easy', 'normal'], defaultTiming: 'standard', timeBankMs: 90_000 });
+
+    // [RATE-03c] 排行榜對純休閒遊戲回 404，省略 gameId 時跳過純休閒遊戲
+    expect((await fetch(`${base}/api/leaderboard?gameId=casualg`)).status).toBe(404);
+    expect((await fetch(`${base}/api/leaderboard`)).status).toBe(200);
+
+    // [RATE-03c] 管理員對純休閒遊戲換季被拒絕
+    const adminRes = await fetch(`${base}/api/session`, { method: 'POST', headers: { origin: ORIGIN } });
+    const cookie = adminRes.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    const adminUser = ((await adminRes.json()) as { user: { id: string } }).user;
+    await server.ctx.db.updateTable('users').set({ role: 'admin' }).where('id', '=', adminUser.id).execute();
+    const nextRes = await fetch(`${base}/api/admin/seasons/next`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ gameId: 'casualg' }),
+    });
+    expect(nextRes.status).toBe(400);
+    expect((await nextRes.json()) as { error: string }).toMatchObject({ error: 'ranked-ruleset' });
   });
 });

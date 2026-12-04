@@ -3,6 +3,10 @@ import { useCallback } from 'react';
 import { useStore } from '../state/store';
 import { TABLES } from './tables';
 
+export function hasTranslation(locale: Locale, key: string): boolean {
+  return TABLES[locale][key] !== undefined || TABLES['zh-TW'][key] !== undefined;
+}
+
 export function translate(locale: Locale, key: string, params?: Record<string, string | number>): string {
   const text = TABLES[locale][key] ?? TABLES['zh-TW'][key];
   if (text === undefined) {

@@ -19,6 +19,7 @@ export function useLocation(): { path: string; search: URLSearchParams } {
       return () => subs.delete(f);
     },
     () => location.pathname + location.search,
+    () => location.pathname + location.search,
   );
   const u = new URL(href, location.origin);
   return { path: u.pathname, search: u.searchParams };

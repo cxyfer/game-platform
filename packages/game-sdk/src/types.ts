@@ -179,6 +179,8 @@ export interface GameModule<S, C, V, E> {
    * `substitute`（補位續玩）是保留的名稱，宣告它的遊戲在載入時被拒絕（SDK-09a）。
    */
   resume?: ResumeLevel;
+  /** 選用：遊戲專屬聊天快捷短語鍵（CHAT-02a）；未宣告時由平台通用短語清單負責 */
+  quickPhrases?: readonly string[];
   commandSchema: ZodType<C>;
 
   /**

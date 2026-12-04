@@ -285,15 +285,29 @@ export interface PublicConfig {
   games: Array<{
     id: string;
     rulesVersion: string;
-    rulesets: Array<{ id: string; family: string; nameKey: string; seats: { min: number; max: number }; rankedEligible: boolean }>;
+    rulesets: Array<{
+      id: string;
+      family: string;
+      nameKey: string;
+      seats: { min: number; max: number };
+      rankedEligible: boolean;
+      groupKey?: string;
+      quickMatchEligible?: boolean;
+      botLevels?: Array<(typeof BOT_LEVELS)[number]>;
+      defaultTiming?: (typeof TIMING_PRESETS)[number];
+      timeBankMs?: number;
+    }>;
     /** 遊戲宣告的玩家資料欄位（SDK-06）；沒有宣告就是空陣列 */
     playerFields: Array<{ key: string; options: string[]; labelKey: string; hintKey: string }>;
     /** 遊戲宣告的統計鍵（SDK-07）；沒有宣告就是空陣列 */
     statKeys: Array<{ key: string; kind: 'category' | 'number'; labelKey: string }>;
+    /** 該遊戲進行中的賽季（RATE-03b）；無積分局或未開季時為 null */
+    season: { id: string; name: string } | null;
+    /** 選用：遊戲專屬快捷短語鍵（CHAT-02a） */
+    quickPhrases?: string[];
     /** 外接遊戲（EXT-01）：玩家頁面網址與自帶的繁中、英文字串；託管遊戲是 null */
     external: { playUrl: string; messages: { 'zh-TW': Record<string, string>; en: Record<string, string> } } | null;
   }>;
-  season: { id: string; name: string } | null;
 }
 
 export interface MeResponse {

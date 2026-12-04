@@ -90,7 +90,7 @@ export class ExternalMatches {
    * 開局（EXT-04、EXT-04a）：先記下對局（狀態 starting），再通知遊戲伺服器。
    * 通知在資料庫交易之外：不能在任何交易或結算鎖裡呼叫外部服務。失敗就標記 failed 並丟出 `external-start-failed`。
    */
-  async start(init: { roomId: string; gameId: string; rulesetId: string; gameOptions: unknown; seats: Array<{ userId: string; name: string }> }): Promise<string> {
+  async start(init: { roomId: string; gameId: string; rulesetId: string; gameOptions: unknown; seats: Array<{ userId: string; name: string }>; canCommit?: () => boolean }): Promise<string> {
     const game = this.gameOf(init.gameId);
     if (!game) throw new ExternalError('match-not-found', 404);
     const now = this.d.clock.now();
@@ -109,9 +109,25 @@ export class ExternalMatches {
       await this.d.db.updateTable('external_matches').set({ status: 'failed', ended_at: this.d.clock.now() }).where('id', '=', id).execute();
       throw new ExternalError('external-start-failed', 502);
     }
+    if (init.canCommit && !init.canCommit()) {
+      await this.d.db.updateTable('external_matches').set({ status: 'failed', ended_at: this.d.clock.now() }).where('id', '=', id).execute();
+      throw new ExternalError('room-closed', 409);
+    }
     await this.d.db.updateTable('external_matches').set({ status: 'playing' }).where('id', '=', id).where('status', '=', 'starting').execute();
+    if (init.canCommit && !init.canCommit()) {
+      await this.d.db.updateTable('external_matches').set({ status: 'failed', ended_at: this.d.clock.now() }).where('id', '=', id).execute();
+      throw new ExternalError('room-closed', 409);
+    }
     this.index(id, init.roomId, seats);
     return id;
+  }
+
+  /** 開局在 `start()` 完成後到房間切入 `playing` 之間的空窗被關房時，退回索引並標記失敗 */
+  async cancelPendingStart(matchId: string): Promise<void> {
+    const row = await this.d.db.selectFrom('external_matches').select(['seats', 'status']).where('id', '=', matchId).executeTakeFirst();
+    if (!row || row.status !== 'playing') return;
+    this.unindex(matchId, JSON.parse(row.seats) as ExternalSeat[]);
+    await this.d.db.updateTable('external_matches').set({ status: 'failed', ended_at: this.d.clock.now() }).where('id', '=', matchId).where('status', '=', 'playing').execute();
   }
 
   /** 送出簽章的開局通知；2xx 才算接受，逾時、連線失敗與其他回應都算失敗（記錄原因，不含密鑰） */

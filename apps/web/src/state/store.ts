@@ -105,6 +105,7 @@ export function useStore<T>(sel: (s: AppState) => T): T {
       return () => subs.delete(f);
     },
     () => sel(state),
+    () => sel(state),
   );
 }
 

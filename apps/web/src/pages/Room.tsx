@@ -3,7 +3,7 @@ import { Badge, Button, Dialog, Drawer, Panel, Spinner } from '@platform/ui-kit'
 import { useEffect, useRef, useState } from 'react';
 import { ChatPanel } from '../components/ChatPanel';
 import { PlayerFieldsForm } from '../components/PlayerFieldsForm';
-import { RoomSettingsForm } from '../components/RoomSettingsForm';
+import { allowedBotLevels, RoomSettingsForm } from '../components/RoomSettingsForm';
 import { preloadGame } from '../games';
 import { useT } from '../i18n';
 import { realtime } from '../lib/realtime';
@@ -198,12 +198,12 @@ function WaitingRoom({ room }: { room: RoomState }) {
         </Panel>
 
         <Panel title={t('chat.title')} className="room__chat only-desktop">
-          <ChatPanel roomId={room.id} />
+          <ChatPanel roomId={room.id} gameId={room.settings.gameId} />
         </Panel>
       </div>
 
       <Drawer open={chat} onClose={() => setChat(false)} title={t('chat.title')} side="bottom">
-        <ChatPanel roomId={room.id} />
+        <ChatPanel roomId={room.id} gameId={room.settings.gameId} />
       </Drawer>
     </div>
   );
@@ -225,7 +225,10 @@ function SeatRow({
   send: (m: Parameters<typeof realtime.send>[0]) => void;
 }) {
   const t = useT();
-  const external = useStore((st) => !!st.config?.games.find((g) => g.id === room.settings.gameId)?.external);
+  const config = useStore((st) => st.config);
+  const game = config?.games.find((g) => g.id === room.settings.gameId);
+  const external = !!game?.external;
+  const allowedBots = allowedBotLevels(game?.rulesets.find((r) => r.id === room.settings.rulesetId));
   const [botMenu, setBotMenu] = useState(false);
   const waiting = room.state === 'waiting';
   // 續玩房（MATCH-36）：座位保留給原本的使用者；設定、電腦與踢人都鎖住
@@ -287,7 +290,7 @@ function SeatRow({
       {botMenu && (
         <Dialog open onClose={() => setBotMenu(false)} title={t('room.addBot')}>
           <div className="row">
-            {(['easy', 'normal', 'hard'] as const).map((lv) => (
+            {allowedBots.map((lv) => (
               <Button
                 key={lv}
                 onClick={() => {

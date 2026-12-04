@@ -1,4 +1,4 @@
-import type { BotLevel, SeatAttributes } from '@platform/game-sdk';
+import { resolveBotLevel, type BotLevel, type SeatAttributes } from '@platform/game-sdk';
 import type { RoomSeatState, RoomSettings, RoomState, RoomSummary, ServerMsg, UserPublic } from '@platform/protocol';
 import { QUICK_PHRASES, roomSettings } from '@platform/protocol';
 import type { PlayerAttributes } from './attributes';
@@ -42,6 +42,8 @@ class Room {
   matchId: string | null = null;
   lastMatchId: string | null = null;
   idleSince: number | null = null;
+  /** 每次 `r.settings` 套用變更時遞增，讓跨 `await` 的並行 `updateSettings` 能基於最新設定重算而不互相覆寫 */
+  settingsEpoch = 0;
   /** 續玩房（MATCH-36）：要續玩的暫存對局與保留給原使用者的座位；開始續玩之後清掉 */
   resume: { matchId: string; reserved: Array<{ seat: number; userId: string; name: string }> } | null = null;
   constructor(
@@ -183,20 +185,36 @@ export class Lobby {
     // 積分局必須計時（MATCH-18）：不計時的對局可以被無限拖延
     if (s.ranked && s.timing === 'untimed') throw new LobbyError('ranked-untimed');
     if (s.seats < ruleset.seats.min || s.seats > ruleset.seats.max) throw new LobbyError('bad-seat-count');
+    if (s.ranked) {
+      if (!ruleset.rankedEligible) throw new LobbyError('ranked-ruleset');
+      const opts = ruleset.options.safeParse({});
+      if (!opts.success) throw new LobbyError('bad-game-options');
+      // 積分局設定鎖定：標準窗口、不補電腦、遊戲選項用規則組預設值（P-ROOM-06、P-MATCH-16、ROOM-11f）
+      return { ...s, windowMode: 'standard', botFill: null, gameOptions: opts.data as Record<string, unknown> };
+    }
+    if (s.botFill && ruleset.botLevels && !ruleset.botLevels.includes(s.botFill)) throw new LobbyError('bad-bot-level');
     const opts = ruleset.options.safeParse(s.gameOptions);
     if (!opts.success) throw new LobbyError('bad-game-options');
-    if (s.ranked) {
-      // 積分局設定鎖定：標準窗口、不補電腦、遊戲選項用預設值（P-ROOM-06、P-MATCH-16、D-PLAT-03）
-      return { ...s, windowMode: 'standard', botFill: null, gameOptions: {} };
-    }
     return { ...s, gameOptions: opts.data as Record<string, unknown> };
   }
 
   // ─── 房間操作 ───
 
+  /** 積分局資格（ROOM-06）：規則組可計分，且在進行中賽季的核可清單內；建房、改設定與排隊都用同一個檢查 */
+  async ensureRankedApproved(gameId: string, rulesetId: string): Promise<void> {
+    const ruleset = this.d.registry.ruleset(gameId, rulesetId);
+    if (!ruleset?.rankedEligible) throw new LobbyError('ranked-ruleset');
+    const season = await activeSeason(this.d.db, gameId);
+    const approved: string[] = season ? JSON.parse(season.approved) : [];
+    if (!approved.includes(ruleset.family)) throw new LobbyError('ranked-ruleset');
+  }
+
   async create(host: UserPublic, settings: RoomSettings, opts: { quick?: boolean } = {}): Promise<Room> {
     const s = this.validate(settings);
-    if (s.ranked && !opts.quick && !(await this.d.identity.isVerifiedMember(host.id))) throw new LobbyError('ranked-requires-member');
+    if (s.ranked && !opts.quick) {
+      if (!(await this.d.identity.isVerifiedMember(host.id))) throw new LobbyError('ranked-requires-member');
+      await this.ensureRankedApproved(s.gameId, s.rulesetId);
+    }
     const r = new Room(host.id, s, !!opts.quick);
     while (this.byCode.has(r.code)) r.code = inviteCode();
     this.rooms.set(r.id, r);
@@ -224,10 +242,30 @@ export class Lobby {
     if (as === 'player' && r.state === 'waiting' && r.seatOf(user.id) < 0) {
       // 續玩房只能坐保留給自己的座位（MATCH-36）
       const free = r.resume ? (r.resume.reserved.find((x) => x.userId === user.id)?.seat ?? -1) : r.seats.findIndex((s) => !s.userId && !s.bot);
-      if (free >= 0 && !r.seats[free]!.userId && !r.seats[free]!.bot && !this.inMatch(user.id)) this.seatUser(r, user.id, free);
+      if (free >= 0 && !r.seats[free]!.userId && !r.seats[free]!.bot && !this.starting.has(r.id) && !this.inMatch(user.id) && (!r.settings.ranked || user.kind === 'member')) {
+        this.seatUser(r, user.id, free);
+        if (r.settings.ranked) this.recheckRankedSeat(r, user.id);
+      }
     }
     this.broadcast(r);
     return this.stateOf(r);
+  }
+
+  /**
+   * 積分等待房的自動入座只能同步檢查 `kind`；背景補查帳號是否真的通過驗證（ROOM-06），
+   * 沒有通過（例如舊版留下的未驗證密碼帳號）就把座位讓出來。開局時 `startReserved` 仍會嚴格阻擋
+   */
+  private recheckRankedSeat(r: Room, userId: string): void {
+    void this.d.identity.isVerifiedMember(userId).then(
+      (ok) => {
+        if (ok || r.state !== 'waiting' || !r.settings.ranked) return;
+        const cur = r.seatOf(userId);
+        if (cur < 0) return;
+        r.seats[cur] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+        void this.changed(r).catch(() => undefined);
+      },
+      () => undefined,
+    );
   }
 
   /** 連線關閉時，把這個連線從所有房間移除（不等於離開房間） */
@@ -279,7 +317,14 @@ export class Lobby {
 
   async sit(roomId: string, userId: string, seat: number): Promise<void> {
     const r = this.mustWaiting(roomId);
-    if (!r.members.has(userId)) throw new LobbyError('not-in-room');
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
+    const mem = r.members.get(userId);
+    if (!mem) throw new LobbyError('not-in-room');
+    if (r.settings.ranked && !(await this.d.identity.isVerifiedMember(userId))) throw new LobbyError('ranked-requires-member');
+    if (this.isClosed(r)) throw new LobbyError('no-room');
+    if (r.state !== 'waiting') throw new LobbyError('room-not-waiting');
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
+    if (r.members.get(userId) !== mem) throw new LobbyError('not-in-room');
     if (seat < 0 || seat >= r.seats.length) throw new LobbyError('bad-seat');
     const s = r.seats[seat]!;
     if (r.resume && !r.resume.reserved.some((x) => x.userId === userId && x.seat === seat)) throw new LobbyError('seat-reserved');
@@ -292,6 +337,7 @@ export class Lobby {
 
   async stand(roomId: string, userId: string): Promise<void> {
     const r = this.mustWaiting(roomId);
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
     const seat = r.seatOf(userId);
     if (seat >= 0) r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0 };
     await this.changed(r);
@@ -299,6 +345,7 @@ export class Lobby {
 
   async ready(roomId: string, userId: string, ready: boolean): Promise<void> {
     const r = this.mustWaiting(roomId);
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
     const seat = r.seatOf(userId);
     if (seat < 0) throw new LobbyError('not-seated');
     r.seats[seat]!.ready = ready;
@@ -308,17 +355,73 @@ export class Lobby {
   /** 開始前房主可以改設定；任何設定變更都會取消所有人的準備狀態（P-ROOM-03） */
   async updateSettings(roomId: string, userId: string, patch: Partial<RoomSettings>): Promise<void> {
     const r = this.mustWaiting(roomId);
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
     this.mustHost(r, userId);
     if (r.resume) throw new LobbyError('resume-locked');
     if (patch.ranked && !r.settings.ranked && !(await this.d.identity.isVerifiedMember(userId))) throw new LobbyError('ranked-requires-member');
-    const next = this.validate({ ...r.settings, ...patch });
+    if (this.starting.has(r.id) || r.state !== 'waiting') throw new LobbyError(this.starting.has(r.id) ? 'start-in-progress' : 'room-not-waiting');
+    this.mustHost(r, userId);
+    const computeNext = () => {
+      const nextGameId = patch.gameId ?? r.settings.gameId;
+      const nextRulesetId = patch.rulesetId ?? r.settings.rulesetId;
+      const targetRuleset = this.d.registry.ruleset(nextGameId, nextRulesetId);
+      const adjustedPatch = { ...patch };
+      // 切換規則組且未顯式指定 botFill 時，將不再允許的補位電腦等級降級至規則組允許的等級（ROOM-11c）
+      if (
+        patch.rulesetId &&
+        patch.rulesetId !== r.settings.rulesetId &&
+        patch.botFill === undefined &&
+        r.settings.botFill &&
+        targetRuleset?.botLevels &&
+        !targetRuleset.botLevels.includes(r.settings.botFill)
+      ) {
+        adjustedPatch.botFill = resolveBotLevel(r.settings.botFill, targetRuleset.botLevels);
+      }
+      return { targetRuleset, next: this.validate({ ...r.settings, ...adjustedPatch }) };
+    };
+    const verified = new Set<string>();
+    let { targetRuleset, next } = computeNext();
+    let baseEpoch = r.settingsEpoch;
+    let checkedApprovedKey = '';
+    for (;;) {
+      if (this.starting.has(r.id) || r.state !== 'waiting') throw new LobbyError(this.starting.has(r.id) ? 'start-in-progress' : 'room-not-waiting');
+      this.mustHost(r, userId);
+      if (baseEpoch !== r.settingsEpoch) {
+        ({ targetRuleset, next } = computeNext());
+        baseEpoch = r.settingsEpoch;
+      }
+      if (!next.ranked) break;
+      const key = `${next.gameId}|${next.rulesetId}`;
+      if (checkedApprovedKey !== key) {
+        // 積分局：規則組必須在進行中賽季的核可清單內（ROOM-06）
+        await this.ensureRankedApproved(next.gameId, next.rulesetId);
+        checkedApprovedKey = key;
+        continue;
+      }
+      const pending = r.seats.flatMap((s) => (s.userId && !verified.has(s.userId) ? [s.userId] : []));
+      if (!pending.length) break;
+      for (const u of pending) {
+        if (!(await this.d.identity.isVerifiedMember(u))) throw new LobbyError('ranked-requires-member');
+        verified.add(u);
+      }
+    }
     if (next.seats < r.seats.filter((s) => s.userId || s.bot).length) {
       // 縮減座位時不能把已入座的人擠掉
       const lost = r.seats.slice(next.seats).some((s) => s.userId || s.bot);
       if (lost) throw new LobbyError('seats-occupied');
     }
-    if (next.ranked) for (const s of r.seats) s.bot = null;
+    if (next.ranked) {
+      for (const s of r.seats) s.bot = null;
+    } else if (targetRuleset?.botLevels) {
+      // 切換規則組後同步清除或降級已入座但不被允許的電腦等級（ROOM-11c）
+      for (const s of r.seats) {
+        if (s.bot && !targetRuleset.botLevels.includes(s.bot)) {
+          s.bot = resolveBotLevel(s.bot, targetRuleset.botLevels);
+        }
+      }
+    }
     r.settings = next;
+    r.settingsEpoch++;
     r.resize(next.seats);
     r.unreadyAll();
     await this.changed(r);
@@ -327,6 +430,7 @@ export class Lobby {
   /** 開始前房主可以踢人；被踢的人 10 分鐘內不能再加入同一房（P-ROOM-05） */
   async kick(roomId: string, hostId: string, userId: string): Promise<void> {
     const r = this.mustWaiting(roomId);
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
     this.mustHost(r, hostId);
     if (r.resume) throw new LobbyError('resume-locked');
     if (userId === hostId) throw new LobbyError('cannot-kick-self');
@@ -349,10 +453,13 @@ export class Lobby {
 
   async setBot(roomId: string, hostId: string, seat: number, level: BotLevel | null): Promise<void> {
     const r = this.mustWaiting(roomId);
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
     this.mustHost(r, hostId);
     if (r.resume) throw new LobbyError('resume-locked');
     if (r.settings.ranked && level) throw new LobbyError('ranked-no-bots');
     if (level && this.d.registry.current(r.settings.gameId)?.external) throw new LobbyError('external-no-bots');
+    const ruleset = this.d.registry.ruleset(r.settings.gameId, r.settings.rulesetId);
+    if (level && ruleset?.botLevels && !ruleset.botLevels.includes(level)) throw new LobbyError('bad-bot-level');
     const s = r.seats[seat];
     if (!s) throw new LobbyError('bad-seat');
     if (s.userId) throw new LobbyError('seat-taken');
@@ -413,35 +520,50 @@ export class Lobby {
 
   /** `start` 通過檢查並預約之後的部分：積分資格、建立對局或通知遊戲伺服器 */
   private async startReserved(r: Room, g: NonNullable<ReturnType<GameRegistry['current']>>, ruleset: { rankedEligible: boolean; family: string; seats: { min: number } }, humans: Room['seats']): Promise<string> {
-    if (r.settings.ranked) {
+    const settings = { ...r.settings };
+    // 進入任何 await 之前快照座位與玩家名稱：期間離房的真人會被 leave() 從 members 與座位移除，名稱與座位編號不能再回頭查
+    const roomSeats = r.seats.map((s, seatIndex) => ({ ...s, seatIndex, name: s.userId ? (r.members.get(s.userId)?.user.name ?? '?') : null }));
+    const names = new Map(roomSeats.filter((s) => s.userId).map((s) => [s.userId!, s.name ?? '?'] as const));
+    if (settings.ranked) {
       if (!ruleset.rankedEligible) throw new LobbyError('ranked-ruleset');
-      const season = await activeSeason(this.d.db, r.settings.gameId);
+      const season = await activeSeason(this.d.db, settings.gameId);
       const approved: string[] = season ? JSON.parse(season.approved) : [];
       if (!approved.includes(ruleset.family)) throw new LobbyError('ranked-ruleset');
       for (const s of humans) if (!(await this.d.identity.isVerifiedMember(s.userId!))) throw new LobbyError('ranked-requires-member');
     }
-    if (g.external) return this.startExternal(r, humans.map((s) => s.userId!));
+    // 開局 await 期間所有真人離房會關閉房間：不再建立孤兒對局或通知遊戲伺服器
+    if (this.isClosed(r)) throw new LobbyError('no-room');
+    if (g.external) return this.startExternal(r, humans.map((s) => s.userId!), names);
     // 開局當下快照每位真人在這款遊戲的玩家資料（REC-06）；之後玩家改設定不影響這一局，電腦座位是空物件
-    const attrs = await this.d.attributes.snapshot(humans.map((s) => s.userId!), r.settings.gameId);
+    const attrs = await this.d.attributes.snapshot(humans.map((s) => s.userId!), settings.gameId);
+    if (this.isClosed(r)) throw new LobbyError('no-room');
     // 依座位順序組成對局：空位由電腦補上，沒有補位就略過空位
     const seats: Array<{ userId: string | null; bot: BotLevel | null; name: string; attributes: SeatAttributes }> = [];
     let botN = 0;
-    for (const s of r.seats) {
-      if (s.userId) seats.push({ userId: s.userId, bot: null, name: r.members.get(s.userId)?.user.name ?? '?', attributes: attrs.get(s.userId) ?? {} });
+    for (const s of roomSeats) {
+      if (s.userId) seats.push({ userId: s.userId, bot: null, name: s.name ?? '?', attributes: attrs.get(s.userId) ?? {} });
       else if (s.bot) seats.push({ userId: null, bot: s.bot, name: `bot-${++botN}`, attributes: {} });
-      else if (r.settings.botFill) seats.push({ userId: null, bot: r.settings.botFill, name: `bot-${++botN}`, attributes: {} });
+      else if (settings.botFill) seats.push({ userId: null, bot: settings.botFill, name: `bot-${++botN}`, attributes: {} });
     }
     if (seats.length < ruleset.seats.min) throw new LobbyError('start-not-enough');
     const m = await this.d.matches.create({
       roomId: r.id,
-      gameId: r.settings.gameId,
-      rulesetId: r.settings.rulesetId,
-      gameOptions: r.settings.gameOptions,
+      gameId: settings.gameId,
+      rulesetId: settings.rulesetId,
+      gameOptions: settings.gameOptions,
       seats: seats.map((x, seat) => ({ seat, ...x })),
-      settings: { timing: r.settings.timing, windowMode: r.settings.windowMode, ranked: r.settings.ranked, spectators: r.settings.spectators },
+      settings: { timing: settings.timing, windowMode: settings.windowMode, ranked: settings.ranked, spectators: settings.spectators },
     });
+    // 建立對局期間房間已關閉：不復活房間，真人全部改由電腦代打讓這場對局自行結束
+    if (this.isClosed(r)) {
+      for (const s of roomSeats) if (s.userId) await m.leave(s.userId);
+      throw new LobbyError('no-room');
+    }
     r.state = 'playing';
     r.matchId = m.id;
+    // 開局 await 期間離開過房間的真人（含離開後立刻以觀戰身分重進）：join 在開局中不會自動入座，
+    // 所以座位上找不到他代表他離開過，對局需同步改由電腦代打，避免殘留幽靈座位
+    for (const s of roomSeats) if (s.userId && r.seatOf(s.userId) !== s.seatIndex) await m.leave(s.userId);
     await this.changed(r);
     // 房間裡的人自動訂閱對局
     for (const mem of r.members.values()) for (const sub of mem.subs) await m.subscribe(sub);
@@ -466,12 +588,20 @@ export class Lobby {
         if (e instanceof ResumeError) throw new LobbyError(e.code);
         throw e;
       }
+      // 續玩載入期間房間已關閉：不復活房間，真人全部改由電腦代打
+      if (this.isClosed(r)) {
+        for (const u of humans) await m.leave(u);
+        throw new LobbyError('no-room');
+      }
       this.resumeRooms.delete(info.matchId);
       r.resume = null;
       r.state = 'playing';
       r.matchId = m.id;
-      // 載入的對局預設所有人都連線；續玩房裡目前沒有連線的人要告訴它
-      for (const u of humans) if (!this.d.isOnline(u)) await this.d.matches.setConnected(u, false);
+      // 續玩載入期間離開的真人（含離房後立刻觀戰重進）：對局同步交給電腦代打；仍在原座且離線者標為離線
+      for (const x of info.reserved) {
+        if (r.seatOf(x.userId) !== x.seat) await m.leave(x.userId);
+        else if (!this.d.isOnline(x.userId)) await this.d.matches.setConnected(x.userId, false);
+      }
       await this.changed(r);
       for (const mem of r.members.values()) for (const sub of mem.subs) await m.subscribe(sub);
       return m.id;
@@ -540,20 +670,27 @@ export class Lobby {
   }
 
   /** 外接遊戲的開局（EXT-04）：對局由遊戲伺服器執行，平台只記錄並通知；通知失敗時房間維持等待（EXT-04a） */
-  private async startExternal(r: Room, userIds: string[]): Promise<string> {
-    if (userIds.length < this.d.registry.ruleset(r.settings.gameId, r.settings.rulesetId)!.seats.min) throw new LobbyError('start-not-enough');
+  private async startExternal(r: Room, userIds: string[], names?: ReadonlyMap<string, string>): Promise<string> {
+    const settings = { ...r.settings };
+    if (userIds.length < this.d.registry.ruleset(settings.gameId, settings.rulesetId)!.seats.min) throw new LobbyError('start-not-enough');
     let matchId: string;
     try {
       matchId = await this.d.external.start({
         roomId: r.id,
-        gameId: r.settings.gameId,
-        rulesetId: r.settings.rulesetId,
-        gameOptions: r.settings.gameOptions,
-        seats: userIds.map((userId) => ({ userId, name: r.members.get(userId)?.user.name ?? '?' })),
+        gameId: settings.gameId,
+        rulesetId: settings.rulesetId,
+        gameOptions: settings.gameOptions,
+        seats: userIds.map((userId) => ({ userId, name: names?.get(userId) ?? r.members.get(userId)?.user.name ?? '?' })),
+        canCommit: () => !this.isClosed(r),
       });
     } catch (e) {
+      if (e instanceof ExternalError && e.code === 'room-closed') throw new LobbyError('no-room');
       if (e instanceof ExternalError && e.code === 'external-start-failed') throw new LobbyError('external-start-failed');
       throw e;
+    }
+    if (this.isClosed(r)) {
+      await this.d.external.cancelPendingStart(matchId);
+      throw new LobbyError('no-room');
     }
     r.state = 'playing';
     r.matchId = matchId;
@@ -617,7 +754,8 @@ export class Lobby {
     const r = this.mustGet(roomId);
     if (!r.members.has(user.id)) throw new LobbyError('not-in-room');
     if (!text && !phrase) throw new LobbyError('empty-chat');
-    if (phrase && !(QUICK_PHRASES as readonly string[]).includes(phrase)) throw new LobbyError('bad-phrase');
+    const allowedPhrases = this.d.registry.current(r.settings.gameId)?.module.quickPhrases ?? QUICK_PHRASES;
+    if (phrase && !(allowedPhrases as readonly string[]).includes(phrase)) throw new LobbyError('bad-phrase');
     if (!this.chatLimit.allow(user.id)) throw new LobbyError('chat-rate');
     const clean = text ? text.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200) : null;
     if (text && !clean) throw new LobbyError('empty-chat');
@@ -630,6 +768,14 @@ export class Lobby {
   }
 
   // ─── 內部 ───
+
+  /**
+   * 房間是否已關閉。開局途中的 await 期間，別的呼叫（例如最後一位真人離房）可能把 `r.state` 改成 `closed`，
+   * TypeScript 看不到這種並發改寫，直接比較 `r.state` 會被窄化；跨 await 的檢查統一走這裡
+   */
+  private isClosed(r: Room): boolean {
+    return r.state === 'closed';
+  }
 
   private mustGet(roomId: string): Room {
     const r = this.rooms.get(roomId);
@@ -747,11 +893,15 @@ export class QuickMatch {
   ) {}
 
   async join(user: UserPublic, sub: Subscriber, gameId: string, rulesetId: string, ranked: boolean, score: number): Promise<void> {
-    if (!this.d.registry.ruleset(gameId, rulesetId)) throw new LobbyError('unknown-ruleset');
+    const ruleset = this.d.registry.ruleset(gameId, rulesetId);
+    if (!ruleset) throw new LobbyError('unknown-ruleset');
     // 快速配對會用電腦補位，外接遊戲沒有電腦（EXT-03a）
     if (this.d.registry.current(gameId)?.external) throw new LobbyError('external-no-quick');
+    if (ruleset.quickMatchEligible === false) throw new LobbyError('quick-match-disabled');
+    if (ranked && !ruleset.rankedEligible) throw new LobbyError('ranked-ruleset');
     if (this.d.matches.activeMatchOf(user.id) || this.d.external.activeOf(user.id)) throw new LobbyError('already-in-match');
     if (ranked && !(await this.d.identity.isVerifiedMember(user.id))) throw new LobbyError('ranked-requires-member');
+    if (ranked) await this.lobby.ensureRankedApproved(gameId, rulesetId);
     this.entries.set(user.id, { user, sub, gameId, rulesetId, ranked, since: this.d.clock.now(), score });
     sub.send({ type: 'queue.state', queued: true, gameId, rulesetId, ranked, since: this.d.clock.now() });
     this.ensureTick();
@@ -796,7 +946,8 @@ export class QuickMatch {
       if (!list[0]!.ranked) {
         if (list.length >= max) await this.form(list.slice(0, max), max, null);
         else if (now - list[0]!.since >= QuickMatch.CASUAL_WAIT_MS) {
-          await this.form(list.slice(0, max), Math.max(min, list.length), 'normal');
+          const botFill = ruleset.botLevels ? resolveBotLevel('normal', ruleset.botLevels) : 'normal';
+          await this.form(list.slice(0, max), Math.max(min, list.length), botFill);
         }
         continue;
       }
@@ -810,6 +961,8 @@ export class QuickMatch {
   private async form(entries: QueueEntry[], seats: number, botFill: BotLevel | null) {
     for (const e of entries) this.entries.delete(e.user.id);
     const first = entries[0]!;
+    const ruleset = this.d.registry.ruleset(first.gameId, first.rulesetId);
+    const timing = first.ranked && ruleset?.defaultTiming === 'untimed' ? 'standard' : (ruleset?.defaultTiming ?? 'standard');
     try {
       await this.lobby.createQuick(
         entries.map((e) => ({ user: e.user, sub: e.sub })),
@@ -819,7 +972,7 @@ export class QuickMatch {
           seats,
           visibility: 'private',
           ranked: first.ranked,
-          timing: 'standard',
+          timing,
           windowMode: 'standard',
           botFill,
           spectators: true,

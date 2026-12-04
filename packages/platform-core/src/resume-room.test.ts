@@ -212,6 +212,33 @@ describe('續玩的開始條件（MATCH-36a）', () => {
     expect(recs[0]!.last('view')).toMatchObject({ matchId, roomId: room.id });
     expect(recs[0]!.last('view')!.presence.map((s) => s.connected)).toEqual([true, true, false]);
   });
+
+  it('[MATCH-36a][ROOM-09] 續玩載入期間部分真人離房後立即以觀戰身分重進：對局同步改由電腦代打', async () => {
+    const w = await world();
+    const { users, matchId } = await suspendedMatch(w);
+    const [a, b, c] = users as [typeof users[0], typeof users[0], typeof users[0]];
+    const room = await w.lobby.openResume(a, matchId);
+    const recs = [a, b, c].map((u) => new Recorder(u.id));
+    [a, b, c].forEach((u, i) => w.lobby.join(room.id, u, recs[i]!));
+    await w.lobby.ready(room.id, b.id, true);
+    await w.lobby.ready(room.id, c.id, true);
+
+    let release!: () => void;
+    const origResume = w.matches.resume.bind(w.matches);
+    w.matches.resume = async (...args) => {
+      await new Promise<void>((res) => {
+        release = res;
+      });
+      return origResume(...args);
+    };
+    const starting = w.lobby.start(room.id, a.id);
+    await new Promise((res) => setTimeout(res, 5));
+    await w.lobby.leave(room.id, c.id);
+    w.lobby.join(room.id, c, new Recorder(c.id), 'spectator');
+    release();
+    expect(await starting).toBe(matchId);
+    expect(recs[0]!.last('view')!.presence.find((p) => p.seat === 2)).toMatchObject({ left: true, autopilot: true });
+  });
 });
 
 describe('暫存清單（REC-07）', () => {

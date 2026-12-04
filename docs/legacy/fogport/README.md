@@ -23,6 +23,8 @@
 | `platform/SPEC.md` | §5.1 對局 actor（P-MATCH-01～06）、§5.3 斷線與代打（P-MATCH-20～24） | 已遷移至 `match` spec（變更 add-suspend-resume）；P-MATCH-24 以實作為準，並加上暫存的例外 |
 | `platform/SPEC.md` | §7 電腦玩家執行環境（P-BOT-01～05） | 已遷移至 `bot` spec（變更 sdk-v6-hosted-extensions）；保留數字並納入事件紀錄與延遲重查語意 |
 | `platform/SPEC.md` | §3 帳號與身分（P-ID-01～10） | 已遷移至 `id` spec（變更 harden-login）；以實作現況為準，並加上驗證後才建立憑證、OAuth 改為 POST 發起、限流與管理員設定的新行為 |
+| `platform/SPEC.md` | §4 房間與配對（P-ROOM-01～10） | 已遷移至 `room` spec（變更 platform-multi-game-shell） |
+| `platform/SPEC.md` | §10 聊天與檢舉（P-CHAT-01～03） | 已遷移至 `chat` spec（變更 platform-multi-game-shell） |
 | `platform/SPEC.md` | 其餘章節 | 未遷移 |
 | `platform/API.md` | `/api/me`、`PATCH /api/me`、重播回應的性別相關欄位 | 已改成 `attributes`（變更 generalize-player-attributes） |
 | `platform/API.md` | `/api/users/:id` | 已改成從結算報告算出，`byStat` 取代 `byFaction`、`byCharacter`（變更 add-match-report） |

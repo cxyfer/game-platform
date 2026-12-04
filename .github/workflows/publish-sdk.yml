@@ -1,0 +1,109 @@
+# 發佈 @cxyfer/platform-{game-sdk,ui-kit,game-build} 至 GitHub Packages（PKG-06a）
+name: Publish SDK Packages
+
+on:
+  push:
+    tags:
+      - 'sdk-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'SemVer version to publish (e.g. 6.0.0)'
+        required: true
+        default: '6.0.0'
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-sdk
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://npm.pkg.github.com
+          scope: '@cxyfer'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Determine version
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            v="$INPUT_VERSION"
+          else
+            v="${REF_NAME#sdk-v}"
+          fi
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
+            echo "Invalid SemVer version: $v" >&2
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Build staged SDK packages
+        env:
+          SDK_VERSION: ${{ steps.ver.outputs.version }}
+        run: node scripts/build-sdk-packages.mjs --version "$SDK_VERSION"
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SDK_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          registry=https://npm.pkg.github.com
+          pkgs="game-sdk ui-kit game-build"
+          name_of() {
+            node -p "JSON.parse(require('fs').readFileSync('.dist-npm/$1/package.json','utf8')).name"
+          }
+          # 明確區分 404 與網路／權限錯誤，且不可用 set -e（bash set -e 為全域旗標，會在 return 10 前直接中止外層腳本）
+          check_published_sha() {
+            pkg_name="$1"
+            rc=0
+            out=$(npm view "${pkg_name}@${SDK_VERSION}" gitHead --registry="$registry" 2>&1) || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              sha=$(printf '%s' "$out" | tr -d '[:space:]')
+              if [ "$sha" != "$GITHUB_SHA" ]; then
+                echo "ERROR: ${pkg_name}@${SDK_VERSION} already published from commit ${sha:-unknown} (current $GITHUB_SHA)" >&2
+                return 2
+              fi
+              return 0
+            fi
+            if printf '%s' "$out" | grep -Eq 'E404|404 Not Found'; then
+              return 10
+            fi
+            echo "ERROR: Failed to query ${pkg_name}@${SDK_VERSION} from $registry: $out" >&2
+            return 1
+          }
+          # 階段 1（Preflight）：發佈任何套件之前，確認已存在的同版本都來自同一個 commit
+          for pkg in $pkgs; do
+            pkg_name=$(name_of "$pkg")
+            rc=0
+            check_published_sha "$pkg_name" || rc=$?
+            if [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ]; then
+              exit "$rc"
+            fi
+          done
+          # 階段 2（Publish）：發佈前再度複檢避免並發錯版，僅略過同一 commit 已發佈的套件
+          for pkg in $pkgs; do
+            pkg_name=$(name_of "$pkg")
+            rc=0
+            check_published_sha "$pkg_name" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              echo "Skipping ${pkg_name}@${SDK_VERSION} (already published from this commit)"
+              continue
+            elif [ "$rc" -ne 10 ]; then
+              exit "$rc"
+            fi
+            npm publish ".dist-npm/$pkg" --access restricted
+          done

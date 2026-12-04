@@ -13,6 +13,7 @@ export const sampleClient: GameClientModule<SampleView, SampleCmd, SampleEvent> 
   Table: SampleTable,
   RulesHelp,
   messages: SAMPLE_MESSAGES,
+  supportsAutopass: true,
   async preload() {},
   formatStat(key, value) {
     void key;
