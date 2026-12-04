@@ -215,6 +215,8 @@ export interface BotInput<V, C, E = unknown> {
   rng: Rng;
   /** 選用（SDK-12）：該電腦座位依 `redact` 權限可見的歷史事件紀錄 */
   events?: readonly E[];
+  /** 選用（SDK-12a）：同一狀態版本下連續延遲重查的次數（初次呼叫為 0，每次重查遞增 1） */
+  recheckAttempt?: number;
 }
 
 /** `D` 預設為 `C`，讓既有唯同步回傳指令的遊戲零修改相容；需要延遲重查的策略可宣告 `BotPolicy<V, C, E, BotDecision<C>>` 或直接放入 `BotProvider` */
