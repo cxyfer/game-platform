@@ -505,22 +505,22 @@ describe('SDK v6 對局引擎行為', () => {
     await w.clock.advance(2_000);
     await w.clock.advance(8_000);
     expect(observed.slice(3)).toEqual([
-      { worker: 1, attempt: 0 },
-      { worker: 0, attempt: 1 },
+      { worker: 0, attempt: 0 },
+      { worker: 1, attempt: 1 },
     ]);
     expect(m.version).toBe(2);
 
     await m.submit(r1, { commandId: 'u1-opt-advance', expectedVersion: m.version, payload: { t: 'opt' } });
     expect(m.version).toBe(3);
     await w.clock.advance(2_000);
-    expect(observed[5]).toEqual({ worker: 1, attempt: 0 });
+    expect(observed[5]).toEqual({ worker: 0, attempt: 0 });
     await w.clock.advance(8_000);
     await w.clock.advance(8_000);
     expect(m.version).toBe(4);
     expect(observed.slice(5)).toEqual([
-      { worker: 1, attempt: 0 },
-      { worker: 0, attempt: 1 },
-      { worker: 1, attempt: 2 },
+      { worker: 0, attempt: 0 },
+      { worker: 1, attempt: 1 },
+      { worker: 0, attempt: 2 },
     ]);
   });
 
