@@ -825,7 +825,7 @@ export class MatchActor {
     const legal = hasLegal ? (this.m.legal!(view, seat) as unknown[]) : [];
     const inWindow = p.window === 'response';
     const [lo, hi] = inWindow ? this.pacing.botWindow : this.pacing.botDecision;
-    let delay = this.hasHumans ? lo + this.random() * (hi - lo) : this.pacing.allBotStep;
+    let delay = Math.round(this.hasHumans ? lo + this.random() * (hi - lo) : this.pacing.allBotStep);
     if (inWindow && this.window?.deadline != null) delay = Math.min(delay, Math.max(0, this.window.deadline - this.deps.clock.now() - 300));
     const started = this.deps.clock.now();
     const budgetMs = BOT_BUDGET_MS[level];
@@ -900,7 +900,7 @@ export class MatchActor {
           }
           // 電腦回傳 null／{ cmd: null }：有正數延遲重查時間則排程重查；選答無重查則略過；必答無重查退回逾時（SDK-12a、BOT-03a）
           if (typeof recheckAfterMs === 'number' && Number.isFinite(recheckAfterMs) && recheckAfterMs > 0) {
-            const recheckWait = this.hasHumans ? Math.min(recheckAfterMs, 60_000) : Math.min(recheckAfterMs, this.pacing.allBotStep);
+            const recheckWait = Math.round(this.hasHumans ? Math.min(recheckAfterMs, 60_000) : Math.min(recheckAfterMs, this.pacing.allBotStep));
             const handle = this.deps.clock.setTimeout(
               () =>
                 void this.run(async () => {
