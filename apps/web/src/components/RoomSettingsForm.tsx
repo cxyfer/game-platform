@@ -1,7 +1,7 @@
 import type { BotLevel } from '@platform/game-sdk';
 import type { PublicConfig, RoomSettings } from '@platform/protocol';
 import { Field, Segmented, Select, Toggle, type OptionFieldDef, type OptionSelectChoice } from '@platform/ui-kit';
-import { GAME_CLIENTS, GAME_RULES } from '../games';
+import { GAME_CLIENTS } from '../games';
 import { useT } from '../i18n';
 
 type PublicRuleset = PublicConfig['games'][number]['rulesets'][number];
@@ -37,21 +37,8 @@ export type VisibleOptionField =
   | { key: string; labelKey: string; type: 'boolean'; defaultValue: boolean }
   | { key: string; labelKey: string; type: 'select'; options: OptionSelectChoice[]; defaultValue: string };
 
-/** 依規則組的 Zod schema 解析各欄位預設值（若已載入前端規則模組，ROOM-11f） */
-export function rulesetSchemaDefaults(gameId: string | undefined, rulesetId: string): Record<string, unknown> | undefined {
-  if (!gameId) return undefined;
-  const rs = GAME_RULES[gameId]?.rulesets.find((r) => r.id === rulesetId);
-  if (!rs) return undefined;
-  const parsed = rs.options.safeParse({});
-  return parsed.success && parsed.data && typeof parsed.data === 'object' ? (parsed.data as Record<string, unknown>) : undefined;
-}
-
 /** 篩選適用於目前規則組的遊戲選項與合法枚舉選項值（ROOM-11a、ROOM-11b） */
-export function visibleOptionFields(
-  fields: readonly OptionFieldDef[] | undefined,
-  rulesetId: string,
-  schemaDefaults?: Record<string, unknown>,
-): VisibleOptionField[] {
+export function visibleOptionFields(fields: readonly OptionFieldDef[] | undefined, rulesetId: string): VisibleOptionField[] {
   if (!fields?.length) return [];
   const out: VisibleOptionField[] = [];
   for (const f of fields) {
@@ -59,16 +46,11 @@ export function visibleOptionFields(
     if (f.type === 'select') {
       const options = f.options.filter((o) => !o.rulesets || o.rulesets.includes(rulesetId));
       if (!options.length) continue;
-      const fromSchema = schemaDefaults?.[f.key];
-      const preferred =
-        typeof fromSchema === 'string' && options.some((o) => o.value === fromSchema)
-          ? fromSchema
-          : (f.defaultsByRuleset?.[rulesetId] ?? f.default);
+      const preferred = f.defaultsByRuleset?.[rulesetId] ?? f.default;
       const defaultValue = options.some((o) => o.value === preferred) ? preferred : options[0]!.value;
       out.push({ key: f.key, labelKey: f.labelKey, type: 'select', options, defaultValue });
     } else {
-      const fromSchema = schemaDefaults?.[f.key];
-      const defaultValue = typeof fromSchema === 'boolean' ? fromSchema : (f.defaultsByRuleset?.[rulesetId] ?? f.default);
+      const defaultValue = f.defaultsByRuleset?.[rulesetId] ?? f.default;
       out.push({ key: f.key, labelKey: f.labelKey, type: 'boolean', defaultValue });
     }
   }
@@ -80,10 +62,9 @@ export function resolveOptionsForRuleset(
   fields: readonly OptionFieldDef[] | undefined,
   rulesetId: string,
   current: Record<string, unknown>,
-  schemaDefaults?: Record<string, unknown>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const f of visibleOptionFields(fields, rulesetId, schemaDefaults)) {
+  for (const f of visibleOptionFields(fields, rulesetId)) {
     const prev = current[f.key];
     if (f.type === 'select') {
       out[f.key] = typeof prev === 'string' && f.options.some((o) => o.value === prev) ? prev : f.defaultValue;
@@ -124,7 +105,7 @@ export function defaultSettings(config: PublicConfig, over: Partial<RoomSettings
   const ranked = over.ranked ?? false;
   const rawTiming = over.timing ?? rs.defaultTiming ?? 'standard';
   const timing = ranked && rawTiming === 'untimed' ? 'standard' : rawTiming;
-  const defaultOptions = ranked ? {} : resolveOptionsForRuleset(client?.optionFields, rs.id, over.gameOptions ?? {}, rulesetSchemaDefaults(g.id, rs.id));
+  const defaultOptions = ranked ? {} : resolveOptionsForRuleset(client?.optionFields, rs.id, over.gameOptions ?? {});
   const seats = Math.min(rs.seats.max, Math.max(rs.seats.min, over.seats ?? 5));
   return {
     gameId: g.id,
@@ -166,8 +147,7 @@ export function RoomSettingsForm({
   const seatOptions: number[] = [];
   for (let n = ruleset.seats.min; n <= ruleset.seats.max; n++) seatOptions.push(n);
   const allowedBots = allowedBotLevels(ruleset);
-  const schemaDefaults = rulesetSchemaDefaults(game.id, ruleset.id);
-  const fields = visibleOptionFields(client?.optionFields, ruleset.id, schemaDefaults);
+  const fields = visibleOptionFields(client?.optionFields, ruleset.id);
 
   return (
     <div className={`settings-form${compact ? ' is-compact' : ''}`}>
@@ -188,7 +168,7 @@ export function RoomSettingsForm({
                 ranked: nextRanked,
                 timing: nextRanked && nextTiming === 'untimed' ? 'standard' : nextTiming,
                 botFill: nextRanked ? null : fallbackBotLevel(value.botFill, nextAllowed),
-                gameOptions: nextRanked ? {} : resolveOptionsForRuleset(client?.optionFields, rs.id, value.gameOptions, rulesetSchemaDefaults(game.id, rs.id)),
+                gameOptions: nextRanked ? {} : resolveOptionsForRuleset(client?.optionFields, rs.id, value.gameOptions),
               });
             }}
           >
@@ -224,7 +204,7 @@ export function RoomSettingsForm({
         <Segmented
           label={t('settings.ranked')}
           value={value.ranked ? 'ranked' : 'casual'}
-          onChange={(v) => !disabled && onChange(v === 'ranked' ? { ranked: true, botFill: null, windowMode: 'standard', gameOptions: {} } : { ranked: false, gameOptions: resolveOptionsForRuleset(client?.optionFields, ruleset.id, value.gameOptions, schemaDefaults) })}
+          onChange={(v) => !disabled && onChange(v === 'ranked' ? { ranked: true, botFill: null, windowMode: 'standard', gameOptions: {} } : { ranked: false, gameOptions: resolveOptionsForRuleset(client?.optionFields, ruleset.id, value.gameOptions) })}
           options={[
             { value: 'casual', label: t('common.casual'), disabled },
             // 不計時的房間不能改成積分（MATCH-18）：先改計時檔位，不替使用者改寫已選的檔位

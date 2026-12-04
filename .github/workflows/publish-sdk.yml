@@ -17,7 +17,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: publish-sdk-${{ inputs.version || github.ref_name }}
+  group: publish-sdk
   cancel-in-progress: false
 
 jobs:
@@ -66,13 +66,11 @@ jobs:
           name_of() {
             node -p "JSON.parse(require('fs').readFileSync('.dist-npm/$1/package.json','utf8')).name"
           }
-          # 明確區分 404 與網路／權限錯誤，不可把查詢失敗誤判為「尚未發佈」
+          # 明確區分 404 與網路／權限錯誤，且不可用 set -e（bash set -e 為全域旗標，會在 return 10 前直接中止外層腳本）
           check_published_sha() {
             pkg_name="$1"
-            set +e
-            out=$(npm view "${pkg_name}@${SDK_VERSION}" gitHead --registry="$registry" 2>&1)
-            rc=$?
-            set -e
+            rc=0
+            out=$(npm view "${pkg_name}@${SDK_VERSION}" gitHead --registry="$registry" 2>&1) || rc=$?
             if [ "$rc" -eq 0 ]; then
               sha=$(printf '%s' "$out" | tr -d '[:space:]')
               if [ "$sha" != "$GITHUB_SHA" ]; then
@@ -90,8 +88,8 @@ jobs:
           # 階段 1（Preflight）：發佈任何套件之前，確認已存在的同版本都來自同一個 commit
           for pkg in $pkgs; do
             pkg_name=$(name_of "$pkg")
-            check_published_sha "$pkg_name"
-            rc=$?
+            rc=0
+            check_published_sha "$pkg_name" || rc=$?
             if [ "$rc" -ne 0 ] && [ "$rc" -ne 10 ]; then
               exit "$rc"
             fi
@@ -99,10 +97,8 @@ jobs:
           # 階段 2（Publish）：發佈前再度複檢避免並發錯版，僅略過同一 commit 已發佈的套件
           for pkg in $pkgs; do
             pkg_name=$(name_of "$pkg")
-            set +e
-            check_published_sha "$pkg_name"
-            rc=$?
-            set -e
+            rc=0
+            check_published_sha "$pkg_name" || rc=$?
             if [ "$rc" -eq 0 ]; then
               echo "Skipping ${pkg_name}@${SDK_VERSION} (already published from this commit)"
               continue

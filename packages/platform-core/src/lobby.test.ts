@@ -519,7 +519,7 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
     expect(w.lobby.get(r.id)!.settings.ranked).toBe(false);
     w.identity.isVerifiedMember = origVerify;
 
-    // 2. sit() 在積分房 await isVerifiedMember 期間離房：拒絕 not-in-room，不把已離開的人坐回座位
+    // 2. sit() 在積分房 await isVerifiedMember 期間離房（甚至以觀戰身分重進）：拒絕 not-in-room，不把人坐回座位
     const rRanked = await w.lobby.create(host, casual({ ranked: true, seats: 3 }));
     w.lobby.join(rRanked.id, host, new Recorder(host.id));
     w.lobby.join(rRanked.id, nextHost, new Recorder(nextHost.id), 'spectator');
@@ -532,9 +532,31 @@ describe('規則組擴充限制與遊戲專屬快捷短語（ROOM-11c～11f、CH
     const sitting = w.lobby.sit(rRanked.id, nextHost.id, 1);
     await new Promise((res) => setTimeout(res, 5));
     await w.lobby.leave(rRanked.id, nextHost.id);
+    w.lobby.join(rRanked.id, nextHost, new Recorder(nextHost.id), 'spectator');
     releaseVerify();
     expect(await code(sitting)).toBe('not-in-room');
     expect(w.lobby.get(rRanked.id)!.seats[1]!.userId).toBeNull();
+    w.identity.isVerifiedMember = origVerify;
+
+    // 3. 積分房兩個並行 updateSettings 不會彼此覆寫已變更欄位
+    let calls = 0;
+    const rels: Array<() => void> = [];
+    w.identity.isVerifiedMember = async (id) => {
+      if (calls++ < 2) {
+        await new Promise<void>((res) => {
+          rels.push(res);
+        });
+      }
+      return origVerify(id);
+    };
+    const p1 = w.lobby.updateSettings(rRanked.id, host.id, { visibility: 'private' });
+    const p2 = w.lobby.updateSettings(rRanked.id, host.id, { spectators: false });
+    await new Promise((res) => setTimeout(res, 5));
+    rels[0]!();
+    await p1;
+    rels[1]!();
+    await p2;
+    expect(w.lobby.get(rRanked.id)!.settings).toMatchObject({ visibility: 'private', spectators: false });
   });
 });
 

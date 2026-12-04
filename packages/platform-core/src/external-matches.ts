@@ -114,6 +114,10 @@ export class ExternalMatches {
       throw new ExternalError('room-closed', 409);
     }
     await this.d.db.updateTable('external_matches').set({ status: 'playing' }).where('id', '=', id).where('status', '=', 'starting').execute();
+    if (init.canCommit && !init.canCommit()) {
+      await this.d.db.updateTable('external_matches').set({ status: 'failed', ended_at: this.d.clock.now() }).where('id', '=', id).execute();
+      throw new ExternalError('room-closed', 409);
+    }
     this.index(id, init.roomId, seats);
     return id;
   }
