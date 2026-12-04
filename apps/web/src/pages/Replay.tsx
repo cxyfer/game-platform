@@ -2,7 +2,7 @@ import { OMNISCIENT, seatViewer, SPECTATOR, type Viewer } from '@platform/game-s
 import type { ReplayResponse } from '@platform/protocol';
 import { Button, Panel, Segmented, Select, Spinner, type TableSeat } from '@platform/ui-kit';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { GAME_CLIENTS, GAME_RULES, preloadGame, rulesFor } from '../games';
+import { GAME_CLIENTS, GAME_RULES, hasGameStyles, mountGameStyles, preloadGame, rulesFor, unmountGameStyles } from '../games';
 import { useLocale, useT } from '../i18n';
 import { api } from '../lib/http';
 import { Link } from '../lib/router';
@@ -38,9 +38,26 @@ export function Replay({ matchId }: { matchId: string }) {
       .catch(() => setData('missing'));
   }, [matchId]);
 
+  const replayGameId = data && data !== 'missing' ? data.gameId : null;
+  const [stylesReady, setStylesReady] = useState(() => (replayGameId ? !hasGameStyles(replayGameId) : false));
+
   useEffect(() => {
-    if (data && data !== 'missing') void preloadGame(data.gameId);
-  }, [data]);
+    if (!replayGameId) return;
+    void preloadGame(replayGameId);
+    if (!hasGameStyles(replayGameId)) {
+      setStylesReady(true);
+      return;
+    }
+    let active = true;
+    setStylesReady(false);
+    void mountGameStyles(replayGameId).then(() => {
+      if (active) setStylesReady(true);
+    });
+    return () => {
+      active = false;
+      unmountGameStyles(replayGameId);
+    };
+  }, [replayGameId]);
 
   // 優先用開局時的規則版本；沒有就退回最新版，下面的 versionOk 會擋下來並提示
   const rules = data && data !== 'missing' ? (rulesFor(data.gameId, data.rulesVersion) ?? GAME_RULES[data.gameId]) : undefined;
@@ -97,7 +114,7 @@ export function Replay({ matchId }: { matchId: string }) {
   if (data === 'missing') return <p className="page">{t('replay.unavailable')}</p>;
   if (!versionOk) return <p className="page">{t('replay.version', { v: data.rulesVersion })}</p>;
   const client = GAME_CLIENTS[data.gameId];
-  if (!client || !frames || !view) return <Spinner label={t('common.loading')} />;
+  if (!client || !frames || !view || !stylesReady) return <Spinner label={t('common.loading')} />;
   const timeBankMs = data.timeBankMs ?? rules?.rulesets.find((x) => x.id === data.rulesetId)?.timeBankMs;
   const Table = client.Table;
 

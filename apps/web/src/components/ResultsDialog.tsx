@@ -6,12 +6,12 @@ import { navigate } from '../lib/router';
 import { useStore, type MatchEnd, type MatchState } from '../state/store';
 
 /**
- * 結算（PRD U7）：公開所有身分、顯示積分變化、再來一局或離開。
- * 陣營、人物來自 outcome.stats（遊戲提供的通用欄位），平台不解讀遊戲型別。
+ * 結算（PRD U7、PKG-06b）：依遊戲宣告的 statKeys 動態呈現各座位統計，並支援遊戲自訂 ResultsSummary 插槽與積分變化。
  */
 export function ResultsDialog({ end, match, isHost, onClose, onRematch }: { end: MatchEnd; match: MatchState | null; isHost: boolean; onClose: () => void; onRematch: () => void }) {
   const t = useT();
   const me = useStore((s) => s.me);
+  const config = useStore((s) => s.config);
   const outcome = end.outcome as Outcome | null;
   const seats = match?.seats ?? [];
   const nameOf = (seat: number) => seats.find((s) => s.seat === seat)?.name ?? `#${seat + 1}`;
@@ -19,7 +19,15 @@ export function ResultsDialog({ end, match, isHost, onClose, onRematch }: { end:
   const rating = (userId: string | null) => (userId ? end.ratings?.find((r) => r.userId === userId) : undefined);
   const locale = useLocale();
   const client = GAME_CLIENTS[match?.gameId ?? ''];
-  const stat = (key: string, v: string) => client?.formatStat?.(key, v, locale) ?? v;
+  const statKeys = config?.games.find((g) => g.id === match?.gameId)?.statKeys ?? [];
+  const formatValue = (key: string, kind: 'category' | 'number', raw: unknown): string => {
+    if (raw === undefined || raw === null) return '—';
+    if (kind === 'number' && typeof raw === 'number') {
+      const formatted = client?.formatStat?.(key, raw, locale);
+      return formatted !== undefined && formatted !== String(raw) ? formatted : raw.toLocaleString(locale);
+    }
+    return client?.formatStat?.(key, raw as string | number, locale) ?? String(raw);
+  };
 
   return (
     <Dialog
@@ -41,14 +49,21 @@ export function ResultsDialog({ end, match, isHost, onClose, onRematch }: { end:
     >
       {outcome && (
         <>
-          <p className="results__summary">{t(outcome.summaryKey)}</p>
+          {client?.ResultsSummary ? (
+            <client.ResultsSummary outcome={outcome} seats={seats} view={match?.view} locale={locale} t={t} />
+          ) : (
+            <p className="results__summary">{t(outcome.summaryKey)}</p>
+          )}
           <table className="table results__table">
             <thead>
               <tr>
                 <th>#</th>
                 <th>{t('leaderboard.player')}</th>
-                <th>{t('match.identity')}</th>
-                <th>{t('match.character')}</th>
+                {statKeys.map((k) => (
+                  <th key={k.key} className={k.kind === 'number' ? 'num' : undefined}>
+                    {t(k.labelKey)}
+                  </th>
+                ))}
                 <th />
                 {end.ratings && <th>{t('match.rating')}</th>}
               </tr>
@@ -59,16 +74,17 @@ export function ResultsDialog({ end, match, isHost, onClose, onRematch }: { end:
                 .map((o) => {
                   const st = outcome.stats?.[o.seat] ?? {};
                   const r = rating(userOf(o.seat));
-                  const faction = String(st.faction ?? '');
-                  const character = String(st.character ?? '');
                   return (
                     <tr key={o.seat} className={o.result === 'win' ? 'is-win' : ''}>
                       <td>{o.seat + 1}</td>
                       <td>
                         {nameOf(o.seat)} {userOf(o.seat) === me?.id && <Badge tone="brass">{t('common.you')}</Badge>}
                       </td>
-                      <td>{faction && <Badge tone={faction === 'tide' ? 'tide' : faction === 'amber' ? 'amber' : 'drifter'}>{stat('faction', faction)}</Badge>}</td>
-                      <td>{character ? stat('character', character) : ''}</td>
+                      {statKeys.map((k) => (
+                        <td key={k.key} className={k.kind === 'number' ? 'num' : undefined}>
+                          {formatValue(k.key, k.kind, st[k.key])}
+                        </td>
+                      ))}
                       <td>
                         <Badge tone={o.result === 'win' ? 'ok' : o.result === 'draw' ? 'neutral' : 'danger'}>{t(`match.result.${o.result}`)}</Badge>
                       </td>

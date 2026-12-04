@@ -1,8 +1,9 @@
+import type { BotLevel } from '@platform/game-sdk';
 import type { RoomSettings, RoomSummary } from '@platform/protocol';
 import { Badge, Button, DecoRule, Dialog, Field, Panel, Segmented, Select, TextInput } from '@platform/ui-kit';
 import { useCallback, useEffect, useState } from 'react';
 import { Greeting } from '../components/Greeting';
-import { defaultSettings, RoomSettingsForm } from '../components/RoomSettingsForm';
+import { allowedBotLevels, defaultSettings, fallbackBotLevel, RoomSettingsForm, RulesetSelectOptions } from '../components/RoomSettingsForm';
 import { GAME_CLIENTS } from '../games';
 import { useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
@@ -24,12 +25,19 @@ export function GameHome({ gameId }: { gameId: string }) {
   // 路由只在 config.games 有這款遊戲時才進來
   const game = config.games.find((g) => g.id === gameId)!;
   const client = GAME_CLIENTS[gameId];
-  const [qRuleset, setQRuleset] = useState(game.rulesets[0]!.id);
+  const qRulesets = game.rulesets.filter((r) => r.quickMatchEligible !== false);
+  const [qRuleset, setQRuleset] = useState(qRulesets[0]?.id ?? '');
   const [qRanked, setQRanked] = useState(false);
   const [pRuleset, setPRuleset] = useState(game.rulesets[0]!.id);
-  const [pLevel, setPLevel] = useState<'easy' | 'normal' | 'hard'>('normal');
+  const selectedQ = qRulesets.find((r) => r.id === qRuleset) ?? qRulesets[0];
+  const selectedP = game.rulesets.find((r) => r.id === pRuleset) ?? game.rulesets[0]!;
+  const pAllowedBots = allowedBotLevels(selectedP);
+  const [pLevel, setPLevel] = useState<BotLevel>(() => (pAllowedBots.includes('normal') ? 'normal' : pAllowedBots[0]!));
   const [busy, setBusy] = useState(false);
   const canRanked = me.kind === 'member' && (me.emailVerified || me.credentials.some((c) => c !== 'password'));
+  const anyQuickRanked = qRulesets.some((r) => r.rankedEligible);
+  const effectiveQRanked = qRanked && canRanked && !!selectedQ?.rankedEligible;
+  const effectivePLevel = fallbackBotLevel(pLevel, pAllowedBots) ?? pAllowedBots[0]!;
 
   const load = useCallback(() => {
     const q = new URLSearchParams({ gameId });
@@ -69,12 +77,12 @@ export function GameHome({ gameId }: { gameId: string }) {
   };
 
   const practice = () => {
-    const rs = game.rulesets.find((r) => r.id === pRuleset)!;
-    void createRoom(defaultSettings(config, { gameId, rulesetId: rs.id, seats: Math.min(rs.seats.max, 5), visibility: 'private', botFill: pLevel, windowMode: 'standard' }), '?autostart=1');
+    const rs = selectedP;
+    void createRoom(defaultSettings(config, { gameId, rulesetId: rs.id, seats: Math.min(rs.seats.max, 5), visibility: 'private', botFill: effectivePLevel, windowMode: 'standard' }), '?autostart=1');
   };
   const watch = () => {
-    const rs = game.rulesets.find((r) => r.id === pRuleset)!;
-    void createRoom(defaultSettings(config, { gameId, rulesetId: rs.id, seats: Math.min(rs.seats.max, 6), visibility: 'private', botFill: pLevel }), '?autostart=1&watch=1');
+    const rs = selectedP;
+    void createRoom(defaultSettings(config, { gameId, rulesetId: rs.id, seats: Math.min(rs.seats.max, 6), visibility: 'private', botFill: effectivePLevel }), '?autostart=1&watch=1');
   };
 
   const joinCode = async () => {
@@ -107,39 +115,49 @@ export function GameHome({ gameId }: { gameId: string }) {
       </section>
 
       <div className="home__grid">
-        {/* 外接遊戲沒有快速配對、電腦對手與練習（EXT-03a） */}
-        {!game.external && (
+        {/* 外接遊戲與無快速配對規則組的遊戲不顯示快速配對（EXT-03a、ROOM-11e） */}
+        {!game.external && qRulesets.length > 0 && (
           <Panel title={t('home.quick')}>
             <p className="muted">{t('home.quickHint')}</p>
             <Field label={t('home.ruleset')}>
               {(id) => (
-                <Select id={id} value={qRuleset} disabled={queue.queued} onChange={(e) => setQRuleset(e.target.value)}>
-                  {game.rulesets.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {t(r.nameKey)}
-                    </option>
-                  ))}
+                <Select
+                  id={id}
+                  value={selectedQ?.id ?? ''}
+                  disabled={queue.queued}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setQRuleset(nextId);
+                    const nextRs = qRulesets.find((r) => r.id === nextId);
+                    if (nextRs && !nextRs.rankedEligible) setQRanked(false);
+                  }}
+                >
+                  <RulesetSelectOptions rulesets={qRulesets} />
                 </Select>
               )}
             </Field>
-            <div className="row">
-              <Segmented
-                label={t('home.mode')}
-                value={qRanked ? 'ranked' : 'casual'}
-                onChange={(v) => setQRanked(v === 'ranked')}
-                options={[
-                  { value: 'casual', label: t('common.casual'), disabled: queue.queued },
-                  { value: 'ranked', label: t('common.ranked'), disabled: queue.queued || !canRanked },
-                ]}
-              />
-            </div>
+            {anyQuickRanked ? (
+              <div className="row">
+                <Segmented
+                  label={t('home.mode')}
+                  value={effectiveQRanked ? 'ranked' : 'casual'}
+                  onChange={(v) => setQRanked(v === 'ranked')}
+                  options={[
+                    { value: 'casual', label: t('common.casual'), disabled: queue.queued },
+                    { value: 'ranked', label: t('common.ranked'), disabled: queue.queued || !canRanked || !selectedQ?.rankedEligible },
+                  ]}
+                />
+              </div>
+            ) : (
+              <p className="muted small">{t('home.rankedUnavailable')}</p>
+            )}
             {queue.queued ? (
               <div className="row">
                 <span className="pulse">{t('home.queued', { s: Math.max(0, Math.floor((now - (queue.since ?? now)) / 1000)) })}</span>
                 <Button onClick={() => realtime.send({ type: 'queue.leave' })}>{t('home.queueLeave')}</Button>
               </div>
             ) : (
-              <Button variant="primary" size="lg" onClick={() => realtime.send({ type: 'queue.join', gameId: game.id, rulesetId: qRuleset, ranked: qRanked })}>
+              <Button variant="primary" size="lg" onClick={() => selectedQ && realtime.send({ type: 'queue.join', gameId: game.id, rulesetId: selectedQ.id, ranked: effectiveQRanked })}>
                 {t('home.queue')}
               </Button>
             )}
@@ -178,21 +196,29 @@ export function GameHome({ gameId }: { gameId: string }) {
             <p className="muted">{t('home.practiceHint')}</p>
             <Field label={t('home.ruleset')}>
               {(id) => (
-                <Select id={id} value={pRuleset} onChange={(e) => setPRuleset(e.target.value)}>
-                  {game.rulesets.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {t(r.nameKey)}
-                    </option>
-                  ))}
+                <Select
+                  id={id}
+                  value={selectedP.id}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setPRuleset(nextId);
+                    const nextRs = game.rulesets.find((r) => r.id === nextId);
+                    const nextAllowed = allowedBotLevels(nextRs);
+                    setPLevel((cur) => fallbackBotLevel(cur, nextAllowed) ?? nextAllowed[0]!);
+                  }}
+                >
+                  <RulesetSelectOptions rulesets={game.rulesets} />
                 </Select>
               )}
             </Field>
             <Field label={t('home.botLevel')}>
               {(id) => (
-                <Select id={id} value={pLevel} onChange={(e) => setPLevel(e.target.value as 'normal')}>
-                  <option value="easy">{t('bot.easy')}</option>
-                  <option value="normal">{t('bot.normal')}</option>
-                  <option value="hard">{t('bot.hard')}</option>
+                <Select id={id} value={effectivePLevel} onChange={(e) => setPLevel(e.target.value as BotLevel)}>
+                  {pAllowedBots.map((lv) => (
+                    <option key={lv} value={lv}>
+                      {t(`bot.${lv}`)}
+                    </option>
+                  ))}
                 </Select>
               )}
             </Field>

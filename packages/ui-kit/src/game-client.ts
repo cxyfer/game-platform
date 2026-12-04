@@ -1,4 +1,4 @@
-import type { GameModule, Pending, SeatId, Viewer } from '@platform/game-sdk';
+import type { GameModule, Outcome, Pending, SeatId, Viewer } from '@platform/game-sdk';
 import type { ComponentType } from 'react';
 
 export type Locale = 'zh-TW' | 'en';
@@ -55,6 +55,39 @@ export interface TableProps<V = unknown, C = unknown, E = unknown> {
   mode: 'live' | 'replay';
 }
 
+export interface OptionSelectChoice {
+  value: string;
+  labelKey: string;
+  /** 若宣告，只在選取這些規則組時才顯示此選項值（ROOM-11b） */
+  rulesets?: readonly string[];
+}
+
+export type OptionFieldDef =
+  | {
+      key: string;
+      labelKey: string;
+      type?: 'boolean';
+      default: boolean;
+      /** 若宣告，只在選取這些規則組時才顯示此欄位（ROOM-11b） */
+      rulesets?: readonly string[];
+    }
+  | {
+      key: string;
+      labelKey: string;
+      type: 'select';
+      options: readonly OptionSelectChoice[];
+      default: string;
+      /** 若宣告，只在選取這些規則組時才顯示此欄位（ROOM-11b） */
+      rulesets?: readonly string[];
+    };
+
+export interface ResultsSummarySeat {
+  seat: SeatId;
+  name: string;
+  userId: string | null;
+  bot: 'easy' | 'normal' | 'hard' | null;
+}
+
 export interface GameClientModule<V = unknown, C = unknown, E = unknown> {
   id: string;
   /** 遊戲名稱與一句話介紹的字串 key（在 messages 裡）；平台首頁的遊戲列表與遊戲大廳使用 */
@@ -65,12 +98,18 @@ export interface GameClientModule<V = unknown, C = unknown, E = unknown> {
   messages: Record<Locale, Messages>;
   /** 預先載入字型與圖像 */
   preload(): Promise<void>;
-  /** 房主可以調整的規則組選項（布林開關）；積分局一律用預設值（D-PLAT-03） */
-  optionFields?: Array<{ key: string; labelKey: string; default: boolean }>;
+  /** 房主可以調整的規則組選項（布林或單選列舉）；積分局一律用預設值（D-PLAT-03、ROOM-11a/b） */
+  optionFields?: readonly OptionFieldDef[];
   /** 把 outcome.stats 的值翻成顯示文字（例如陣營、人物代碼 → 名稱）；平台的結算頁與個人頁使用 */
   formatStat?(key: string, value: string | number, locale: Locale): string;
+  /** 選用：結算對話框上方的自訂結算摘要插槽（PKG-06b） */
+  ResultsSummary?: ComponentType<{ outcome: Outcome; seats: ResultsSummarySeat[]; view?: V; locale: Locale; t: TableProps['t'] }>;
   /** 從遊戲的 view 取得規則組 key（頂欄顯示用） */
   summary?(view: V, t: TableProps['t']): { title: string; detail: string };
+  /** 選用：是否支援平台自動略過回應開關（PKG-06c）；未宣告時不顯示 */
+  supportsAutopass?: boolean;
+  /** 選用：遊戲專屬聊天快捷短語鍵（CHAT-02a） */
+  quickPhrases?: readonly string[];
   /** 開發用素材總覽（ART A-06）；平台的 /dev/assets 會列出每款遊戲提供的這一頁 */
   AssetGallery?: ComponentType<{ locale: Locale }>;
 }

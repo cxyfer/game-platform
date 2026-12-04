@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { gamesWithFields } from './playerFields';
 
 const field = { key: 'gender', options: ['male', 'female'], labelKey: 'a.gender', hintKey: 'a.gender.hint' };
-const game = (id: string, playerFields: PublicConfig['games'][number]['playerFields']): PublicConfig['games'][number] => ({ id, rulesVersion: '1', rulesets: [], playerFields, statKeys: [], external: null });
+const game = (id: string, playerFields: PublicConfig['games'][number]['playerFields']): PublicConfig['games'][number] => ({ id, rulesVersion: '1', rulesets: [], playerFields, statKeys: [], season: null, external: null });
 
 describe('玩家資料設定介面要列出哪些遊戲', () => {
   const games = [game('a', [field]), game('b', []), game('c', [{ ...field, key: 'color' }])];

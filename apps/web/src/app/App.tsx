@@ -8,7 +8,7 @@ import { dismissToast, getState, setErrorHandler, setState, toast, useStore } fr
 import { Admin } from '../pages/Admin';
 import { AssetsPage } from '../pages/Assets';
 import { Forgot, Login, Register, Reset, Verify } from '../pages/Auth';
-import { GAME_CLIENTS } from '../games';
+import { GAME_CLIENTS, rankedGames } from '../games';
 import { GameHome } from '../pages/Home';
 import { Leaderboard } from '../pages/Leaderboard';
 import { PlatformHome } from '../pages/PlatformHome';
@@ -139,7 +139,7 @@ function NotFound() {
   );
 }
 
-function TopBar() {
+export function TopBar() {
   const t = useT();
   const me = useStore((s) => s.me);
   const conn = useStore((s) => s.conn);
@@ -174,9 +174,11 @@ function TopBar() {
           </Link>
         );
       })}
-      <Link to="/leaderboard" className={path === '/leaderboard' ? 'is-on' : ''}>
-        {t('nav.leaderboard')}
-      </Link>
+      {rankedGames(config.games).length > 0 && (
+        <Link to="/leaderboard" className={path === '/leaderboard' ? 'is-on' : ''}>
+          {t('nav.leaderboard')}
+        </Link>
+      )}
       <Link to="/rules" className={path === '/rules' ? 'is-on' : ''}>
         {t('nav.rules')}
       </Link>

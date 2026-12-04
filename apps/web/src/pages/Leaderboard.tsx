@@ -1,7 +1,7 @@
 import type { LeaderboardRow, PublicConfig } from '@platform/protocol';
 import { Panel, Segmented, Select } from '@platform/ui-kit';
 import { useEffect, useState } from 'react';
-import { GAME_CLIENTS, pickGame } from '../games';
+import { GAME_CLIENTS, pickGame, rankedGames } from '../games';
 import { useT } from '../i18n';
 import { api } from '../lib/http';
 import { Link, navigate, useLocation } from '../lib/router';
@@ -18,19 +18,29 @@ interface Board {
 
 type GameInfo = PublicConfig['games'][number];
 
-/** 排行榜（P-RATE-03、P-RATE-04）：以（遊戲、規則組系列、賽季）為單位 */
+/** 排行榜（P-RATE-03、P-RATE-04、RATE-03c）：以（遊戲、規則組系列、賽季）為單位，隔離無積分局遊戲 */
 export function Leaderboard() {
   const t = useT();
   const config = useStore((s) => s.config)!;
   const { search } = useLocation();
-  const game = pickGame(config.games, search.get('gameId') ?? search.get('game'));
-  // 平台可以不裝任何遊戲（ADR-0005）
-  if (!game) return <p className="page muted">{t('home.gamesEmpty')}</p>;
+  const ranked = rankedGames(config.games);
+  const game = pickGame(ranked, search.get('gameId') ?? search.get('game'));
+  if (!config.games.length) return <p className="page muted">{t('home.gamesEmpty')}</p>;
+  if (!game) {
+    return (
+      <div className="page">
+        <h1>{t('leaderboard.title')}</h1>
+        <Panel>
+          <p className="muted">{t('leaderboard.noRankedGames')}</p>
+        </Panel>
+      </div>
+    );
+  }
   return (
     <GameLeaderboard
       key={game.id}
       game={game}
-      games={config.games}
+      games={ranked}
       onSelectGame={(id) => navigate(`/leaderboard?gameId=${encodeURIComponent(id)}`, { replace: true })}
     />
   );

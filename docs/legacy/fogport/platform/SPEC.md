@@ -48,6 +48,8 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 
 ## 4. 房間與配對（P-ROOM）
 
+> 已遷移至 `openspec/specs/room/spec.md`（變更 platform-multi-game-shell）：P-ROOM-01～10 → ROOM-01～10，本節不再維護。
+
 狀態機：`waiting → playing → finished → waiting`（再來一局）。任何狀態都可能進入 `closed`（所有人離開或閒置逾時）。
 
 | 房間設定 | 說明 |
@@ -180,6 +182,8 @@ GameRegistry ◀── GAMES_DIR/*：遊戲套件（ADR-0005、GAME_MODULE §9�
 | P-REC-06 | 開局時把每個座位的玩家性別快照進對局紀錄（電腦座位與未填為 null），並以同一份快照呼叫 `GameModule.setup` 的 `seats`；伺服器重啟恢復、賽後重播（重播 API 的 `seatInit`）、測試重算都只用這份快照，不再讀使用者目前的設定，所以結果與即時對局完全一致 **【已遷移至 `openspec/specs/rec/spec.md`（變更 generalize-player-attributes），本條不再維護】** |
 
 ## 10. 聊天與檢舉（P-CHAT）
+
+> 已遷移至 `openspec/specs/chat/spec.md`（變更 platform-multi-game-shell）：P-CHAT-01～03 → CHAT-01～03，本節不再維護。
 
 | ID | 需求 |
 |---|---|

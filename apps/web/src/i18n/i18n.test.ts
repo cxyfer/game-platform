@@ -7,6 +7,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { QUICK_PHRASES } from '@platform/protocol/phrases';
 import type { GameClientEntry, Messages } from '@platform/ui-kit';
 import { describe, expect, it } from 'vitest';
 import { PLATFORM_MESSAGES } from './messages';
@@ -18,6 +19,7 @@ type Table = Record<'zh-TW' | 'en', Messages>;
 const GAMES = Object.entries(import.meta.glob<{ default: GameClientEntry }>('../../../../games/*/bundle/src/client.ts', { eager: true })).map(([path, mod]) => ({
   id: path.match(/games\/([^/]+)\/bundle/)![1]!,
   clientId: mod.default.client.id,
+  quickPhrases: mod.default.client.quickPhrases,
   messages: mod.default.client.messages as Table,
   rules: mod.default.rules,
 }));
@@ -153,6 +155,24 @@ describe('i18n 對等（G8）', () => {
       expect(codes.size, `${g.id} 的規則模組沒有回任何錯誤碼？`).toBeGreaterThan(0);
       const missing = [...codes].filter((c) => !(`${g.id}.err.${c}` in ALL['zh-TW'])).sort();
       expect(missing, g.id).toEqual([]);
+    }
+  });
+
+  it('[CHAT-02a] 平台預設快捷短語不含特定遊戲專用語，且遊戲自訂短語都有 <id>.phrase.* 雙語字串', () => {
+    for (const p of QUICK_PHRASES) {
+      for (const locale of ['zh-TW', 'en'] as const) {
+        expect(`chat.phrase.${p}` in PLATFORM_MESSAGES[locale], `chat.phrase.${p} ${locale}`).toBe(true);
+      }
+    }
+    expect(PLATFORM_MESSAGES['zh-TW']['chat.phrase.trust']).toBeUndefined();
+    expect(PLATFORM_MESSAGES['zh-TW']['chat.phrase.suspect']).toBeUndefined();
+    for (const g of GAMES) {
+      const phrases = new Set([...(g.rules.at(-1)?.quickPhrases ?? []), ...(g.quickPhrases ?? [])]);
+      for (const p of phrases) {
+        for (const locale of ['zh-TW', 'en'] as const) {
+          expect(`${g.id}.phrase.${p}` in g.messages[locale], `${g.id}.phrase.${p} ${locale}`).toBe(true);
+        }
+      }
     }
   });
 });

@@ -1,23 +1,121 @@
+import type { BotLevel } from '@platform/game-sdk';
 import type { PublicConfig, RoomSettings } from '@platform/protocol';
-import { Field, Segmented, Select, Toggle } from '@platform/ui-kit';
+import { Field, Segmented, Select, Toggle, type OptionFieldDef, type OptionSelectChoice } from '@platform/ui-kit';
 import { GAME_CLIENTS } from '../games';
 import { useT } from '../i18n';
+
+type PublicRuleset = PublicConfig['games'][number]['rulesets'][number];
+
+const DEFAULT_BOT_LEVELS: readonly BotLevel[] = ['easy', 'normal', 'hard'];
+
+/** 規則組允許的電腦等級清單；未宣告時開放全部三種等級（ROOM-11c） */
+export function allowedBotLevels(ruleset?: Pick<PublicRuleset, 'botLevels'>): readonly BotLevel[] {
+  return ruleset?.botLevels?.length ? ruleset.botLevels : DEFAULT_BOT_LEVELS;
+}
+
+/** 依規則組允許清單降級或挑選電腦等級（ROOM-11c） */
+export function fallbackBotLevel(current: BotLevel | null | undefined, allowed: readonly BotLevel[]): BotLevel | null {
+  if (!current) return null;
+  if (allowed.includes(current)) return current;
+  return allowed.includes('normal') ? 'normal' : (allowed[0] ?? null);
+}
+
+/** 依 `groupKey` 將規則組分組；若都沒有 `groupKey` 則回傳單一未分組清單（ROOM-11） */
+export function groupRulesets<R extends Pick<PublicRuleset, 'groupKey'>>(rulesets: readonly R[]): Array<{ groupKey: string | null; rulesets: R[] }> {
+  if (!rulesets.some((r) => r.groupKey)) return [{ groupKey: null, rulesets: [...rulesets] }];
+  const map = new Map<string | null, R[]>();
+  for (const r of rulesets) {
+    const key = r.groupKey ?? null;
+    const list = map.get(key) ?? [];
+    list.push(r);
+    map.set(key, list);
+  }
+  return [...map.entries()].map(([groupKey, list]) => ({ groupKey, rulesets: list }));
+}
+
+export type VisibleOptionField =
+  | { key: string; labelKey: string; type: 'boolean'; defaultValue: boolean }
+  | { key: string; labelKey: string; type: 'select'; options: OptionSelectChoice[]; defaultValue: string };
+
+/** 篩選適用於目前規則組的遊戲選項與合法枚舉選項值（ROOM-11a、ROOM-11b） */
+export function visibleOptionFields(fields: readonly OptionFieldDef[] | undefined, rulesetId: string): VisibleOptionField[] {
+  if (!fields?.length) return [];
+  const out: VisibleOptionField[] = [];
+  for (const f of fields) {
+    if (f.rulesets && !f.rulesets.includes(rulesetId)) continue;
+    if (f.type === 'select') {
+      const options = f.options.filter((o) => !o.rulesets || o.rulesets.includes(rulesetId));
+      if (!options.length) continue;
+      const defaultValue = options.some((o) => o.value === f.default) ? f.default : options[0]!.value;
+      out.push({ key: f.key, labelKey: f.labelKey, type: 'select', options, defaultValue });
+    } else {
+      out.push({ key: f.key, labelKey: f.labelKey, type: 'boolean', defaultValue: f.default });
+    }
+  }
+  return out;
+}
+
+/** 切換規則組時依新規則組重設不合法或已移除的遊戲選項（ROOM-11b、ROOM-11f） */
+export function resolveOptionsForRuleset(
+  fields: readonly OptionFieldDef[] | undefined,
+  rulesetId: string,
+  current: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const f of visibleOptionFields(fields, rulesetId)) {
+    const prev = current[f.key];
+    if (f.type === 'select') {
+      out[f.key] = typeof prev === 'string' && f.options.some((o) => o.value === prev) ? prev : f.defaultValue;
+    } else {
+      out[f.key] = typeof prev === 'boolean' ? prev : f.defaultValue;
+    }
+  }
+  return out;
+}
+
+/** 共用規則組選項清單元件：支援依 `groupKey` 產生 `<optgroup>`（ROOM-11） */
+export function RulesetSelectOptions({ rulesets, withSeats }: { rulesets: readonly PublicRuleset[]; withSeats?: boolean }) {
+  const t = useT();
+  const renderOption = (r: PublicRuleset) => (
+    <option key={r.id} value={r.id}>
+      {withSeats ? `${t(r.nameKey)}（${t('common.players', { n: `${r.seats.min}–${r.seats.max}` })}）` : t(r.nameKey)}
+    </option>
+  );
+  return (
+    <>
+      {groupRulesets(rulesets).map((g) =>
+        g.groupKey ? (
+          <optgroup key={g.groupKey} label={t(g.groupKey)}>
+            {g.rulesets.map(renderOption)}
+          </optgroup>
+        ) : (
+          g.rulesets.map(renderOption)
+        ),
+      )}
+    </>
+  );
+}
 
 export function defaultSettings(config: PublicConfig, over: Partial<RoomSettings> = {}): RoomSettings {
   const g = config.games.find((x) => x.id === over.gameId) ?? config.games[0]!;
   const rs = g.rulesets.find((r) => r.id === over.rulesetId) ?? g.rulesets[0]!;
+  const client = GAME_CLIENTS[g.id];
+  const ranked = over.ranked ?? false;
+  const rawTiming = over.timing ?? rs.defaultTiming ?? 'standard';
+  const timing = ranked && rawTiming === 'untimed' ? 'standard' : rawTiming;
+  const defaultOptions = ranked ? {} : resolveOptionsForRuleset(client?.optionFields, rs.id, over.gameOptions ?? {});
   return {
     gameId: g.id,
     rulesetId: rs.id,
     seats: Math.min(rs.seats.max, Math.max(rs.seats.min, 5)),
     visibility: 'public',
-    ranked: false,
-    timing: 'standard',
+    ranked,
+    timing,
     windowMode: 'standard',
     botFill: null,
     spectators: true,
-    gameOptions: {},
     ...over,
+    gameOptions: ranked ? {} : { ...defaultOptions, ...over.gameOptions },
   };
 }
 
@@ -45,6 +143,8 @@ export function RoomSettingsForm({
   const external = !!game.external;
   const seatOptions: number[] = [];
   for (let n = ruleset.seats.min; n <= ruleset.seats.max; n++) seatOptions.push(n);
+  const allowedBots = allowedBotLevels(ruleset);
+  const fields = visibleOptionFields(client?.optionFields, ruleset.id);
 
   return (
     <div className={`settings-form${compact ? ' is-compact' : ''}`}>
@@ -56,14 +156,20 @@ export function RoomSettingsForm({
             disabled={disabled}
             onChange={(e) => {
               const rs = game.rulesets.find((r) => r.id === e.target.value)!;
-              onChange({ rulesetId: rs.id, seats: Math.min(rs.seats.max, Math.max(rs.seats.min, value.seats)) });
+              const nextAllowed = allowedBotLevels(rs);
+              const nextRanked = rs.rankedEligible ? value.ranked : false;
+              const nextTiming = rs.defaultTiming ?? value.timing;
+              onChange({
+                rulesetId: rs.id,
+                seats: Math.min(rs.seats.max, Math.max(rs.seats.min, value.seats)),
+                ranked: nextRanked,
+                timing: nextRanked && nextTiming === 'untimed' ? 'standard' : nextTiming,
+                botFill: nextRanked ? null : fallbackBotLevel(value.botFill, nextAllowed),
+                gameOptions: nextRanked ? {} : resolveOptionsForRuleset(client?.optionFields, rs.id, value.gameOptions),
+              });
             }}
           >
-            {game.rulesets.map((r) => (
-              <option key={r.id} value={r.id}>
-                {t(r.nameKey)}（{t('common.players', { n: `${r.seats.min}–${r.seats.max}` })}）
-              </option>
-            ))}
+            <RulesetSelectOptions rulesets={game.rulesets} withSeats />
           </Select>
         )}
       </Field>
@@ -95,7 +201,7 @@ export function RoomSettingsForm({
         <Segmented
           label={t('settings.ranked')}
           value={value.ranked ? 'ranked' : 'casual'}
-          onChange={(v) => !disabled && onChange(v === 'ranked' ? { ranked: true, botFill: null, windowMode: 'standard', gameOptions: {} } : { ranked: false })}
+          onChange={(v) => !disabled && onChange(v === 'ranked' ? { ranked: true, botFill: null, windowMode: 'standard', gameOptions: {} } : { ranked: false, gameOptions: resolveOptionsForRuleset(client?.optionFields, ruleset.id, value.gameOptions) })}
           options={[
             { value: 'casual', label: t('common.casual'), disabled },
             // 不計時的房間不能改成積分（MATCH-18）：先改計時檔位，不替使用者改寫已選的檔位
@@ -104,7 +210,7 @@ export function RoomSettingsForm({
         />
       </div>
       {!canRanked && <p className="muted small">{t('platform.err.ranked-requires-member')}</p>}
-      {canRanked && !value.ranked && value.timing === 'untimed' && <p className="muted small">{t('platform.err.ranked-untimed')}</p>}
+      {canRanked && !value.ranked && ruleset.rankedEligible && value.timing === 'untimed' && <p className="muted small">{t('platform.err.ranked-untimed')}</p>}
       {!external && (
         <>
           <div className="settings-form__row">
@@ -135,21 +241,41 @@ export function RoomSettingsForm({
                 {(id) => (
                   <Select id={id} value={value.botFill ?? ''} disabled={disabled} onChange={(e) => onChange({ botFill: (e.target.value || null) as RoomSettings['botFill'] })}>
                     <option value="">{t('bot.none')}</option>
-                    <option value="easy">{t('bot.easy')}</option>
-                    <option value="normal">{t('bot.normal')}</option>
-                    <option value="hard">{t('bot.hard')}</option>
+                    {allowedBots.map((lv) => (
+                      <option key={lv} value={lv}>
+                        {t(`bot.${lv}`)}
+                      </option>
+                    ))}
                   </Select>
                 )}
               </Field>
-              {client?.optionFields?.map((f) => (
-                <Toggle
-                  key={f.key}
-                  disabled={disabled}
-                  checked={(value.gameOptions[f.key] as boolean | undefined) ?? f.default}
-                  onChange={(v) => onChange({ gameOptions: { ...value.gameOptions, [f.key]: v } })}
-                  label={t(f.labelKey)}
-                />
-              ))}
+              {fields.map((f) =>
+                f.type === 'select' ? (
+                  <Field key={f.key} label={t(f.labelKey)}>
+                    {(id) => {
+                      const cur = value.gameOptions[f.key];
+                      const selected = typeof cur === 'string' && f.options.some((o) => o.value === cur) ? cur : f.defaultValue;
+                      return (
+                        <Select id={id} value={selected} disabled={disabled} onChange={(e) => onChange({ gameOptions: { ...value.gameOptions, [f.key]: e.target.value } })}>
+                          {f.options.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {t(o.labelKey)}
+                            </option>
+                          ))}
+                        </Select>
+                      );
+                    }}
+                  </Field>
+                ) : (
+                  <Toggle
+                    key={f.key}
+                    disabled={disabled}
+                    checked={(value.gameOptions[f.key] as boolean | undefined) ?? f.defaultValue}
+                    onChange={(v) => onChange({ gameOptions: { ...value.gameOptions, [f.key]: v } })}
+                    label={t(f.labelKey)}
+                  />
+                ),
+              )}
             </>
           )}
         </>

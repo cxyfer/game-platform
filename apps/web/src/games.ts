@@ -1,4 +1,5 @@
 import type { GameModule } from '@platform/game-sdk';
+import type { PublicConfig } from '@platform/protocol';
 import type { GameClientEntry, GameClientModule, Locale } from '@platform/ui-kit';
 import { registerMessages } from './i18n/tables';
 import { exposeShared } from './shared';
@@ -17,6 +18,22 @@ export const GAME_CLIENTS: Record<string, AnyClient> = {};
 export const GAME_RULES: Record<string, AnyRules> = {};
 const RULES_BY_VERSION = new Map<string, AnyRules>();
 const PRELOADED = new Map<string, Promise<void>>();
+const GAME_STYLES: Record<string, string[]> = {};
+
+/** 篩選至少有一個可計分規則組的遊戲（RATE-03c） */
+export function rankedGames<T extends { rulesets: ReadonlyArray<{ rankedEligible: boolean }> }>(games: readonly T[]): T[] {
+  return games.filter((g) => g.rulesets.some((r) => r.rankedEligible));
+}
+
+/** 檢查某款遊戲是否有登記外部樣式表 URL（PKG-06） */
+export function hasGameStyles(gameId: string): boolean {
+  return (GAME_STYLES[gameId]?.length ?? 0) > 0;
+}
+
+/** 登記遊戲樣式表路徑，供對局與重播頁面按需掛載（PKG-06） */
+export function registerGameStyles(gameId: string, styles: readonly string[]): void {
+  GAME_STYLES[gameId] = [...styles];
+}
 
 /** 對局與重播固定在開局版本（P-MATCH-06）；前端沒有那個版本時回 undefined */
 export function rulesFor(gameId: string, rulesVersion: string): AnyRules | undefined {
@@ -108,17 +125,54 @@ function readGameList(): GameAsset[] {
   }
 }
 
-/** 伺服器沒注入樣式連結時（例如前端放在別處）自己補上 */
-function ensureStyle(href: string): void {
-  if (document.querySelector(`link[rel="stylesheet"][href="${CSS.escape(href)}"]`)) return;
-  const link = document.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = href;
-  document.head.append(link);
+/** 進入特定遊戲的對局或重播時掛載該遊戲的樣式表，等待載入完成避免 FOUC（PKG-06） */
+export async function mountGameStyles(gameId: string): Promise<void> {
+  const styles = GAME_STYLES[gameId] ?? [];
+  if (!styles.length || typeof document === 'undefined') return;
+  await Promise.all(
+    styles.map(
+      (href) =>
+        new Promise<void>((resolve) => {
+          const existing = document.querySelector(`link[rel="stylesheet"][data-game-style="${CSS.escape(gameId)}"][href="${CSS.escape(href)}"]`);
+          if (existing) {
+            resolve();
+            return;
+          }
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = href;
+          link.dataset.gameStyle = gameId;
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          if (typeof link.addEventListener === 'function') {
+            link.addEventListener('load', done, { once: true });
+            link.addEventListener('error', done, { once: true });
+          } else {
+            link.onload = done;
+            link.onerror = done;
+          }
+          document.head.append(link);
+          // 已經有快取或非瀏覽器測試環境（沒有載入事件）時避免永久掛住
+          if ('sheet' in link && link.sheet) done();
+        }),
+    ),
+  );
+}
+
+/** 離開特定遊戲的對局或重播時卸載其樣式表（PKG-06） */
+export function unmountGameStyles(gameId: string): void {
+  if (typeof document === 'undefined') return;
+  const links = document.querySelectorAll(`link[rel="stylesheet"][data-game-style="${CSS.escape(gameId)}"]`);
+  for (const el of links) el.remove();
 }
 
 /**
- * 開機時載入所有遊戲，完成後才畫畫面。一款遊戲載入失敗不影響其他遊戲與平台頁面；
+ * 開機時載入所有遊戲的 JS 入口，完成後才畫畫面。一款遊戲載入失敗不影響其他遊戲與平台頁面；
+ * 樣式表 URL 只登記於 GAME_STYLES，待進入該遊戲對局或重播時才掛載（PKG-06）。
  * 開發模式（Vite 直接提供 index.html，沒有注入清單）改用 workspace 內的原始碼。
  */
 export async function loadGames(): Promise<void> {
@@ -132,7 +186,7 @@ export async function loadGames(): Promise<void> {
   await Promise.all(
     list.map(async (g) => {
       try {
-        for (const s of g.styles) ensureStyle(s);
+        registerGameStyles(g.id, g.styles);
         const mod = (await import(/* @vite-ignore */ g.script)) as { default: GameClientEntry };
         registerGame(mod.default);
       } catch (e) {

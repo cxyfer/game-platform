@@ -1,22 +1,36 @@
 import { QUICK_PHRASES } from '@platform/protocol/phrases';
 import { Button, Dialog, Field } from '@platform/ui-kit';
 import { useEffect, useRef, useState } from 'react';
-import { useT } from '../i18n';
+import { GAME_CLIENTS } from '../games';
+import { hasTranslation, useLocale, useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
 import { realtime } from '../lib/realtime';
 import { setState, toast, useStore, type ChatMessage } from '../state/store';
 
 const EMPTY: ChatMessage[] = [];
 
-/** 房間聊天（P-CHAT-01～03）：靜音存在本機、快捷短語、檢舉 */
-export function ChatPanel({ roomId, matchId }: { roomId: string; matchId?: string | null }) {
+/** 房間聊天（CHAT-01～03）：靜音存在本機、通用與遊戲專屬快捷短語、檢舉 */
+export function ChatPanel({ roomId, matchId, gameId }: { roomId: string; matchId?: string | null; gameId?: string }) {
   const t = useT();
+  const locale = useLocale();
   const msgs = useStore((s) => s.chat[roomId] ?? EMPTY);
   const muted = useStore((s) => s.muted);
   const me = useStore((s) => s.me);
+  const config = useStore((s) => s.config);
   const [text, setText] = useState('');
   const [report, setReport] = useState<ChatMessage | null>(null);
   const listRef = useRef<HTMLOListElement>(null);
+
+  const gameQuick = gameId ? config?.games.find((g) => g.id === gameId)?.quickPhrases : undefined;
+  const clientQuick = gameId ? GAME_CLIENTS[gameId]?.quickPhrases : undefined;
+  const phrases: readonly string[] = gameQuick ?? clientQuick ?? QUICK_PHRASES;
+  const phraseText = (p: string) => {
+    if (gameId) {
+      const gameKey = `${gameId}.phrase.${p}`;
+      if (hasTranslation(locale, gameKey)) return t(gameKey);
+    }
+    return t(`chat.phrase.${p}`);
+  };
 
   useEffect(() => {
     const el = listRef.current;
@@ -38,7 +52,7 @@ export function ChatPanel({ roomId, matchId }: { roomId: string; matchId?: strin
           return (
             <li key={m.id} className={`chat__msg${m.userId === me?.id ? ' is-me' : ''}`}>
               <span className="chat__name">{m.name}</span>
-              <span className="chat__text">{isMuted ? <i className="muted">{t('chat.muted')}</i> : m.phrase ? <b>{t(`chat.phrase.${m.phrase}`)}</b> : m.text}</span>
+              <span className="chat__text">{isMuted ? <i className="muted">{t('chat.muted')}</i> : m.phrase ? <b>{phraseText(m.phrase)}</b> : m.text}</span>
               {m.userId !== me?.id && (
                 <span className="chat__tools">
                   <button type="button" onClick={() => toggleMute(m.userId)}>
@@ -54,9 +68,9 @@ export function ChatPanel({ roomId, matchId }: { roomId: string; matchId?: strin
         })}
       </ol>
       <div className="chat__phrases" role="group" aria-label={t('chat.phrases')}>
-        {QUICK_PHRASES.map((p) => (
+        {phrases.map((p) => (
           <button key={p} type="button" className="chat__phrase" onClick={() => send({ phrase: p })}>
-            {t(`chat.phrase.${p}`)}
+            {phraseText(p)}
           </button>
         ))}
       </div>

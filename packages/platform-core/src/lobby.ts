@@ -1,4 +1,4 @@
-import type { BotLevel, SeatAttributes } from '@platform/game-sdk';
+import { resolveBotLevel, type BotLevel, type SeatAttributes } from '@platform/game-sdk';
 import type { RoomSeatState, RoomSettings, RoomState, RoomSummary, ServerMsg, UserPublic } from '@platform/protocol';
 import { QUICK_PHRASES, roomSettings } from '@platform/protocol';
 import type { PlayerAttributes } from './attributes';
@@ -182,6 +182,7 @@ export class Lobby {
     }
     // 積分局必須計時（MATCH-18）：不計時的對局可以被無限拖延
     if (s.ranked && s.timing === 'untimed') throw new LobbyError('ranked-untimed');
+    if (s.botFill && ruleset.botLevels && !ruleset.botLevels.includes(s.botFill)) throw new LobbyError('bad-bot-level');
     if (s.seats < ruleset.seats.min || s.seats > ruleset.seats.max) throw new LobbyError('bad-seat-count');
     const opts = ruleset.options.safeParse(s.gameOptions);
     if (!opts.success) throw new LobbyError('bad-game-options');
@@ -311,13 +312,37 @@ export class Lobby {
     this.mustHost(r, userId);
     if (r.resume) throw new LobbyError('resume-locked');
     if (patch.ranked && !r.settings.ranked && !(await this.d.identity.isVerifiedMember(userId))) throw new LobbyError('ranked-requires-member');
-    const next = this.validate({ ...r.settings, ...patch });
+    const nextGameId = patch.gameId ?? r.settings.gameId;
+    const nextRulesetId = patch.rulesetId ?? r.settings.rulesetId;
+    const targetRuleset = this.d.registry.ruleset(nextGameId, nextRulesetId);
+    const adjustedPatch = { ...patch };
+    // 切換規則組且未顯式指定 botFill 時，將不再允許的補位電腦等級降級至規則組允許的等級（ROOM-11c）
+    if (
+      patch.rulesetId &&
+      patch.rulesetId !== r.settings.rulesetId &&
+      patch.botFill === undefined &&
+      r.settings.botFill &&
+      targetRuleset?.botLevels &&
+      !targetRuleset.botLevels.includes(r.settings.botFill)
+    ) {
+      adjustedPatch.botFill = resolveBotLevel(r.settings.botFill, targetRuleset.botLevels);
+    }
+    const next = this.validate({ ...r.settings, ...adjustedPatch });
     if (next.seats < r.seats.filter((s) => s.userId || s.bot).length) {
       // 縮減座位時不能把已入座的人擠掉
       const lost = r.seats.slice(next.seats).some((s) => s.userId || s.bot);
       if (lost) throw new LobbyError('seats-occupied');
     }
-    if (next.ranked) for (const s of r.seats) s.bot = null;
+    if (next.ranked) {
+      for (const s of r.seats) s.bot = null;
+    } else if (targetRuleset?.botLevels) {
+      // 切換規則組後同步清除或降級已入座但不被允許的電腦等級（ROOM-11c）
+      for (const s of r.seats) {
+        if (s.bot && !targetRuleset.botLevels.includes(s.bot)) {
+          s.bot = resolveBotLevel(s.bot, targetRuleset.botLevels);
+        }
+      }
+    }
     r.settings = next;
     r.resize(next.seats);
     r.unreadyAll();
@@ -353,6 +378,8 @@ export class Lobby {
     if (r.resume) throw new LobbyError('resume-locked');
     if (r.settings.ranked && level) throw new LobbyError('ranked-no-bots');
     if (level && this.d.registry.current(r.settings.gameId)?.external) throw new LobbyError('external-no-bots');
+    const ruleset = this.d.registry.ruleset(r.settings.gameId, r.settings.rulesetId);
+    if (level && ruleset?.botLevels && !ruleset.botLevels.includes(level)) throw new LobbyError('bad-bot-level');
     const s = r.seats[seat];
     if (!s) throw new LobbyError('bad-seat');
     if (s.userId) throw new LobbyError('seat-taken');
@@ -617,7 +644,8 @@ export class Lobby {
     const r = this.mustGet(roomId);
     if (!r.members.has(user.id)) throw new LobbyError('not-in-room');
     if (!text && !phrase) throw new LobbyError('empty-chat');
-    if (phrase && !(QUICK_PHRASES as readonly string[]).includes(phrase)) throw new LobbyError('bad-phrase');
+    const allowedPhrases = this.d.registry.current(r.settings.gameId)?.module.quickPhrases ?? QUICK_PHRASES;
+    if (phrase && !(allowedPhrases as readonly string[]).includes(phrase)) throw new LobbyError('bad-phrase');
     if (!this.chatLimit.allow(user.id)) throw new LobbyError('chat-rate');
     const clean = text ? text.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200) : null;
     if (text && !clean) throw new LobbyError('empty-chat');
@@ -747,9 +775,12 @@ export class QuickMatch {
   ) {}
 
   async join(user: UserPublic, sub: Subscriber, gameId: string, rulesetId: string, ranked: boolean, score: number): Promise<void> {
-    if (!this.d.registry.ruleset(gameId, rulesetId)) throw new LobbyError('unknown-ruleset');
+    const ruleset = this.d.registry.ruleset(gameId, rulesetId);
+    if (!ruleset) throw new LobbyError('unknown-ruleset');
     // 快速配對會用電腦補位，外接遊戲沒有電腦（EXT-03a）
     if (this.d.registry.current(gameId)?.external) throw new LobbyError('external-no-quick');
+    if (ruleset.quickMatchEligible === false) throw new LobbyError('quick-match-disabled');
+    if (ranked && !ruleset.rankedEligible) throw new LobbyError('ranked-ruleset');
     if (this.d.matches.activeMatchOf(user.id) || this.d.external.activeOf(user.id)) throw new LobbyError('already-in-match');
     if (ranked && !(await this.d.identity.isVerifiedMember(user.id))) throw new LobbyError('ranked-requires-member');
     this.entries.set(user.id, { user, sub, gameId, rulesetId, ranked, since: this.d.clock.now(), score });
@@ -796,7 +827,8 @@ export class QuickMatch {
       if (!list[0]!.ranked) {
         if (list.length >= max) await this.form(list.slice(0, max), max, null);
         else if (now - list[0]!.since >= QuickMatch.CASUAL_WAIT_MS) {
-          await this.form(list.slice(0, max), Math.max(min, list.length), 'normal');
+          const botFill = ruleset.botLevels ? resolveBotLevel('normal', ruleset.botLevels) : 'normal';
+          await this.form(list.slice(0, max), Math.max(min, list.length), botFill);
         }
         continue;
       }
@@ -810,6 +842,10 @@ export class QuickMatch {
   private async form(entries: QueueEntry[], seats: number, botFill: BotLevel | null) {
     for (const e of entries) this.entries.delete(e.user.id);
     const first = entries[0]!;
+    const ruleset = this.d.registry.ruleset(first.gameId, first.rulesetId);
+    const timing = first.ranked && ruleset?.defaultTiming === 'untimed' ? 'standard' : (ruleset?.defaultTiming ?? 'standard');
+    const parsedOpts = !first.ranked && ruleset ? ruleset.options.safeParse({}) : null;
+    const gameOptions = parsedOpts?.success ? (parsedOpts.data as Record<string, unknown>) : {};
     try {
       await this.lobby.createQuick(
         entries.map((e) => ({ user: e.user, sub: e.sub })),
@@ -819,11 +855,11 @@ export class QuickMatch {
           seats,
           visibility: 'private',
           ranked: first.ranked,
-          timing: 'standard',
+          timing,
           windowMode: 'standard',
           botFill,
           spectators: true,
-          gameOptions: {},
+          gameOptions,
         },
       );
       for (const e of entries) e.sub.send({ type: 'queue.state', queued: false });

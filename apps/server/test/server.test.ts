@@ -2381,3 +2381,34 @@ describe('外接報告送入的路由（EXT-06、EXT-07）', () => {
     for (const s of m.sockets) s.close();
   });
 });
+
+describe('檢舉與停權（CHAT-03）', () => {
+  it('[CHAT-03] 玩家可檢舉其他玩家，管理員可查看並停權且即時踢下線與阻擋登入', async () => {
+    const { server, base, port, mailer } = await boot();
+    const reporter = new Client(base);
+    await reporter.req('POST', '/api/session', {});
+    const targetReg = await verifiedEmailMember(base, mailer, { email: 'badguy@example.com' });
+    const targetWs = await Socket.open(port, targetReg.client.cookie);
+    await targetWs.wait('welcome');
+
+    const rep = await reporter.req('POST', '/api/reports', { targetUserId: targetReg.guest.id, reason: 'toxic chat' });
+    expect(rep.status).toBe(200);
+    expect((await reporter.req('GET', '/api/admin/reports')).status).toBe(403);
+
+    const admin = new Client(base);
+    const adminUser = (await admin.req('POST', '/api/session', {})).json.user;
+    await server.ctx.db.updateTable('users').set({ role: 'admin' }).where('id', '=', adminUser.id).execute();
+
+    const list = await admin.req('GET', '/api/admin/reports');
+    expect(list.status).toBe(200);
+    expect(list.json).toEqual([expect.objectContaining({ target_user_id: targetReg.guest.id, reason: 'toxic chat', status: 'open', banned: false })]);
+
+    const banned = await admin.req('POST', `/api/admin/users/${targetReg.guest.id}/ban`, { banned: true });
+    expect(banned.status).toBe(200);
+    expect(await targetWs.closed).toEqual({ code: 4003, reason: 'banned' });
+    expect((await targetReg.client.req('GET', '/api/me')).status).toBe(401);
+    const relogin = await new Client(base).req('POST', '/api/auth/login', { email: targetReg.email, password: targetReg.password });
+    expect(relogin.status).toBe(403);
+    expect(relogin.json.error).toBe('banned');
+  });
+});

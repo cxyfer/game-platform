@@ -128,6 +128,20 @@ function checkIdentifiers(module: GameServerEntry['modules'][number]['module']):
   // 續玩層級：補位續玩是保留的名稱，不能宣告（SDK-09a）
   const resume = resumeProblems(module.resume);
   if (resume.length) throw new Error(`invalid resume: ${resume.join('; ')}`);
+  // 快捷短語（CHAT-02a）：若宣告須為非空陣列、無重複、每項長度 1～32 字元
+  if (module.quickPhrases !== undefined) {
+    if (!Array.isArray(module.quickPhrases) || module.quickPhrases.length === 0) {
+      throw new Error('module.quickPhrases must be a non-empty array');
+    }
+    const seen = new Set<string>();
+    for (const p of module.quickPhrases) {
+      if (typeof p !== 'string' || p.length === 0 || p.length > 32) {
+        throw new Error('module.quickPhrases items must be 1 to 32 characters');
+      }
+      if (seen.has(p)) throw new Error(`module.quickPhrases has duplicate phrase "${p}"`);
+      seen.add(p);
+    }
+  }
 }
 
 /** 入口的形狀檢查：型別在執行期不存在，載入陌生套件時至少確認合約的骨架 */

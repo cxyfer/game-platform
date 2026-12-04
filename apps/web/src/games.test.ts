@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { GameModule } from '@platform/game-sdk';
 import { timerFraction, type GameClientModule } from '@platform/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { formatGameStat, GAME_CLIENTS, GAME_RULES, legalCommands, pickGame, preloadGame, registerGame } from './games';
+import { formatGameStat, GAME_CLIENTS, GAME_RULES, hasGameStyles, legalCommands, loadGames, mountGameStyles, pickGame, preloadGame, rankedGames, registerGame, registerGameStyles, unmountGameStyles } from './games';
 
 const dummyRules = (id: string): GameModule<unknown, unknown, unknown, unknown> => ({
   id,
@@ -30,11 +34,15 @@ const dummyClient = (id: string, overrides: Partial<GameClientModule> = {}): Gam
 });
 
 const createdIds: string[] = [];
+const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllGlobals();
+  for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
   for (const id of createdIds.splice(0)) {
     delete GAME_CLIENTS[id];
     delete GAME_RULES[id];
+    registerGameStyles(id, []);
   }
 });
 
@@ -112,5 +120,89 @@ describe('多遊戲與零遊戲選擇輔助', () => {
     expect(timerFraction(0, 40_000, 150_000, 300_000)).toEqual({ inBank: true, shown: 150_000, frac: 0.5 });
     expect(timerFraction(0, 40_000, 30_000)).toEqual({ inBank: true, shown: 30_000, frac: 0.5 });
     expect(timerFraction(20_000, 40_000, 300_000, 300_000)).toEqual({ inBank: false, shown: 20_000, frac: 0.5 });
+  });
+
+  it('[PKG-06] loadGames 不預先注入樣式表，僅於 mountGameStyles 掛載並於 unmountGameStyles 卸載', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'web-pkg06-'));
+    tempDirs.push(dir);
+    const makeMod = (id: string) => {
+      const f = join(dir, `${id}.mjs`);
+      writeFileSync(
+        f,
+        `export default {
+          client: { id: '${id}', nameKey: '${id}.name', Table: () => null, RulesHelp: () => null, messages: { 'zh-TW': { '${id}.name': '${id}' }, en: { '${id}.name': '${id}' } }, preload: async () => undefined },
+          rules: [{ id: '${id}', rulesVersion: '1', rulesets: [], commandSchema: {}, setup: () => ({}), pending: () => [], apply: () => ({ ok: true, state: {}, events: [] }), view: () => ({}), redact: (e) => e, onTimeout: () => ({}), outcome: () => null, hiddenFacts: () => [] }]
+        };`,
+      );
+      return pathToFileURL(f).href;
+    };
+    const assets = [
+      { id: 'ga', version: '1.0.0', script: makeMod('ga'), styles: ['/games/ga/a.css'] },
+      { id: 'gb', version: '1.0.0', script: makeMod('gb'), styles: ['/games/gb/b.css'] },
+    ];
+    createdIds.push('ga', 'gb');
+
+    const headLinks: Array<{ rel: string; href: string; dataset: Record<string, string>; remove: () => void }> = [];
+    const fakeDocument = {
+      getElementById: (id: string) => (id === 'platform-games' ? { textContent: JSON.stringify(assets) } : null),
+      createElement: () => {
+        const listeners: Record<string, Array<() => void>> = {};
+        const el = {
+          rel: '',
+          href: '',
+          dataset: {} as Record<string, string>,
+          sheet: null as unknown,
+          addEventListener: (ev: string, fn: () => void) => {
+            (listeners[ev] ??= []).push(fn);
+          },
+          remove: () => {
+            const idx = headLinks.indexOf(el);
+            if (idx >= 0) headLinks.splice(idx, 1);
+          },
+          _emitLoad: () => {
+            el.sheet = {};
+            for (const fn of listeners.load ?? []) fn();
+          },
+        };
+        return el;
+      },
+      querySelector: (sel: string) => {
+        const gid = sel.match(/data-game-style="([^"]+)"/)?.[1];
+        const href = sel.match(/href="([^"]+)"/)?.[1];
+        return headLinks.find((l) => (!gid || l.dataset.gameStyle === gid) && (!href || l.href === href)) ?? null;
+      },
+      querySelectorAll: (sel: string) => {
+        const gid = sel.match(/data-game-style="([^"]+)"/)?.[1];
+        return headLinks.filter((l) => !gid || l.dataset.gameStyle === gid);
+      },
+      head: {
+        append: (el: (typeof headLinks)[number] & { _emitLoad?: () => void }) => {
+          headLinks.push(el);
+          el._emitLoad?.();
+        },
+      },
+    };
+    vi.stubGlobal('CSS', { escape: (s: string) => s });
+    vi.stubGlobal('document', fakeDocument);
+
+    await loadGames();
+    expect(headLinks).toEqual([]);
+    expect(hasGameStyles('ga')).toBe(true);
+    expect(hasGameStyles('gb')).toBe(true);
+
+    await mountGameStyles('ga');
+    expect(headLinks.map((l) => [l.dataset.gameStyle, l.href])).toEqual([['ga', '/games/ga/a.css']]);
+
+    unmountGameStyles('ga');
+    expect(headLinks).toEqual([]);
+  });
+
+  it('[RATE-03c] rankedGames 只保留至少有一個可計分規則組的遊戲', () => {
+    expect(
+      rankedGames([
+        { id: 'casual', rulesets: [{ rankedEligible: false }] },
+        { id: 'mixed', rulesets: [{ rankedEligible: false }, { rankedEligible: true }] },
+      ]).map((g) => g.id),
+    ).toEqual(['mixed']);
   });
 });

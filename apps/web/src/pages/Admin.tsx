@@ -1,10 +1,11 @@
+import type { PublicConfig } from '@platform/protocol';
 import { Badge, Button, Dialog, Field, Panel, Select } from '@platform/ui-kit';
 import { useCallback, useEffect, useState } from 'react';
-import { GAME_CLIENTS, pickGame } from '../games';
+import { GAME_CLIENTS, pickGame, rankedGames } from '../games';
 import { useLocale, useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
 import { Link, useLocation } from '../lib/router';
-import { toast, useStore } from '../state/store';
+import { setState, toast, useStore } from '../state/store';
 
 interface ReportRow {
   id: string;
@@ -56,7 +57,8 @@ export function Admin() {
       load();
     }, fail);
 
-  const game = pickGame(config.games, selectedGameId);
+  const ranked = rankedGames(config.games);
+  const game = pickGame(ranked, selectedGameId);
   const gameName = (id: string) => {
     const client = GAME_CLIENTS[id];
     return client ? t(client.nameKey) : id;
@@ -97,23 +99,23 @@ export function Admin() {
         </Panel>
         <Panel title={t('admin.seasons')}>
           {!game ? (
-            <p className="muted">{t('home.gamesEmpty')}</p>
+            <p className="muted">{config.games.length ? t('leaderboard.noRankedGames') : t('home.gamesEmpty')}</p>
           ) : (
             <>
               <p>
-                {config.season ? (
+                {game.season ? (
                   <>
-                    {t('leaderboard.season')}：<b>{config.season.name}</b>
+                    {t('leaderboard.season')}：<b>{game.season.name}</b>
                   </>
                 ) : (
                   <span className="muted">{t('common.empty')}</span>
                 )}
               </p>
-              {config.games.length > 1 && (
+              {ranked.length > 1 && (
                 <Field label={t('leaderboard.game')}>
                   {(id) => (
                     <Select id={id} value={game.id} onChange={(e) => setSelectedGameId(e.target.value)}>
-                      {config.games.map((g) => (
+                      {ranked.map((g) => (
                         <option key={g.id} value={g.id}>
                           {gameName(g.id)}
                         </option>
@@ -198,6 +200,7 @@ export function Admin() {
                 if (!game) return;
                 api<{ season: string }>('POST', '/api/admin/seasons/next', { gameId: game.id }).then((r) => {
                   toast(t('admin.seasonStarted', { id: r.season }), 'ok');
+                  void api<PublicConfig>('GET', '/api/config').then((c) => setState({ config: c }), () => undefined);
                   load();
                 }, fail);
               }}
