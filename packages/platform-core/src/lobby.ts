@@ -512,11 +512,11 @@ export class Lobby {
       for (const s of humans) if (!(await this.d.identity.isVerifiedMember(s.userId!))) throw new LobbyError('ranked-requires-member');
     }
     // 開局 await 期間所有真人離房會關閉房間：不再建立孤兒對局或通知遊戲伺服器
-    if (r.state === 'closed') throw new LobbyError('no-room');
+    if (this.isClosed(r)) throw new LobbyError('no-room');
     if (g.external) return this.startExternal(r, humans.map((s) => s.userId!), names);
     // 開局當下快照每位真人在這款遊戲的玩家資料（REC-06）；之後玩家改設定不影響這一局，電腦座位是空物件
     const attrs = await this.d.attributes.snapshot(humans.map((s) => s.userId!), settings.gameId);
-    if (r.state === 'closed') throw new LobbyError('no-room');
+    if (this.isClosed(r)) throw new LobbyError('no-room');
     // 依座位順序組成對局：空位由電腦補上，沒有補位就略過空位
     const seats: Array<{ userId: string | null; bot: BotLevel | null; name: string; attributes: SeatAttributes }> = [];
     let botN = 0;
@@ -535,7 +535,7 @@ export class Lobby {
       settings: { timing: settings.timing, windowMode: settings.windowMode, ranked: settings.ranked, spectators: settings.spectators },
     });
     // 建立對局期間房間已關閉：不復活房間，真人全部改由電腦代打讓這場對局自行結束
-    if (r.state === 'closed') {
+    if (this.isClosed(r)) {
       for (const s of roomSeats) if (s.userId) await m.leave(s.userId);
       throw new LobbyError('no-room');
     }
@@ -569,7 +569,7 @@ export class Lobby {
         throw e;
       }
       // 續玩載入期間房間已關閉：不復活房間，真人全部改由電腦代打
-      if (r.state === 'closed') {
+      if (this.isClosed(r)) {
         for (const u of humans) await m.leave(u);
         throw new LobbyError('no-room');
       }
@@ -738,6 +738,14 @@ export class Lobby {
   }
 
   // ─── 內部 ───
+
+  /**
+   * 房間是否已關閉。開局途中的 await 期間，別的呼叫（例如最後一位真人離房）可能把 `r.state` 改成 `closed`，
+   * TypeScript 看不到這種並發改寫，直接比較 `r.state` 會被窄化；跨 await 的檢查統一走這裡
+   */
+  private isClosed(r: Room): boolean {
+    return r.state === 'closed';
+  }
 
   private mustGet(roomId: string): Room {
     const r = this.rooms.get(roomId);
