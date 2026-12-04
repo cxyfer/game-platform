@@ -129,7 +129,7 @@ describe('跨 Repo SDK 套件發佈建置（PKG-06a）', () => {
 import { fuzz } from '@platform/game-sdk/testing';
 import { Button, type GameClientModule } from '@platform/ui-kit';
 import { buildGamePackage, sharedModulesPlugin } from '@platform/game-build';
-export type Check = [GameModule, BotPolicy<unknown, unknown>, GameClientModule, typeof fuzz, typeof Button, typeof buildGamePackage, typeof sharedModulesPlugin];
+export type Check = [GameModule<unknown, unknown, unknown, unknown>, BotPolicy<unknown, unknown>, GameClientModule, typeof fuzz, typeof Button, typeof buildGamePackage, typeof sharedModulesPlugin];
 `,
     );
     const { options, errors } = ts.convertCompilerOptionsFromJson(
