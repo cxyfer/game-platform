@@ -103,7 +103,7 @@ function apply(
         ...s,
         hands: nextHands,
         tablePlays: nextTablePlays,
-        turn: nextSeat(s.turn, s.n, 1),
+        turn: nextSeat(s.turn, s.n, 'cw'),
       },
       events,
     };

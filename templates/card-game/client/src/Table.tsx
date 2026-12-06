@@ -3,7 +3,6 @@ import {
   CardHand,
   EventLog,
   PlayingCard,
-  SeatBadge,
   SeatStrip,
   TableCenter,
   useEventLog,
@@ -61,31 +60,30 @@ export function CardGameTable(props: Props) {
 
   return (
     <div className="{{CSS_PREFIX}}-table">
-      <SeatStrip>
-        {seats.map((s) => (
-          <SeatBadge
-            key={s.seat}
-            seat={s.seat}
-            name={s.name}
-            cardCount={view.zones.handCounts[s.seat] ?? 0}
-            score={view.scores[s.seat] ?? 0}
-            isTurn={!view.done && view.turn === s.seat}
-            isDealer={view.leader === s.seat}
-            isViewer={viewer.kind === 'seat' && viewer.seat === s.seat}
-            bot={s.bot}
-            connected={s.connected}
-            deadline={deadlines[s.seat]}
-            bank={banks[s.seat]}
-            bankTotal={timeBankMs}
-            serverNow={serverNow}
-          />
-        ))}
-      </SeatStrip>
+      <SeatStrip
+        seats={seats.map((s) => ({
+          seat: s.seat,
+          name: s.name,
+          cardCount: view.zones.handCounts[s.seat] ?? 0,
+          score: view.scores[s.seat] ?? 0,
+          isTurn: !view.done && view.turn === s.seat,
+          isDealer: view.leader === s.seat,
+          isViewer: viewer.kind === 'seat' && viewer.seat === s.seat,
+          bot: s.bot,
+          connected: s.connected,
+          deadline: deadlines[s.seat],
+          bank: banks[s.seat],
+          bankTotal: timeBankMs,
+          serverNow,
+        }))}
+      />
 
       <TableCenter
-        roundLabel={`${t('{{GAME_ID}}.label.round')} ${view.round}`}
+        label={`${t('{{GAME_ID}}.label.round')} ${view.round}`}
         deckCount={view.zones.deckCount}
-        discardCount={view.zones.discard.length}
+        deckLabel={t('{{GAME_ID}}.label.deck')}
+        status={`${t('{{GAME_ID}}.label.round')} ${view.round} · ${t('{{GAME_ID}}.label.discard')} ${view.zones.discard.length}`}
+        error={error}
       >
         <div className="{{CSS_PREFIX}}-plays">
           {view.tablePlays.map((p) => (
@@ -120,18 +118,17 @@ export function CardGameTable(props: Props) {
         </>
       )}
 
-      {error && <div className="{{CSS_PREFIX}}-error">{error}</div>}
-
       <EventLog
-        items={log.map((ev, idx) => ({
-          id: `${idx}-${ev.t}`,
-          text:
-            ev.t === 'played'
-              ? `${name(ev.seat)} ${t('{{GAME_ID}}.event.played')} ${ev.card}`
-              : ev.t === 'roundWon'
-                ? `${name(ev.winner)} ${t('{{GAME_ID}}.event.roundWon')} (${ev.round})`
-                : t('{{GAME_ID}}.event.ended'),
-        }))}
+        title={t('{{GAME_ID}}.label.log')}
+        events={log}
+        emptyLabel={t('{{GAME_ID}}.label.emptyLog')}
+        renderEvent={(ev) =>
+          ev.t === 'played'
+            ? `${name(ev.seat)} ${t('{{GAME_ID}}.event.played')} ${ev.card}`
+            : ev.t === 'roundWon'
+              ? `${name(ev.winner)} ${t('{{GAME_ID}}.event.roundWon')} (${ev.round})`
+              : t('{{GAME_ID}}.event.ended')
+        }
       />
     </div>
   );

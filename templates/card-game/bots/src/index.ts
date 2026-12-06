@@ -11,7 +11,7 @@ import type { CardGameCmd, CardGameEvent, CardGameView } from '{{GAME_PKG}}/rule
 
 function rankScore(card: string): number {
   const r = cardRankOf(card);
-  return typeof r === 'string' && r !== 'JK1' && r !== 'JK2' ? rankValue(r, 'aceHigh') : 0;
+  return r !== null ? rankValue(r, 'aceHigh') : 0;
 }
 
 export const cardGameBots = createBotProvider<CardGameView, CardGameCmd, CardGameEvent>('{{GAME_ID}}', {
