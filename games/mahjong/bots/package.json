@@ -1,0 +1,13 @@
+{
+  "name": "@mahjong/bots",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@mahjong/rules": "workspace:*",
+    "@platform/card-game-kit": "workspace:*",
+    "@platform/game-sdk": "workspace:*"
+  }
+}
