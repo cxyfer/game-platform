@@ -71,6 +71,10 @@ import { buildRegistry, loadGames, type LoadedGame } from './games';
 import { createOAuthProviders, generateCodeVerifier, generateState, type OAuthProviders, type Provider } from './oauth';
 import { argon2Hasher, createMailer } from './services';
 
+/** 打包時由 apps/server/build.mjs 從根 package.json 注入；開發／測試環境為 0.0.0-dev */
+declare const __PLATFORM_VERSION__: string | undefined;
+export const PLATFORM_VERSION = typeof __PLATFORM_VERSION__ === 'string' ? __PLATFORM_VERSION__ : '0.0.0-dev';
+
 export interface ServerOptions {
   config: Config;
   log?: Logger;
@@ -460,7 +464,7 @@ export async function createPlatformServer(opts: ServerOptions): Promise<Platfor
   app.get('/healthz', async (c) => {
     try {
       await sql`select 1`.execute(db);
-      return c.json({ ok: true, matches: matches.all().filter((m) => m.status === 'playing').length });
+      return c.json({ ok: true, version: PLATFORM_VERSION, matches: matches.all().filter((m) => m.status === 'playing').length });
     } catch (e) {
       log.error('healthz failed', { error: String(e) });
       return c.json({ ok: false }, 503);

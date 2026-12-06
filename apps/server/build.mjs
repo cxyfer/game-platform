@@ -17,6 +17,12 @@ const noDevGames = {
   },
 };
 
+// 版本號單一來源為根 package.json；打包時寫入 bundle，讓 /healthz 與發佈的 tag 一致
+const rootPkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+if (typeof rootPkg.version !== 'string' || !rootPkg.version) {
+  throw new Error('根 package.json 缺少有效的 version 欄位');
+}
+
 await build({
   entryPoints: { main: 'src/main.ts', 'bot-worker': 'src/bot-worker.ts' },
   plugins: [noDevGames],
@@ -26,6 +32,7 @@ await build({
   format: 'esm',
   target: 'node22',
   sourcemap: true,
+  define: { __PLATFORM_VERSION__: JSON.stringify(rootPkg.version) },
   external: [...NATIVE, ...OPTIONAL],
   // CommonJS 相依在 ESM bundle 裡需要 require
   banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
