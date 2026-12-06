@@ -1,0 +1,21 @@
+{
+  "name": "@mini-bridge/client",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@mini-bridge/rules": "workspace:*",
+    "@platform/card-game-kit": "workspace:*",
+    "@platform/game-sdk": "workspace:*",
+    "@platform/ui-kit": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

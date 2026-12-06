@@ -1,0 +1,13 @@
+{
+  "name": "@mini-bridge/bots",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@mini-bridge/rules": "workspace:*",
+    "@platform/card-game-kit": "workspace:*",
+    "@platform/game-sdk": "workspace:*"
+  }
+}
