@@ -1,0 +1,29 @@
+{
+  "name": "{{GAME_PKG}}/bundle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./meta": "./src/meta.ts",
+    "./server": "./src/server.ts",
+    "./client": "./src/client.ts"
+  },
+  "scripts": {
+    "build": "tsx scripts/build.ts"
+  },
+  "dependencies": {
+    "@platform/card-game-kit": "workspace:*",
+    "@platform/game-sdk": "workspace:*",
+    "@platform/ui-kit": "workspace:*",
+    "{{GAME_PKG}}/bots": "workspace:*",
+    "{{GAME_PKG}}/client": "workspace:*",
+    "{{GAME_PKG}}/rules": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@platform/game-build": "workspace:*",
+    "react": "19.3.1"
+  }
+}

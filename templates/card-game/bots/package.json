@@ -1,0 +1,13 @@
+{
+  "name": "{{GAME_PKG}}/bots",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@platform/card-game-kit": "workspace:*",
+    "@platform/game-sdk": "workspace:*",
+    "{{GAME_PKG}}/rules": "workspace:*"
+  }
+}
