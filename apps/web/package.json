@@ -19,6 +19,9 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@big-two/bundle": "workspace:*",
+    "@mahjong/bundle": "workspace:*",
+    "@mini-bridge/bundle": "workspace:*",
     "@sample/bundle": "workspace:*",
     "@sample/client": "workspace:*",
     "@vitejs/plugin-react": "6.3.0",
