@@ -9,6 +9,7 @@ import {
   type BotDecision,
   type BotLevel,
   type SeatAttributes,
+  type SeatMeta,
   type Outcome,
   type Pending,
   type SeatId,
@@ -36,6 +37,8 @@ export interface MatchSeat {
    * 存進 match_seats.attributes，setup、重播與重建都用這份，不會再讀使用者目前的設定。
    */
   attributes?: SeatAttributes;
+  /** 開局時的座位自訂資料快照（SDK 6.1）；未設定時省略 */
+  meta?: SeatMeta;
 }
 
 export interface MatchSettings {
@@ -197,7 +200,11 @@ export class MatchActor {
     this.rulesetId = init.rulesetId;
     this.rulesVersion = init.rulesVersion;
     // 正規化玩家資料快照：電腦座位固定為空物件，省略視為沒有設定
-    this.seats = init.seats.map((x) => ({ ...x, attributes: x.bot ? {} : { ...(x.attributes ?? {}) } }));
+    this.seats = init.seats.map((x) => ({
+      ...x,
+      attributes: x.bot ? {} : { ...(x.attributes ?? {}) },
+      ...(x.meta !== undefined ? { meta: structuredClone(x.meta) } : {}),
+    }));
     this.gameOptions = init.gameOptions;
     this.seed = seed;
     this.startedAt = init.startedAt;
@@ -244,7 +251,7 @@ export class MatchActor {
         .execute();
       await tx
         .insertInto('match_seats')
-        .values(a.seats.map((x) => ({ match_id: a.id, seat: x.seat, user_id: x.userId, bot_level: x.bot, name: x.name, result: null, team: null, stats: null, attributes: JSON.stringify(x.attributes ?? {}) })))
+        .values(a.seats.map((x) => ({ match_id: a.id, seat: x.seat, user_id: x.userId, bot_level: x.bot, name: x.name, result: null, team: null, stats: null, attributes: JSON.stringify(x.attributes ?? {}), meta: x.meta !== undefined ? JSON.stringify(x.meta) : null })))
         .execute();
       await tx.insertInto('match_snapshots').values({ match_id: a.id, version: 0, state: JSON.stringify(a.s) }).execute();
     });
@@ -255,7 +262,14 @@ export class MatchActor {
   static async load(deps: MatchDeps, hooks: MatchHooks, row: MatchRow, restore?: RestoreState): Promise<MatchActor> {
     const opts = JSON.parse(row.options) as { settings: MatchSettings; gameOptions: unknown };
     const seatRows = await deps.db.selectFrom('match_seats').selectAll().where('match_id', '=', row.id).orderBy('seat').execute();
-    const seats: MatchSeat[] = seatRows.map((r) => ({ seat: r.seat, userId: r.user_id, bot: r.bot_level as BotLevel | null, name: r.name, attributes: JSON.parse(r.attributes) as SeatAttributes }));
+    const seats: MatchSeat[] = seatRows.map((r) => ({
+      seat: r.seat,
+      userId: r.user_id,
+      bot: r.bot_level as BotLevel | null,
+      name: r.name,
+      attributes: JSON.parse(r.attributes) as SeatAttributes,
+      ...(r.meta != null ? { meta: JSON.parse(r.meta) as SeatMeta } : {}),
+    }));
     const a = new MatchActor(
       deps,
       hooks,
@@ -333,9 +347,12 @@ export class MatchActor {
 
   // ─── 公開介面 ───
 
-  /** 傳給 `GameModule.setup` 的座位快照（與 match_seats.attributes 一致） */
+  /** 傳給 `GameModule.setup` 的座位快照（與 match_seats.attributes / meta 一致） */
   seatInit(): SeatInit[] {
-    return this.seats.map((x) => ({ attributes: { ...(x.attributes ?? {}) } }));
+    return this.seats.map((x) => ({
+      attributes: { ...(x.attributes ?? {}) },
+      ...(x.meta !== undefined ? { meta: structuredClone(x.meta) } : {}),
+    }));
   }
 
   get humanSeats(): MatchSeat[] {
@@ -1145,7 +1162,13 @@ export class MatchActor {
   }
 
   private seatsPublic(): MatchSeatPublic[] {
-    return this.seats.map((x) => ({ seat: x.seat, name: x.name, userId: x.userId, bot: x.bot }));
+    return this.seats.map((x) => ({
+      seat: x.seat,
+      name: x.name,
+      userId: x.userId,
+      bot: x.bot,
+      ...(x.meta !== undefined ? { meta: x.meta } : {}),
+    }));
   }
 
   private deadlines(): { deadlines: Record<number, number>; banks: Record<number, number> } {

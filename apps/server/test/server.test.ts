@@ -192,7 +192,7 @@ describe('HTTP 與安全（P-ID-01、P-ID-02、P-ID-08）', () => {
   it('healthz、訪客 session、Origin 檢查', async () => {
     const { base } = await boot();
     const c = new Client(base);
-    expect((await c.req('GET', '/healthz')).json).toMatchObject({ ok: true });
+    expect((await c.req('GET', '/healthz')).json).toMatchObject({ ok: true, version: expect.any(String) });
     expect((await c.req('POST', '/api/session', {}, null)).status).toBe(403);
     expect((await c.req('POST', '/api/session', {}, 'https://evil.example')).status).toBe(403);
     expect((await c.req('GET', '/api/me')).status).toBe(401);

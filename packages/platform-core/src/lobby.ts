@@ -1,4 +1,4 @@
-import { resolveBotLevel, type BotLevel, type SeatAttributes } from '@platform/game-sdk';
+import { resolveBotLevel, type BotLevel, type SeatAttributes, type SeatMeta } from '@platform/game-sdk';
 import type { RoomSeatState, RoomSettings, RoomState, RoomSummary, ServerMsg, UserPublic } from '@platform/protocol';
 import { QUICK_PHRASES, roomSettings } from '@platform/protocol';
 import type { PlayerAttributes } from './attributes';
@@ -12,7 +12,10 @@ import type { GameRegistry } from './registry';
 import { inviteCode, RateLimiter, uuid, type Clock, type Logger } from './util';
 
 export class LobbyError extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    readonly messageKey?: string,
+  ) {
     super(code);
   }
 }
@@ -22,6 +25,7 @@ interface SeatSlot {
   bot: BotLevel | null;
   ready: boolean;
   seatedAt: number;
+  meta?: SeatMeta;
 }
 
 interface Member {
@@ -141,7 +145,14 @@ export class Lobby {
   stateOf(r: Room): RoomState {
     const seats: RoomSeatState[] = r.seats.map((s, seat) => {
       const m = s.userId ? r.members.get(s.userId) : null;
-      return { seat, user: m?.user ?? null, bot: s.bot, ready: s.ready, connected: s.userId ? this.d.isOnline(s.userId) : true };
+      return {
+        seat,
+        user: m?.user ?? null,
+        bot: s.bot,
+        ready: s.ready,
+        connected: s.userId ? this.d.isOnline(s.userId) : true,
+        ...(s.meta !== undefined ? { meta: s.meta } : {}),
+      };
     });
     const seated = new Set(r.seats.map((s) => s.userId).filter(Boolean));
     return {
@@ -289,7 +300,10 @@ export class Lobby {
       // 對局中離開房間等於放棄，由電腦代打到結束（P-ROOM-09）
       await this.d.matches.get(r.matchId)?.leave(userId);
     }
-    if (seat >= 0 && r.state !== 'playing') r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    if (seat >= 0 && r.state !== 'playing') {
+      const keepMeta = r.resume && r.seats[seat]!.meta !== undefined ? { meta: r.seats[seat]!.meta } : {};
+      r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0, ...keepMeta };
+    }
     const subs = r.members.get(userId)?.subs ?? new Set();
     r.members.delete(userId);
     for (const s of subs) s.send({ type: 'room.closed', roomId: r.id, reason: 'left' });
@@ -311,8 +325,13 @@ export class Lobby {
 
   private seatUser(r: Room, userId: string, seat: number) {
     const cur = r.seatOf(userId);
-    if (cur >= 0) r.seats[cur] = { userId: null, bot: null, ready: false, seatedAt: 0 };
-    r.seats[seat] = { userId, bot: null, ready: false, seatedAt: this.d.clock.now() };
+    if (cur === seat) return;
+    if (cur >= 0) {
+      const keepCurMeta = r.resume && r.seats[cur]!.meta !== undefined ? { meta: r.seats[cur]!.meta } : {};
+      r.seats[cur] = { userId: null, bot: null, ready: false, seatedAt: 0, ...keepCurMeta };
+    }
+    const keepTargetMeta = r.resume && r.seats[seat]!.meta !== undefined ? { meta: r.seats[seat]!.meta } : {};
+    r.seats[seat] = { userId, bot: null, ready: false, seatedAt: this.d.clock.now(), ...keepTargetMeta };
   }
 
   async sit(roomId: string, userId: string, seat: number): Promise<void> {
@@ -339,7 +358,10 @@ export class Lobby {
     const r = this.mustWaiting(roomId);
     if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
     const seat = r.seatOf(userId);
-    if (seat >= 0) r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    if (seat >= 0) {
+      const keepMeta = r.resume && r.seats[seat]!.meta !== undefined ? { meta: r.seats[seat]!.meta } : {};
+      r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0, ...keepMeta };
+    }
     await this.changed(r);
   }
 
@@ -411,18 +433,42 @@ export class Lobby {
       if (lost) throw new LobbyError('seats-occupied');
     }
     if (next.ranked) {
-      for (const s of r.seats) s.bot = null;
+      for (const s of r.seats) {
+        if (s.bot) {
+          s.bot = null;
+          delete s.meta;
+        }
+      }
     } else if (targetRuleset?.botLevels) {
       // 切換規則組後同步清除或降級已入座但不被允許的電腦等級（ROOM-11c）
       for (const s of r.seats) {
         if (s.bot && !targetRuleset.botLevels.includes(s.bot)) {
           s.bot = resolveBotLevel(s.bot, targetRuleset.botLevels);
+          if (!s.bot) delete s.meta;
         }
       }
     }
+    const rulesetChanged = next.gameId !== r.settings.gameId || next.rulesetId !== r.settings.rulesetId;
     r.settings = next;
     r.settingsEpoch++;
     r.resize(next.seats);
+    if (rulesetChanged) {
+      const nextGame = this.d.registry.current(next.gameId);
+      const nextSchema = targetRuleset?.seatMetaSchema ?? nextGame?.module.seatMetaSchema;
+      for (const s of r.seats) {
+        if (s.meta === undefined) continue;
+        if (!nextSchema) {
+          delete s.meta;
+          continue;
+        }
+        const parsed = nextSchema.safeParse(s.meta);
+        if (!parsed.success || !parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
+          delete s.meta;
+        } else {
+          s.meta = parsed.data as SeatMeta;
+        }
+      }
+    }
     r.unreadyAll();
     await this.changed(r);
   }
@@ -463,7 +509,49 @@ export class Lobby {
     const s = r.seats[seat];
     if (!s) throw new LobbyError('bad-seat');
     if (s.userId) throw new LobbyError('seat-taken');
-    r.seats[seat] = { userId: null, bot: level, ready: false, seatedAt: 0 };
+    const keepMeta = level !== null && s.bot !== null && s.meta !== undefined ? { meta: s.meta } : {};
+    r.seats[seat] = { userId: null, bot: level, ready: false, seatedAt: 0, ...keepMeta };
+    await this.changed(r);
+  }
+
+  /** 設定或清除座位自訂資料（SDK 6.1）：真人可改自己座位，房主可改任何電腦座位或自己座位 */
+  async setSeatMeta(roomId: string, userId: string, seat: number, meta: SeatMeta | null): Promise<void> {
+    const r = this.mustWaiting(roomId);
+    if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
+    if (r.resume) throw new LobbyError('resume-locked');
+    if (!r.members.has(userId)) throw new LobbyError('not-in-room');
+    const s = r.seats[seat];
+    if (!s) throw new LobbyError('bad-seat');
+    if (s.userId) {
+      if (s.userId !== userId) throw new LobbyError('not-seat-owner');
+    } else if (s.bot) {
+      if (r.hostId !== userId) throw new LobbyError('not-host');
+    } else {
+      throw new LobbyError('seat-empty');
+    }
+    const g = this.d.registry.current(r.settings.gameId);
+    const ruleset = g?.module.rulesets.find((x) => x.id === r.settings.rulesetId);
+    const schema = ruleset?.seatMetaSchema ?? g?.module.seatMetaSchema;
+    if (!schema) throw new LobbyError('seat-meta-unsupported');
+    let nextMeta: SeatMeta | undefined;
+    if (meta !== null) {
+      const parsed = schema.safeParse(meta);
+      if (!parsed.success || !parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
+        throw new LobbyError('bad-seat-meta');
+      }
+      nextMeta = parsed.data as SeatMeta;
+    }
+    if (g?.module.validateSeatMeta) {
+      const candidate = r.seats.map((slot, idx) => ({
+        seat: idx,
+        occupied: Boolean(slot.userId || slot.bot),
+        meta: idx === seat ? nextMeta : slot.meta,
+      }));
+      const err = g.module.validateSeatMeta(candidate, r.settings.rulesetId, 'edit');
+      if (err) throw new LobbyError('invalid-seat-meta', err);
+    }
+    if (nextMeta === undefined) delete s.meta;
+    else s.meta = nextMeta;
     await this.changed(r);
   }
 
@@ -490,6 +578,19 @@ export class Lobby {
     if (humans.length + bots.length + fill < ruleset.seats.min) return 'room.blocked.not-enough';
     if (humans.some((s) => !s.ready && s.userId !== r.hostId)) return 'room.blocked.not-ready';
     if (r.settings.ranked && (bots.length || r.settings.botFill)) return 'room.blocked.ranked-bots';
+    const g = this.d.registry.current(r.settings.gameId);
+    if (g?.module.validateSeatMeta) {
+      const err = g.module.validateSeatMeta(
+        r.seats.map((s, idx) => ({
+          seat: idx,
+          occupied: Boolean(s.userId || s.bot || r.settings.botFill),
+          meta: s.userId || s.bot ? s.meta : undefined,
+        })),
+        r.settings.rulesetId,
+        'start',
+      );
+      if (err) return err;
+    }
     return null;
   }
 
@@ -502,7 +603,10 @@ export class Lobby {
     if (hs >= 0) r.seats[hs]!.ready = true;
     if (opts.force) for (const s of r.seats) if (s.userId) s.ready = true;
     const blocked = this.blockedReasonSync(r);
-    if (blocked) throw new LobbyError(blocked.replace('room.blocked.', 'start-'));
+    if (blocked) {
+      if (blocked.startsWith('room.blocked.')) throw new LobbyError(blocked.replace('room.blocked.', 'start-'));
+      throw new LobbyError('invalid-seat-meta', blocked);
+    }
     if (r.resume) return this.startResume(r);
     const g = this.d.registry.current(r.settings.gameId)!;
     const ruleset = g.module.rulesets.find((x) => x.id === r.settings.rulesetId)!;
@@ -522,7 +626,12 @@ export class Lobby {
   private async startReserved(r: Room, g: NonNullable<ReturnType<GameRegistry['current']>>, ruleset: { rankedEligible: boolean; family: string; seats: { min: number } }, humans: Room['seats']): Promise<string> {
     const settings = { ...r.settings };
     // 進入任何 await 之前快照座位與玩家名稱：期間離房的真人會被 leave() 從 members 與座位移除，名稱與座位編號不能再回頭查
-    const roomSeats = r.seats.map((s, seatIndex) => ({ ...s, seatIndex, name: s.userId ? (r.members.get(s.userId)?.user.name ?? '?') : null }));
+    const roomSeats = r.seats.map((s, seatIndex) => ({
+      ...s,
+      meta: s.meta !== undefined ? structuredClone(s.meta) : undefined,
+      seatIndex,
+      name: s.userId ? (r.members.get(s.userId)?.user.name ?? '?') : null,
+    }));
     const names = new Map(roomSeats.filter((s) => s.userId).map((s) => [s.userId!, s.name ?? '?'] as const));
     if (settings.ranked) {
       if (!ruleset.rankedEligible) throw new LobbyError('ranked-ruleset');
@@ -538,11 +647,12 @@ export class Lobby {
     const attrs = await this.d.attributes.snapshot(humans.map((s) => s.userId!), settings.gameId);
     if (this.isClosed(r)) throw new LobbyError('no-room');
     // 依座位順序組成對局：空位由電腦補上，沒有補位就略過空位
-    const seats: Array<{ userId: string | null; bot: BotLevel | null; name: string; attributes: SeatAttributes }> = [];
+    const seats: Array<{ userId: string | null; bot: BotLevel | null; name: string; attributes: SeatAttributes; meta?: SeatMeta }> = [];
     let botN = 0;
     for (const s of roomSeats) {
-      if (s.userId) seats.push({ userId: s.userId, bot: null, name: s.name ?? '?', attributes: attrs.get(s.userId) ?? {} });
-      else if (s.bot) seats.push({ userId: null, bot: s.bot, name: `bot-${++botN}`, attributes: {} });
+      const metaPart = s.meta !== undefined ? { meta: s.meta } : {};
+      if (s.userId) seats.push({ userId: s.userId, bot: null, name: s.name ?? '?', attributes: attrs.get(s.userId) ?? {}, ...metaPart });
+      else if (s.bot) seats.push({ userId: null, bot: s.bot, name: `bot-${++botN}`, attributes: {}, ...metaPart });
       else if (settings.botFill) seats.push({ userId: null, bot: settings.botFill, name: `bot-${++botN}`, attributes: {} });
     }
     if (seats.length < ruleset.seats.min) throw new LobbyError('start-not-enough');
@@ -650,7 +760,13 @@ export class Lobby {
     while (this.byCode.has(r.code)) r.code = inviteCode();
     r.resume = { matchId, reserved: seatRows.filter((s) => s.user_id && !left.includes(s.seat)).map((s) => ({ seat: s.seat, userId: s.user_id!, name: s.name })) };
     // 電腦座位維持；已離開房間的座位續玩後由電腦代打，在房間裡也顯示成電腦
-    r.seats = seatRows.map((s) => ({ userId: null, bot: s.bot_level ? (s.bot_level as BotLevel) : left.includes(s.seat) ? 'normal' : null, ready: false, seatedAt: 0 }));
+    r.seats = seatRows.map((s) => ({
+      userId: null,
+      bot: s.bot_level ? (s.bot_level as BotLevel) : left.includes(s.seat) ? 'normal' : null,
+      ready: false,
+      seatedAt: 0,
+      ...(s.meta != null ? { meta: JSON.parse(s.meta) as SeatMeta } : {}),
+    }));
     this.rooms.set(r.id, r);
     this.byCode.set(r.code, r.id);
     this.resumeRooms.set(matchId, r.id);
@@ -817,7 +933,14 @@ export class Lobby {
         await tx.insertInto('rooms').values(row).execute();
       }
       await tx.deleteFrom('room_seats').where('room_id', '=', r.id).execute();
-      const seats = r.seats.map((s, seat) => ({ room_id: r.id, seat, user_id: s.userId, bot_level: s.bot, ready: s.ready ? 1 : 0 }));
+      const seats = r.seats.map((s, seat) => ({
+        room_id: r.id,
+        seat,
+        user_id: s.userId,
+        bot_level: s.bot,
+        ready: s.ready ? 1 : 0,
+        meta: s.meta !== undefined ? JSON.stringify(s.meta) : null,
+      }));
       if (seats.length) await tx.insertInto('room_seats').values(seats).execute();
     });
   }
@@ -840,7 +963,13 @@ export class Lobby {
       r.state = 'playing';
       r.matchId = match.id;
       const seats = await this.d.db.selectFrom('room_seats').selectAll().where('room_id', '=', row.id).orderBy('seat').execute();
-      r.seats = seats.map((s) => ({ userId: s.user_id, bot: s.bot_level as BotLevel | null, ready: !!s.ready, seatedAt: s.seat }));
+      r.seats = seats.map((s) => ({
+        userId: s.user_id,
+        bot: s.bot_level as BotLevel | null,
+        ready: !!s.ready,
+        seatedAt: s.seat,
+        ...(s.meta != null ? { meta: JSON.parse(s.meta) as SeatMeta } : {}),
+      }));
       for (const userId of match.humans) {
         const u = await users(userId);
         if (u) r.members.set(u.id, { user: u, subs: new Set() });
