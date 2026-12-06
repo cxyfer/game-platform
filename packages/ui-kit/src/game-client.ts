@@ -1,4 +1,4 @@
-import type { GameModule, Outcome, Pending, SeatId, SeatMeta, Viewer } from '@platform/game-sdk';
+import type { BotLevel, GameModule, Outcome, Pending, SeatId, SeatMeta, TimingPreset, Viewer } from '@platform/game-sdk';
 import type { ComponentType } from 'react';
 
 export type Locale = 'zh-TW' | 'en';
@@ -6,12 +6,14 @@ export type Locale = 'zh-TW' | 'en';
 /** 遊戲專屬 i18n 字串：扁平 key → 文字，支援 {name} 參數 */
 export type Messages = Record<string, string>;
 
+export type ConnectionState = 'connecting' | 'open' | 'reconnecting' | 'closed';
+
 /** 座位上的玩家（平台提供，遊戲只拿來顯示） */
 export interface TableSeat {
   seat: SeatId;
   name: string;
   userId: string | null;
-  bot: 'easy' | 'normal' | 'hard' | null;
+  bot: BotLevel | null;
   connected: boolean;
   autopilot: boolean;
   left: boolean;
@@ -91,9 +93,255 @@ export interface ResultsSummarySeat {
   seat: SeatId;
   name: string;
   userId: string | null;
-  bot: 'easy' | 'normal' | 'hard' | null;
+  bot: BotLevel | null;
   /** 開局快照的座位自訂資料（SDK 6.1）；未設定時省略 */
   meta?: SeatMeta;
+}
+
+// ─── SDK 6.1: UI Presets & Headless Controllers ───
+
+export type UiPreset = 'shell' | 'immersive' | 'custom';
+
+export interface ChatMessageView {
+  id: string;
+  userId: string;
+  name: string;
+  text: string | null;
+  phrase: string | null;
+  at: number;
+}
+
+export interface ChatController {
+  messages: readonly ChatMessageView[];
+  unreadCount: number;
+  markRead(): void;
+  quickPhrases: readonly string[];
+  phraseText?(phrase: string): string;
+  sendText(text: string): void;
+  sendPhrase(phrase: string): void;
+  muted: readonly string[];
+  toggleMute(userId: string): void;
+  report(target: { userId: string; name: string; messageId?: string }, reason: string): Promise<boolean>;
+}
+
+export interface ReplaySuspensionView {
+  suspendedAt: number;
+  resumedAt: number | null;
+  reason: 'agreed' | 'abandoned';
+}
+
+export interface ReplayController {
+  step: number;
+  maxStep: number;
+  playing: boolean;
+  speed: number;
+  viewerKey: string;
+  viewerOptions: ReadonlyArray<{ value: string; label: string }>;
+  suspensions: readonly ReplaySuspensionView[];
+  seek(step: number): void;
+  first(): void;
+  prev(): void;
+  next(): void;
+  last(): void;
+  togglePlay(): void;
+  setSpeed(speed: number): void;
+  setViewerKey(key: string): void;
+}
+
+export interface RoomUserView {
+  id: string;
+  name: string;
+  kind: 'guest' | 'member';
+}
+
+export interface RoomSeatView {
+  seat: SeatId;
+  user: RoomUserView | null;
+  bot: BotLevel | null;
+  ready: boolean;
+  connected: boolean;
+  meta?: SeatMeta;
+}
+
+export interface RoomSettingsView {
+  gameId: string;
+  rulesetId: string;
+  seats: number;
+  visibility: 'public' | 'private';
+  ranked: boolean;
+  timing: TimingPreset;
+  windowMode: 'standard' | 'turbo';
+  botFill: BotLevel | null;
+  spectators: boolean;
+  gameOptions: Record<string, unknown>;
+}
+
+export interface RoomRulesetSummary {
+  id: string;
+  family: string;
+  nameKey: string;
+  seats: { min: number; max: number };
+  rankedEligible: boolean;
+  groupKey?: string;
+  quickMatchEligible?: boolean;
+  botLevels?: readonly BotLevel[];
+  defaultTiming?: TimingPreset;
+  timeBankMs?: number;
+}
+
+export interface RoomView {
+  id: string;
+  code: string;
+  hostId: string;
+  state: 'waiting' | 'playing' | 'finished' | 'closed';
+  settings: RoomSettingsView;
+  seats: readonly RoomSeatView[];
+  spectators: readonly RoomUserView[];
+  matchId: string | null;
+  lastMatchId: string | null;
+  blockedKey: string | null;
+  quick: boolean;
+  resume: { matchId: string; reserved: ReadonlyArray<{ seat: number; userId: string; name: string }> } | null;
+}
+
+export interface RoomController {
+  room: RoomView;
+  me: RoomUserView;
+  selfSeat: RoomSeatView | null;
+  isHost: boolean;
+  canRanked: boolean;
+  canStart: boolean;
+  startBlockers: readonly string[];
+  availableRulesets: readonly RoomRulesetSummary[];
+  botLevelsForCurrentRuleset: readonly BotLevel[];
+  connectionState: ConnectionState;
+  chat: ChatController;
+  inviteUrl: string;
+  locale: Locale;
+  t: TableProps['t'];
+  setRuleset(rulesetId: string): void;
+  setSeats(n: number): void;
+  setSettings(patch: Partial<RoomSettingsView>): void;
+  setOptions(patch: Record<string, unknown>): void;
+  setTiming(timing: TimingPreset): void;
+  setSeatMeta(seat: SeatId, meta: SeatMeta | null): void;
+  sit(seat: SeatId): void;
+  stand(): void;
+  toggleReady(): void;
+  setReady(ready: boolean): void;
+  addBot(seat: SeatId, level: BotLevel): void;
+  removeBot(seat: SeatId): void;
+  kick(userId: string): void;
+  transferHost(userId: string): void;
+  startMatch(): void;
+  rematch(): void;
+  leaveRoom(): void;
+  copyInviteCode(): Promise<void>;
+  copyInviteLink(): Promise<void>;
+}
+
+export interface SuspendProposalView {
+  proposedBy: string;
+  agreed: readonly string[];
+  required: readonly string[];
+  expiresAt: number;
+}
+
+export interface MatchRatingChangeView {
+  userId: string;
+  ladderId: string;
+  before: number;
+  after: number;
+  provisional: boolean;
+}
+
+export interface MatchAchievementNoticeView {
+  achievementId: string;
+  scope: 'platform' | 'game';
+  gameId: string | null;
+  nameKey: string;
+  tier: number;
+  tiers: number;
+}
+
+export interface MatchEndInfo<V = unknown> {
+  matchId: string;
+  status: 'finished' | 'aborted';
+  outcome: Outcome | null;
+  ratings: readonly MatchRatingChangeView[] | null;
+  achievements: readonly MatchAchievementNoticeView[];
+  view?: V;
+}
+
+export interface MatchController<V = unknown, C = unknown, E = unknown> extends TableProps<V, C, E> {
+  matchId: string;
+  roomId: string;
+  gameId: string;
+  rulesetId: string;
+  rulesVersion: string;
+  status: 'playing' | 'finished' | 'aborted' | 'paused' | 'suspended';
+  ranked: boolean;
+  isHost: boolean;
+  seated: boolean;
+  meId: string | null;
+  connectionState: ConnectionState;
+  autopass: boolean;
+  supportsAutopass: boolean;
+  setAutopass(on: boolean): void;
+  suspend: {
+    canSuspend: boolean;
+    proposal: SuspendProposalView | null;
+    nameOf(userId: string): string;
+    propose(): void;
+    agree(): void;
+    decline(): void;
+    cancel(): void;
+  };
+  chat: ChatController | null;
+  replay: ReplayController | null;
+  end: MatchEndInfo<V> | null;
+  actions: {
+    leave(): void;
+    requestLeave(): void;
+    openRules(): void;
+    openChat(): void;
+    reportPlayer(target: { userId: string; name: string }): void;
+    rematch(): void;
+    openReplay(): void;
+    returnToLobby(): void;
+    dismissResults(): void;
+  };
+}
+
+export interface ResultsPageProps<V = unknown> {
+  end: MatchEndInfo<V>;
+  outcome: Outcome | null;
+  seats: readonly ResultsSummarySeat[];
+  view?: V;
+  isHost: boolean;
+  meId: string | null;
+  statKeys: ReadonlyArray<{ key: string; kind: 'category' | 'number'; labelKey: string }>;
+  locale: Locale;
+  t: TableProps['t'];
+  onRematch?: () => void;
+  onReplay: () => void;
+  onReturnToLobby: () => void;
+  onLeaveRoom: () => void;
+}
+
+export interface GameUiConfig<V = unknown, C = unknown, E = unknown> {
+  /** UI 整合層級（SDK 6.1）：預設 'shell' */
+  preset?: UiPreset;
+  /** Level 1 ('immersive') 選用插槽 */
+  RoomOptionsPanel?: ComponentType<{ controller: RoomController }>;
+  SeatControl?: ComponentType<{ seat: RoomSeatView; controller: RoomController }>;
+  theme?: { accent?: string; surface?: string; fontFamily?: string };
+  /** Level 2 ('custom') 頁面覆寫；任何省略的頁面自動退回平台預設（immersive / shell） */
+  RoomPage?: ComponentType<{ controller: RoomController }>;
+  MatchPage?: ComponentType<{ controller: MatchController<V, C, E> }>;
+  ResultsPage?: ComponentType<ResultsPageProps<V>>;
+  /** 'custom' 下若遊戲已在 MatchPage 自繪重播控制列，可設 true 隱藏平台預設浮動重播列 */
+  handlesReplayControls?: boolean;
 }
 
 export interface GameClientModule<V = unknown, C = unknown, E = unknown> {
@@ -120,6 +368,8 @@ export interface GameClientModule<V = unknown, C = unknown, E = unknown> {
   quickPhrases?: readonly string[];
   /** 開發用素材總覽（ART A-06）；平台的 /dev/assets 會列出每款遊戲提供的這一頁 */
   AssetGallery?: ComponentType<{ locale: Locale }>;
+  /** 選用（SDK 6.1）：UI Preset（'shell' | 'immersive' | 'custom'）與頁面/插槽覆寫 */
+  ui?: GameUiConfig<V, C, E>;
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */

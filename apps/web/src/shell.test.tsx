@@ -1,6 +1,6 @@
 import type { Outcome } from '@platform/game-sdk';
 import type { PublicConfig, RoomSettings } from '@platform/protocol';
-import type { GameClientModule } from '@platform/ui-kit';
+import { usePlatformHost, type GameClientModule } from '@platform/ui-kit';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +11,8 @@ type RoomSettingsMod = typeof import('./components/RoomSettingsForm');
 type ResultsDialogMod = typeof import('./components/ResultsDialog');
 type ChatPanelMod = typeof import('./components/ChatPanel');
 type MatchMod = typeof import('./pages/Match');
+type RoomMod = typeof import('./pages/Room');
+type ErrorBoundaryMod = typeof import('./components/GameErrorBoundary');
 type HomeMod = typeof import('./pages/Home');
 type LeaderboardMod = typeof import('./pages/Leaderboard');
 type AdminMod = typeof import('./pages/Admin');
@@ -23,6 +25,8 @@ let RoomSettingsFormMod: RoomSettingsMod;
 let ResultsDialogMod: ResultsDialogMod;
 let ChatPanelMod: ChatPanelMod;
 let MatchMod: MatchMod;
+let RoomMod: RoomMod;
+let ErrorBoundaryMod: ErrorBoundaryMod;
 let HomeMod: HomeMod;
 let LeaderboardMod: LeaderboardMod;
 let AdminMod: AdminMod;
@@ -43,6 +47,8 @@ beforeAll(async () => {
   ResultsDialogMod = await import('./components/ResultsDialog');
   ChatPanelMod = await import('./components/ChatPanel');
   MatchMod = await import('./pages/Match');
+  RoomMod = await import('./pages/Room');
+  ErrorBoundaryMod = await import('./components/GameErrorBoundary');
   HomeMod = await import('./pages/Home');
   LeaderboardMod = await import('./pages/Leaderboard');
   AdminMod = await import('./pages/Admin');
@@ -98,6 +104,8 @@ function setBaseStore(games: PublicConfig['games']) {
     chat: {},
     muted: [],
     queue: { queued: false },
+    fullbleed: false,
+    forceShell: false,
   });
 }
 
@@ -429,5 +437,162 @@ describe('平台前端外殼一般化（ROOM-11 系列、PKG-06b/06c、CHAT-02a�
     expect(admMixed).toContain('S3');
     expect(admMixed).toContain('開始下一個賽季');
     expect(admMixed).not.toContain('純休閒遊戲');
+  });
+});
+
+
+describe('SDK 6.1 三階 UI Presets（shell / immersive / custom）、ErrorBoundary 降級與安全出口', () => {
+  const makeRoom = (gameId: string, state: 'waiting' | 'playing' | 'finished' = 'waiting') => ({
+    id: 'r1',
+    code: 'ABCD',
+    hostId: 'u1',
+    settings: {
+      gameId,
+      rulesetId: `${gameId}/1`,
+      seats: 2,
+      visibility: 'public' as const,
+      ranked: false,
+      timing: 'standard' as const,
+      windowMode: 'standard' as const,
+      botFill: null,
+      spectators: true,
+      gameOptions: {},
+    },
+    state,
+    seats: [
+      { seat: 0, user: { id: 'u1', name: 'Alice', kind: 'member' as const }, bot: null, ready: true, connected: true, meta: { color: 'red' } },
+      { seat: 1, user: null, bot: 'normal' as const, ready: false, connected: true, meta: { color: 'blue' } },
+    ],
+    spectators: [],
+    matchId: state === 'playing' ? 'm1' : null,
+    lastMatchId: null,
+    blockedKey: null,
+    quick: false,
+    resume: null,
+  });
+
+  const makeMatch = (gameId: string, viewer: { kind: 'seat'; seat: number } | { kind: 'spectator' } = { kind: 'seat', seat: 0 }) => ({
+    type: 'view' as const,
+    matchId: 'm1',
+    roomId: 'r1',
+    gameId,
+    rulesVersion: '1',
+    rulesetId: `${gameId}/1`,
+    version: 0,
+    viewer,
+    view: { turn: 1 },
+    pending: [],
+    deadlines: {},
+    banks: {},
+    queued: null,
+    autopass: false,
+    presence: [],
+    seats: [
+      { seat: 0, userId: 'u1', bot: null, name: 'Alice', meta: { color: 'red' } },
+      { seat: 1, userId: null, bot: 'normal' as const, name: 'bot-1', meta: { color: 'blue' } },
+    ],
+    status: 'playing' as const,
+    events: [],
+    eventSeq: 0,
+  });
+
+  it('shell preset keeps standard MatchView bar and Room layout (zero regression)', () => {
+    registerMockGame('legacy-shell');
+    setBaseStore([{ id: 'legacy-shell', rulesVersion: '1', rulesets: [{ id: 'legacy-shell/1', family: 'l', nameKey: 'legacy-shell.name', seats: { min: 2, max: 4 }, rankedEligible: false }], playerFields: [], statKeys: [], season: null, external: null }]);
+    const html = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('legacy-shell', 'playing')} match={makeMatch('legacy-shell')} end={null} onDismissEnd={() => undefined} />);
+    expect(html).toContain('class="match__bar"');
+    expect(html).toContain('data-testid="legacy-shell-table"');
+    expect(html).not.toContain('match-immersive');
+    expect(html).not.toContain('match-custom');
+  });
+
+  it('immersive preset renders RoomOptionsPanel/SeatControl slots in waiting room and fullbleed table + PlatformMenuButton in match', () => {
+    registerMockGame('imm-game', {
+      ui: {
+        preset: 'immersive',
+        RoomOptionsPanel: ({ controller }) => {
+          const host = usePlatformHost();
+          return <div data-testid="imm-options-slot">rulesets:{controller.availableRulesets.length}:host:{host?.room?.room.code ?? 'none'}</div>;
+        },
+        SeatControl: ({ seat }) => <span data-testid={`imm-seat-${seat.seat}`}>color:{String(seat.meta?.color ?? '')}</span>,
+      },
+    });
+    const room = makeRoom('imm-game', 'waiting');
+    setBaseStore([{ id: 'imm-game', rulesVersion: '1', rulesets: [{ id: 'imm-game/1', family: 'i', nameKey: 'imm-game.name', seats: { min: 2, max: 4 }, rankedEligible: false }], playerFields: [], statKeys: [], season: null, external: null }]);
+    storeMod.setState({ room, match: null, end: null });
+
+    const roomHtml = renderToStaticMarkup(<RoomMod.RoomPage roomId="r1" />);
+    expect(roomHtml).toContain('data-testid="imm-options-slot"');
+    expect(roomHtml).toContain('host:ABCD');
+    expect(roomHtml).toContain('data-testid="imm-seat-0"');
+    expect(roomHtml).toContain('color:red');
+    expect(roomHtml).toContain('data-testid="imm-seat-1"');
+    expect(roomHtml).toContain('color:blue');
+
+    const matchHtml = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('imm-game', 'playing')} match={makeMatch('imm-game', { kind: 'spectator' })} end={null} onDismissEnd={() => undefined} />);
+    expect(matchHtml).toContain('class="match-immersive"');
+    expect(matchHtml).toContain('data-testid="platform-menu"');
+    expect(matchHtml).toContain('data-testid="platform-status-banner"');
+    expect(matchHtml).toContain('data-testid="imm-game-table"');
+  });
+
+  it('custom preset renders RoomPage, MatchPage, ResultsPage and falls back cleanly when MatchPage is omitted or forceShell is active', () => {
+    registerMockGame('custom-full', {
+      ui: {
+        preset: 'custom',
+        RoomPage: ({ controller }) => <div data-testid="custom-room-page">code:{controller.room.code}</div>,
+        MatchPage: ({ controller }) => <div data-testid="custom-match-page">seats:{controller.seats.length}</div>,
+        ResultsPage: ({ outcome }) => <div data-testid="custom-results-page">summary:{outcome?.summaryKey}</div>,
+      },
+    });
+    const room = makeRoom('custom-full', 'waiting');
+    setBaseStore([{ id: 'custom-full', rulesVersion: '1', rulesets: [{ id: 'custom-full/1', family: 'c', nameKey: 'custom-full.name', seats: { min: 2, max: 4 }, rankedEligible: false }], playerFields: [], statKeys: [], season: null, external: null }]);
+    storeMod.setState({ room, match: null, end: null });
+
+    const roomHtml = renderToStaticMarkup(<RoomMod.RoomPage roomId="r1" />);
+    expect(roomHtml).toContain('data-testid="custom-room-page"');
+    expect(roomHtml).toContain('code:ABCD');
+
+    const outcome: Outcome = { seats: [{ seat: 0, result: 'win', team: '0' }, { seat: 1, result: 'loss', team: '1' }], summaryKey: 'custom.win' };
+    const end = { matchId: 'm1', status: 'finished' as const, outcome, ratings: null, achievements: [] };
+    const matchHtml = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('custom-full', 'playing')} match={makeMatch('custom-full')} end={end} onDismissEnd={() => undefined} />);
+    expect(matchHtml).toContain('data-testid="custom-match-page"');
+    expect(matchHtml).toContain('data-testid="custom-results-page"');
+    expect(matchHtml).toContain('summary:custom.win');
+
+    // Emergency forceShell switch forces standard shell UI even for 'custom' games
+    storeMod.setState({ forceShell: true });
+    const safeHtml = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('custom-full', 'playing')} match={makeMatch('custom-full')} end={end} onDismissEnd={() => undefined} />);
+    expect(safeHtml).toContain('class="match__bar"');
+    expect(safeHtml).not.toContain('data-testid="custom-match-page"');
+    expect(safeHtml).not.toContain('data-testid="custom-results-page"');
+
+    // Omitted MatchPage in 'custom' falls back to immersive fullbleed Table + PlatformMenuButton
+    storeMod.setState({ forceShell: false });
+    registerMockGame('custom-partial', { ui: { preset: 'custom' } });
+    const partialHtml = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('custom-partial', 'playing')} match={makeMatch('custom-partial')} end={null} onDismissEnd={() => undefined} />);
+    expect(partialHtml).toContain('class="match-immersive"');
+    expect(partialHtml).toContain('data-testid="platform-menu"');
+  });
+
+  it('GameErrorBoundary catches custom UI crashes and falls back to safe shell', () => {
+    const onError = vi.fn();
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const boundary = new ErrorBoundaryMod.GameErrorBoundary({
+        fallback: <div data-testid="safe-shell-fallback" />,
+        onError,
+        children: <div data-testid="custom-child" />,
+      });
+      expect(ErrorBoundaryMod.GameErrorBoundary.getDerivedStateFromError()).toEqual({ hasError: true });
+      boundary.state = { hasError: true };
+      boundary.componentDidCatch(new Error('boom'), { componentStack: '' });
+      expect(onError).toHaveBeenCalledTimes(1);
+      const rendered = renderToStaticMarkup(boundary.render() as React.ReactElement);
+      expect(rendered).toContain('data-testid="safe-shell-fallback"');
+      expect(rendered).not.toContain('data-testid="custom-child"');
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
