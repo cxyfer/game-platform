@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'SemVer version to publish (e.g. 6.0.0)'
+        description: 'SemVer version to publish (e.g. 6.1.0)'
         required: true
-        default: '6.0.0'
+        default: '6.1.0'
 
 permissions:
   contents: read
