@@ -40,7 +40,7 @@ workflow **不會**自動改版本號、執行測試套件或建立 GitHub Relea
 4. **不移動、不重用已發布的 tag。** tag 是 image 的不可變識別；已發布的產物有問題時請發新的 patch 版本。
 5. **預發布版絕不移動 `vX.Y` 與 `latest`。** 使用 `-rc.N`、`-beta.N` 等後綴，並在 GitHub Release 加上 `--prerelease`。
 6. **GitHub Release 手動公開並遵循固定格式。** 等 image 驗證完成後，用 [`scripts/release-notes.sh`](scripts/release-notes.sh) 產生骨架，依 [`.github/release-notes-template.md`](.github/release-notes-template.md) 以英文撰寫摘要與 Highlights（每段與每個項目皆為單行原始碼，避免 GitHub 轉成硬換行），通過 [`scripts/release-notes-lint.sh`](scripts/release-notes-lint.sh) 後再公開。Release 標題格式為 `game-platform X.Y.Z`。
-7. **GHCR 可見度依 repo 設定決定。** 本 repo 目前為 private，推上 GHCR 的兩個 package 預設也是 private，拉取前需先執行 `docker login ghcr.io`（token 需具 `read:packages` 權限）。若需允許匿名拉取，請至兩個 package 的 *Package settings → Danger zone → Change visibility* 改為 Public。
+7. **GHCR 套件維持公開發布。** `ghcr.io/cxyfer/game-platform` 與 `ghcr.io/cxyfer/game-platform-bundled` 皆設為 Public，無需執行 `docker login ghcr.io` 即可拉取，因此文件與 Release Notes 不附登入步驟。若未來將套件改為 Private，須補回 `docker login ghcr.io`（token 需具 `read:packages` 權限）的說明。
 
 ## 步驟
 
@@ -101,9 +101,8 @@ git push origin "v$VERSION"
 gh run list --workflow=release.yml --limit 5
 gh run watch <run-id>
 
-docker login ghcr.io                                      # package 為 private 時需要
 for name in game-platform game-platform-bundled; do
-  docker buildx imagetools inspect "ghcr.io/cxyfer/$name:v$VERSION"
+  docker buildx imagetools inspect "ghcr.io/cxyfer/$name:v$VERSION"   # 公開套件：無需登入
 done
 ```
 
