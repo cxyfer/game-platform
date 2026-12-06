@@ -1,19 +1,155 @@
-import { Button, Panel, Segmented, Select, Spinner } from '@platform/ui-kit';
-import { useReplayController } from '../controllers';
-import { Link } from '../lib/router';
+import {
+  Button,
+  Dialog,
+  Panel,
+  PlatformHostContext,
+  PlatformReplayBar,
+  Segmented,
+  Select,
+  Spinner,
+  type MatchController,
+} from '@platform/ui-kit';
+import { useEffect, useMemo, useState } from 'react';
+import { GameErrorBoundary } from '../components/GameErrorBoundary';
+import { PlatformSafetyPill } from '../components/PlatformSafetyPill';
+import { useReplayController, type WebReplayController } from '../controllers';
+import { Link, navigate } from '../lib/router';
+import { setState, useStore } from '../state/store';
 
 /**
- * 賽後重播（P-REC-01～03）：用 seed＋指令日誌在瀏覽器重算每一步，任選座位視角或全知。
- * 同一個 GameModule 在伺服器與瀏覽器跑出相同結果（ADR-0002 確定性）。
+ * 賽後重播（P-REC-01～03 + SDK 6.1 3-tier UI presets）：
+ * 用 seed＋指令日誌在瀏覽器重算每一步，任選座位視角或全知。
  */
 export function Replay({ matchId }: { matchId: string }) {
   const ctrl = useReplayController(matchId);
+  const forceShell = useStore((s) => s.forceShell);
+  const [crashed, setCrashed] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const { status, data, client, locale, t, replay, tableProps } = ctrl;
+
+  const ui = client?.ui;
+  const preset = forceShell || crashed ? 'shell' : (ui?.preset ?? 'shell');
+  const isFullbleed = status === 'ready' && (preset === 'immersive' || preset === 'custom');
+
+  useEffect(() => {
+    setState({ fullbleed: isFullbleed });
+    return () => {
+      setState({ fullbleed: false, forceShell: false });
+    };
+  }, [isFullbleed]);
+
+  const goHome = () => navigate('/');
+
+  const replayMatchController: MatchController | null = useMemo(() => {
+    if (!data || !tableProps) return null;
+    const noop = () => {};
+    return {
+      ...tableProps,
+      matchId: data.matchId,
+      roomId: '',
+      gameId: data.gameId,
+      rulesetId: data.rulesetId,
+      rulesVersion: data.rulesVersion,
+      status: data.status === 'aborted' ? 'aborted' : 'finished',
+      ranked: false,
+      isHost: false,
+      seated: false,
+      meId: null,
+      connectionState: 'open',
+      autopass: false,
+      supportsAutopass: false,
+      setAutopass: noop,
+      suspend: {
+        canSuspend: false,
+        proposal: null,
+        nameOf: () => '?',
+        propose: noop,
+        agree: noop,
+        decline: noop,
+        cancel: noop,
+      },
+      chat: null,
+      replay,
+      end: null,
+      actions: {
+        leave: goHome,
+        requestLeave: goHome,
+        openRules: () => setRulesOpen(true),
+        openChat: noop,
+        reportPlayer: noop,
+        rematch: noop,
+        openReplay: noop,
+        returnToLobby: goHome,
+        dismissResults: noop,
+      },
+    };
+  }, [data, tableProps, replay]);
+
+  const hostValue = useMemo(
+    () => ({
+      match: replayMatchController ?? undefined,
+      replay,
+      chat: null,
+      locale,
+      t,
+      onBack: goHome,
+    }),
+    [replayMatchController, replay, locale, t],
+  );
 
   if (status === 'loading') return <Spinner label={t('common.loading')} />;
   if (status === 'missing') return <p className="page">{t('replay.unavailable')}</p>;
   if (status === 'version-mismatch' && data) return <p className="page">{t('replay.version', { v: data.rulesVersion })}</p>;
-  if (!client || !data || !tableProps) return <Spinner label={t('common.loading')} />;
+  if (!client || !data || !tableProps || !replayMatchController) return <Spinner label={t('common.loading')} />;
+
+  // Level 2 ('custom') with MatchPage override
+  if (preset === 'custom' && ui?.MatchPage) {
+    const CustomMatchPage = ui.MatchPage;
+    return (
+      <PlatformHostContext.Provider value={hostValue}>
+        <div className="match-custom">
+          <GameErrorBoundary
+            resetKey={matchId}
+            onError={() => {
+              setCrashed(true);
+              setState({ fullbleed: false });
+            }}
+            fallback={<ShellReplay ctrl={ctrl} />}
+          >
+            <CustomMatchPage controller={replayMatchController} />
+          </GameErrorBoundary>
+          {!ui.handlesReplayControls && <PlatformReplayBar controller={replay} onBack={goHome} />}
+          <Dialog open={rulesOpen} onClose={() => setRulesOpen(false)} title={t('match.rules')} wide>
+            <client.RulesHelp locale={locale} t={t} />
+          </Dialog>
+          <PlatformSafetyPill onLeave={goHome} />
+        </div>
+      </PlatformHostContext.Provider>
+    );
+  }
+
+  // Level 1 ('immersive') or Level 2 ('custom') with omitted MatchPage
+  if (preset === 'immersive' || preset === 'custom') {
+    const Table = client.Table;
+    return (
+      <PlatformHostContext.Provider value={hostValue}>
+        <div className="match-immersive">
+          <div className="match-immersive__table">
+            <Table key={replay.viewerKey} {...tableProps} />
+          </div>
+          <PlatformReplayBar controller={replay} onBack={goHome} />
+          {preset === 'custom' && <PlatformSafetyPill onLeave={goHome} />}
+        </div>
+      </PlatformHostContext.Provider>
+    );
+  }
+
+  return <ShellReplay ctrl={ctrl} />;
+}
+
+function ShellReplay({ ctrl }: { ctrl: WebReplayController }) {
+  const { data, client, locale, t, replay, tableProps } = ctrl;
+  if (!client || !data || !tableProps) return null;
   const Table = client.Table;
 
   return (

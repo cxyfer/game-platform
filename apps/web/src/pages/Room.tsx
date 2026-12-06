@@ -1,15 +1,17 @@
 import type { RoomSeatState, RoomState } from '@platform/protocol';
-import { Badge, Button, Dialog, Drawer, Panel, Spinner } from '@platform/ui-kit';
-import { useEffect, useRef, useState } from 'react';
+import { Badge, Button, Dialog, Drawer, Panel, PlatformHostContext, Spinner } from '@platform/ui-kit';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChatPanel } from '../components/ChatPanel';
+import { GameErrorBoundary } from '../components/GameErrorBoundary';
+import { PlatformSafetyPill } from '../components/PlatformSafetyPill';
 import { PlayerFieldsForm } from '../components/PlayerFieldsForm';
 import { RoomSettingsForm } from '../components/RoomSettingsForm';
-import { useRoomController, type WebRoomController } from '../controllers';
-import { preloadGame } from '../games';
+import { useGameStyles, useRoomController, type WebRoomController } from '../controllers';
+import { GAME_CLIENTS, preloadGame } from '../games';
 import { useT } from '../i18n';
 import { realtime } from '../lib/realtime';
 import { Link, navigate, useLocation } from '../lib/router';
-import { toast, useStore } from '../state/store';
+import { setState, toast, useStore } from '../state/store';
 import { ExternalMatchView } from './ExternalMatch';
 import { MatchView } from './Match';
 
@@ -23,16 +25,30 @@ export function RoomPage({ roomId }: { roomId: string }) {
   const end = useStore((s) => s.end);
   const me = useStore((s) => s.me)!;
   const config = useStore((s) => s.config);
+  const forceShell = useStore((s) => s.forceShell);
   const watch = search.get('watch') === '1';
   const autostart = search.get('autostart') === '1';
   const started = useRef(false);
   const [dismissedMatch, setDismissedMatch] = useState<string | null>(null);
+
+  const client = room ? GAME_CLIENTS[room.settings.gameId] : undefined;
+  const preset = forceShell ? 'shell' : (client?.ui?.preset ?? 'shell');
+  const liftStyles = preset === 'immersive' || preset === 'custom';
+  // 當遊戲宣告 immersive/custom 時，於進房階段即掛載樣式並跨 waiting→playing 保持不卸載，避免閃爍
+  const stylesReady = useGameStyles(room?.settings.gameId, liftStyles);
 
   // 進房（含重連後重新加入）；觀戰用 spectator 身分
   useEffect(() => {
     if (conn !== 'open') return;
     realtime.send({ type: 'room.join', roomId, as: watch ? 'spectator' : 'player' });
   }, [conn, roomId, watch]);
+
+  // 離開房間頁時重設 fullbleed 與 forceShell
+  useEffect(() => {
+    return () => {
+      setState({ fullbleed: false, forceShell: false });
+    };
+  }, [roomId]);
 
   // 進入房間時非阻塞預載該遊戲的字型與圖像資源
   useEffect(() => {
@@ -56,6 +72,7 @@ export function RoomPage({ roomId }: { roomId: string }) {
   }, [closed, t]);
 
   if (!room) return <Spinner label={t('common.loading')} />;
+  if (liftStyles && !stylesReady) return <Spinner label={t('common.loading')} />;
 
   // 外接遊戲：對局在遊戲伺服器上，平台只嵌入它的玩家頁面（EXT-13）
   const externalGame = config?.games.find((g) => g.id === room.settings.gameId)?.external;
@@ -70,6 +87,7 @@ export function RoomPage({ roomId }: { roomId: string }) {
         match={matchHere!}
         end={end && end.matchId === matchHere!.matchId ? end : null}
         onDismissEnd={() => setDismissedMatch(matchHere!.matchId)}
+        stylesManagedByParent={liftStyles}
       />
     );
   }
@@ -78,8 +96,83 @@ export function RoomPage({ roomId }: { roomId: string }) {
 
 function WaitingRoom({ room }: { room: RoomState }) {
   const ctrl = useRoomController(room);
-  const { t, config, isHost, selfSeat: mySeat, canRanked, game, currentRuleset: rs } = ctrl;
+  const forceShell = useStore((s) => s.forceShell);
+  const client = GAME_CLIENTS[room.settings.gameId];
+  const ui = client?.ui;
+  const preset = forceShell ? 'shell' : (ui?.preset ?? 'shell');
+  const [crashed, setCrashed] = useState(false);
+
+  const useCustomRoom = preset === 'custom' && !!ui?.RoomPage && !crashed;
+
+  useEffect(() => {
+    setState({ fullbleed: useCustomRoom });
+    return () => {
+      setState({ fullbleed: false });
+    };
+  }, [useCustomRoom]);
+
+  const themeStyle = useMemo<CSSProperties | undefined>(() => {
+    const theme = !forceShell ? ui?.theme : undefined;
+    if (!theme) return undefined;
+    return {
+      ...(theme.accent ? ({ '--game-accent': theme.accent } as CSSProperties) : {}),
+      ...(theme.surface ? ({ '--game-surface': theme.surface } as CSSProperties) : {}),
+      ...(theme.fontFamily ? ({ '--game-font-family': theme.fontFamily } as CSSProperties) : {}),
+    };
+  }, [forceShell, ui?.theme]);
+
+  const hostValue = useMemo(
+    () => ({
+      room: ctrl,
+      chat: ctrl.chat,
+      locale: ctrl.locale,
+      t: ctrl.t,
+    }),
+    [ctrl],
+  );
+
+  const reportTargets = useMemo(
+    () =>
+      room.seats
+        .filter((s) => s.user && s.user.id !== ctrl.me.id)
+        .map((s) => ({ userId: s.user!.id, name: s.user!.name })),
+    [room.seats, ctrl.me.id],
+  );
+
+  if (useCustomRoom && ui?.RoomPage) {
+    const CustomRoomPage = ui.RoomPage;
+    return (
+      <div className="room-custom" style={themeStyle}>
+        <PlatformHostContext.Provider value={hostValue}>
+          <GameErrorBoundary
+            resetKey={room.id}
+            onError={() => {
+              setCrashed(true);
+              setState({ fullbleed: false });
+            }}
+            fallback={<ShellWaitingRoom ctrl={ctrl} useImmersiveSlots={false} />}
+          >
+            <CustomRoomPage controller={ctrl} />
+          </GameErrorBoundary>
+        </PlatformHostContext.Provider>
+        <PlatformSafetyPill onLeave={ctrl.leaveRoom} reportTargets={reportTargets} />
+      </div>
+    );
+  }
+
+  return (
+    <div style={themeStyle}>
+      <ShellWaitingRoom ctrl={ctrl} useImmersiveSlots={preset === 'immersive'} />
+    </div>
+  );
+}
+
+function ShellWaitingRoom({ ctrl, useImmersiveSlots }: { ctrl: WebRoomController; useImmersiveSlots: boolean }) {
+  const { room, t, config, isHost, selfSeat: mySeat, canRanked, game, currentRuleset: rs } = ctrl;
   const [chat, setChat] = useState(false);
+  const ui = GAME_CLIENTS[room.settings.gameId]?.ui;
+  const RoomOptionsPanel = useImmersiveSlots ? ui?.RoomOptionsPanel : undefined;
+  const SeatControl = useImmersiveSlots ? ui?.SeatControl : undefined;
 
   return (
     <div className="page room">
@@ -134,7 +227,7 @@ function WaitingRoom({ room }: { room: RoomState }) {
         <Panel title={t('room.seats')}>
           <ol className="seat-list">
             {room.seats.map((s) => (
-              <SeatRow key={s.seat} ctrl={ctrl} s={s} />
+              <SeatRow key={s.seat} ctrl={ctrl} s={s} SeatControl={SeatControl} />
             ))}
           </ol>
           {room.spectators.length > 0 && (
@@ -164,14 +257,32 @@ function WaitingRoom({ room }: { room: RoomState }) {
         </Panel>
 
         <Panel title={t('room.settings')}>
-          <RoomSettingsForm
-            value={room.settings}
-            config={config}
-            canRanked={canRanked}
-            disabled={!isHost || room.state !== 'waiting' || room.quick || !!room.resume}
-            onChange={ctrl.setSettings}
-            compact
-          />
+          {RoomOptionsPanel ? (
+            <GameErrorBoundary
+              resetKey={room.id}
+              fallback={
+                <RoomSettingsForm
+                  value={room.settings}
+                  config={config}
+                  canRanked={canRanked}
+                  disabled={!isHost || room.state !== 'waiting' || room.quick || !!room.resume}
+                  onChange={ctrl.setSettings}
+                  compact
+                />
+              }
+            >
+              <RoomOptionsPanel controller={ctrl} />
+            </GameErrorBoundary>
+          ) : (
+            <RoomSettingsForm
+              value={room.settings}
+              config={config}
+              canRanked={canRanked}
+              disabled={!isHost || room.state !== 'waiting' || room.quick || !!room.resume}
+              onChange={ctrl.setSettings}
+              compact
+            />
+          )}
         </Panel>
 
         <Panel title={t('chat.title')} className="room__chat only-desktop">
@@ -186,7 +297,15 @@ function WaitingRoom({ room }: { room: RoomState }) {
   );
 }
 
-function SeatRow({ ctrl, s }: { ctrl: WebRoomController; s: RoomSeatState }) {
+function SeatRow({
+  ctrl,
+  s,
+  SeatControl,
+}: {
+  ctrl: WebRoomController;
+  s: RoomSeatState;
+  SeatControl?: NonNullable<NonNullable<typeof GAME_CLIENTS[string]>['ui']>['SeatControl'];
+}) {
   const { room, t, isHost, me, game, botLevelsForCurrentRuleset: allowedBots } = ctrl;
   const meId = me.id;
   const external = !!game?.external;
@@ -216,6 +335,13 @@ function SeatRow({ ctrl, s }: { ctrl: WebRoomController; s: RoomSeatState }) {
           </span>
         )}
       </span>
+      {SeatControl && (s.user || s.bot) && (
+        <span className="seat-row__custom">
+          <GameErrorBoundary resetKey={`${room.id}:${s.seat}`} fallback={null}>
+            <SeatControl seat={s} controller={ctrl} />
+          </GameErrorBoundary>
+        </span>
+      )}
       <span className="seat-row__actions">
         {waiting && !s.user && !s.bot && canSit && (
           <Button size="sm" onClick={() => ctrl.sit(s.seat)}>

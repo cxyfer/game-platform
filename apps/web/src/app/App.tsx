@@ -24,6 +24,7 @@ export function App() {
   const locale = useStore((s) => s.locale);
   const reduceMotion = useStore((s) => s.reduceMotion);
   const toasts = useStore((s) => s.toasts);
+  const fullbleed = useStore((s) => s.fullbleed);
   const platformName = useStore((s) => s.config?.platform.name);
   const kitLabels = useMemo(() => ({ close: translate(locale, 'common.close') }), [locale]);
 
@@ -64,8 +65,8 @@ export function App() {
 
   return (
     <KitLabels.Provider value={kitLabels}>
-      <div className="app">
-        <TopBar />
+      <div className={`app${fullbleed ? ' app--fullbleed' : ''}`}>
+        {!fullbleed && <TopBar />}
         <main className="app-main" id="main" tabIndex={-1}>
           <Routes />
         </main>

@@ -1,3 +1,5 @@
+@layer platform-base, platform-kit, game, platform-overlay;
+
 /*
  * 平台外殼樣式（ART §5 平台頁面）：深墨底、黃銅細線、Deco 幾何。
  * 牌桌樣式由遊戲模組自帶（games/<id>/client/src/table.css）。
@@ -1010,4 +1012,163 @@ td.num {
 .rules-page {
   max-width: 860px;
   margin: 0 auto;
+}
+
+
+/* ─── SDK 6.1: Full-bleed & Platform Overlay Primitives ─── */
+.app--fullbleed {
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.app--fullbleed .app-main {
+  padding: 0;
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.match-immersive,
+.match-custom,
+.room-custom {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.match-immersive__table {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+@layer platform-overlay {
+  .uk-dialog,
+  .uk-drawer,
+  .uk-toasts {
+    isolation: isolate;
+  }
+  .platform-safety-pill {
+    position: fixed;
+    top: 10px;
+    left: 10px;
+    z-index: 2147483000;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    font-family: var(--font-body);
+  }
+  .platform-safety-pill__toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(176, 138, 62, 0.55);
+    background: rgba(18, 22, 26, 0.88);
+    color: var(--text-on-ink);
+    font-size: 12px;
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+  }
+  .platform-safety-pill__menu {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(176, 138, 62, 0.55);
+    background: rgba(18, 22, 26, 0.96);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    min-width: 180px;
+  }
+  .platform-safety-pill__reports {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .platform-menu {
+    position: fixed;
+    z-index: 1000;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .platform-menu--top-right { top: 12px; right: 12px; align-items: flex-end; }
+  .platform-menu--top-left { top: 12px; left: 12px; align-items: flex-start; }
+  .platform-menu--bottom-right { bottom: 12px; right: 12px; align-items: flex-end; }
+  .platform-menu--bottom-left { bottom: 12px; left: 12px; align-items: flex-start; }
+  .platform-menu__trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .platform-menu__popover {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(176, 138, 62, 0.45);
+    background: rgba(18, 22, 26, 0.95);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    min-width: 170px;
+  }
+  .platform-menu__toggle {
+    padding: 4px 6px;
+  }
+  .platform-status-banner {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 950;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: min(640px, calc(100vw - 32px));
+  }
+  .platform-replay-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 980;
+    isolation: isolate;
+    width: min(820px, calc(100vw - 24px));
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(176, 138, 62, 0.45);
+    background: rgba(18, 22, 26, 0.92);
+    backdrop-filter: blur(8px);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .platform-replay-bar__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .results-custom-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    isolation: isolate;
+    overflow: auto;
+    background: rgba(10, 12, 16, 0.85);
+  }
 }
