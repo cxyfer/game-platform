@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -425,5 +425,27 @@ export default { client, rules: [] };
     // SHARED_MODULES 維持既有平台共用模組表，不納入 @platform/card-game-kit
     expect(SHARED_MODULES).not.toContain('@platform/card-game-kit');
     expect(SHARED_MODULES).toEqual(['react', 'react-dom', 'react/jsx-runtime', '@platform/ui-kit']);
+
+    // 確認 publish-sdk workflow 與 build-sdk-packages.mjs 暫存產物及相依順序一致，避免漏發套件（含 card-game-kit）
+    const workflow = readFileSync(join(REPO_ROOT, '.github/workflows/publish-sdk.yml'), 'utf8');
+    const pkgsMatch = workflow.match(/^\s*pkgs="([^"]+)"/m);
+    expect(pkgsMatch).not.toBeNull();
+    const workflowPkgs = pkgsMatch![1]!.trim().split(/\s+/);
+
+    const buildScriptSrc = readFileSync(BUILD_SCRIPT, 'utf8');
+    const specsMatch = buildScriptSrc.match(/const SPECS = \[([\s\S]*?)\n\];/);
+    expect(specsMatch).not.toBeNull();
+    const specDirs = Array.from(specsMatch![1]!.matchAll(/dir:\s*'([^']+)'/g), (m) => m[1]!);
+
+    const stagedDirs = readdirSync(staging, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort();
+
+    expect(workflowPkgs).toContain('card-game-kit');
+    expect(workflowPkgs).toEqual(specDirs);
+    expect(workflowPkgs).toEqual(['game-sdk', 'ui-kit', 'card-game-kit', 'game-build']);
+    expect([...workflowPkgs].sort()).toEqual(stagedDirs);
+    expect(workflow.match(/for pkg in \$pkgs; do/g)?.length).toBeGreaterThanOrEqual(2);
   });
 });

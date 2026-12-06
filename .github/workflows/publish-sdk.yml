@@ -1,4 +1,4 @@
-# 發佈 @cxyfer/platform-{game-sdk,ui-kit,game-build} 至 GitHub Packages（PKG-06a）
+# 發佈 @cxyfer/platform-{game-sdk,ui-kit,card-game-kit,game-build} 至 GitHub Packages（PKG-06a、PKG-06d）
 name: Publish SDK Packages
 
 on:
@@ -62,7 +62,7 @@ jobs:
           SDK_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           registry=https://npm.pkg.github.com
-          pkgs="game-sdk ui-kit game-build"
+          pkgs="game-sdk ui-kit card-game-kit game-build"
           name_of() {
             node -p "JSON.parse(require('fs').readFileSync('.dist-npm/$1/package.json','utf8')).name"
           }
