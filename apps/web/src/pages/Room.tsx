@@ -3,7 +3,8 @@ import { Badge, Button, Dialog, Drawer, Panel, Spinner } from '@platform/ui-kit'
 import { useEffect, useRef, useState } from 'react';
 import { ChatPanel } from '../components/ChatPanel';
 import { PlayerFieldsForm } from '../components/PlayerFieldsForm';
-import { allowedBotLevels, RoomSettingsForm } from '../components/RoomSettingsForm';
+import { RoomSettingsForm } from '../components/RoomSettingsForm';
+import { useRoomController, type WebRoomController } from '../controllers';
 import { preloadGame } from '../games';
 import { useT } from '../i18n';
 import { realtime } from '../lib/realtime';
@@ -76,27 +77,9 @@ export function RoomPage({ roomId }: { roomId: string }) {
 }
 
 function WaitingRoom({ room }: { room: RoomState }) {
-  const t = useT();
-  const me = useStore((s) => s.me)!;
-  const config = useStore((s) => s.config)!;
+  const ctrl = useRoomController(room);
+  const { t, config, isHost, selfSeat: mySeat, canRanked, game, currentRuleset: rs } = ctrl;
   const [chat, setChat] = useState(false);
-  const isHost = room.hostId === me.id;
-  const mySeat = room.seats.find((s) => s.user?.id === me.id);
-  const canRanked = me.kind === 'member' && (me.emailVerified || me.credentials.some((c) => c !== 'password'));
-  const game = config.games.find((g) => g.id === room.settings.gameId);
-  const rs = game?.rulesets.find((r) => r.id === room.settings.rulesetId);
-  const send = (msg: Parameters<typeof realtime.send>[0]) => {
-    if (!realtime.send(msg)) toast(t('platform.err.network'), 'error');
-  };
-  const link = `${location.origin}/join/${room.code}`;
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast(t('common.copied'), 'ok');
-    } catch {
-      toast(text);
-    }
-  };
 
   return (
     <div className="page room">
@@ -109,10 +92,10 @@ function WaitingRoom({ room }: { room: RoomState }) {
           </h1>
           <div className="room__code">
             <span className="muted">{t('room.code')}</span>
-            <button type="button" className="code-chip" onClick={() => void copy(room.code)} title={t('common.copy')}>
+            <button type="button" className="code-chip" onClick={() => void ctrl.copyInviteCode()} title={t('common.copy')}>
               {room.code}
             </button>
-            <Button size="sm" variant="ghost" onClick={() => void copy(link)}>
+            <Button size="sm" variant="ghost" onClick={() => void ctrl.copyInviteLink()}>
               {t('room.copyLink')}
             </Button>
           </div>
@@ -121,13 +104,7 @@ function WaitingRoom({ room }: { room: RoomState }) {
           <Button className="only-mobile" onClick={() => setChat(true)}>
             {t('chat.title')}
           </Button>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              send({ type: 'room.leave', roomId: room.id });
-              navigate(`/${room.settings.gameId}`);
-            }}
-          >
+          <Button variant="ghost" onClick={ctrl.leaveRoom}>
             {t('room.leave')}
           </Button>
         </div>
@@ -144,7 +121,7 @@ function WaitingRoom({ room }: { room: RoomState }) {
             </Link>
           )}
           {isHost ? (
-            <Button size="sm" variant="primary" onClick={() => send({ type: 'room.rematch', roomId: room.id })}>
+            <Button size="sm" variant="primary" onClick={ctrl.rematch}>
               {t('room.rematch')}
             </Button>
           ) : (
@@ -157,7 +134,7 @@ function WaitingRoom({ room }: { room: RoomState }) {
         <Panel title={t('room.seats')}>
           <ol className="seat-list">
             {room.seats.map((s) => (
-              <SeatRow key={s.seat} room={room} s={s} isHost={isHost} meId={me.id} hasSeat={!!mySeat} send={send} />
+              <SeatRow key={s.seat} ctrl={ctrl} s={s} />
             ))}
           </ol>
           {room.spectators.length > 0 && (
@@ -167,17 +144,17 @@ function WaitingRoom({ room }: { room: RoomState }) {
           )}
           <div className="room__actions">
             {mySeat && room.state === 'waiting' && !isHost && (
-              <Button variant={mySeat.ready ? 'secondary' : 'primary'} onClick={() => send({ type: 'room.ready', roomId: room.id, ready: !mySeat.ready })}>
+              <Button variant={mySeat.ready ? 'secondary' : 'primary'} onClick={ctrl.toggleReady}>
                 {t(mySeat.ready ? 'room.unready' : 'room.ready')}
               </Button>
             )}
             {mySeat && room.state === 'waiting' && (
-              <Button variant="ghost" onClick={() => send({ type: 'room.stand', roomId: room.id })}>
+              <Button variant="ghost" onClick={ctrl.stand}>
                 {t('room.stand')}
               </Button>
             )}
             {isHost && room.state === 'waiting' && (
-              <Button variant="primary" size="lg" disabled={!!room.blockedKey} onClick={() => send({ type: 'room.start', roomId: room.id })}>
+              <Button variant="primary" size="lg" disabled={!ctrl.canStart} onClick={ctrl.startMatch}>
                 {t('room.start')}
               </Button>
             )}
@@ -192,7 +169,7 @@ function WaitingRoom({ room }: { room: RoomState }) {
             config={config}
             canRanked={canRanked}
             disabled={!isHost || room.state !== 'waiting' || room.quick || !!room.resume}
-            onChange={(patch) => send({ type: 'room.settings', roomId: room.id, settings: patch })}
+            onChange={ctrl.setSettings}
             compact
           />
         </Panel>
@@ -209,26 +186,10 @@ function WaitingRoom({ room }: { room: RoomState }) {
   );
 }
 
-function SeatRow({
-  room,
-  s,
-  isHost,
-  meId,
-  hasSeat,
-  send,
-}: {
-  room: RoomState;
-  s: RoomSeatState;
-  isHost: boolean;
-  meId: string;
-  hasSeat: boolean;
-  send: (m: Parameters<typeof realtime.send>[0]) => void;
-}) {
-  const t = useT();
-  const config = useStore((st) => st.config);
-  const game = config?.games.find((g) => g.id === room.settings.gameId);
+function SeatRow({ ctrl, s }: { ctrl: WebRoomController; s: RoomSeatState }) {
+  const { room, t, isHost, me, game, botLevelsForCurrentRuleset: allowedBots } = ctrl;
+  const meId = me.id;
   const external = !!game?.external;
-  const allowedBots = allowedBotLevels(game?.rulesets.find((r) => r.id === room.settings.rulesetId));
   const [botMenu, setBotMenu] = useState(false);
   const waiting = room.state === 'waiting';
   // 續玩房（MATCH-36）：座位保留給原本的使用者；設定、電腦與踢人都鎖住
@@ -257,14 +218,14 @@ function SeatRow({
       </span>
       <span className="seat-row__actions">
         {waiting && !s.user && !s.bot && canSit && (
-          <Button size="sm" onClick={() => send({ type: 'room.sit', roomId: room.id, seat: s.seat })}>
+          <Button size="sm" onClick={() => ctrl.sit(s.seat)}>
             {t('room.sit')}
           </Button>
         )}
         {waiting && isHost && !locked && !s.user && !room.settings.ranked && !external && (
           <>
             {s.bot ? (
-              <Button size="sm" variant="ghost" onClick={() => send({ type: 'room.bot', roomId: room.id, seat: s.seat, level: null })}>
+              <Button size="sm" variant="ghost" onClick={() => ctrl.removeBot(s.seat)}>
                 {t('room.removeBot')}
               </Button>
             ) : (
@@ -276,11 +237,11 @@ function SeatRow({
         )}
         {waiting && isHost && s.user && s.user.id !== meId && (
           <>
-            <Button size="sm" variant="ghost" onClick={() => send({ type: 'room.transfer', roomId: room.id, userId: s.user!.id })}>
+            <Button size="sm" variant="ghost" onClick={() => ctrl.transferHost(s.user!.id)}>
               {t('room.transfer')}
             </Button>
             {!locked && (
-              <Button size="sm" variant="danger" onClick={() => send({ type: 'room.kick', roomId: room.id, userId: s.user!.id })}>
+              <Button size="sm" variant="danger" onClick={() => ctrl.kick(s.user!.id)}>
                 {t('room.kick')}
               </Button>
             )}
@@ -294,7 +255,7 @@ function SeatRow({
               <Button
                 key={lv}
                 onClick={() => {
-                  send({ type: 'room.bot', roomId: room.id, seat: s.seat, level: lv });
+                  ctrl.addBot(s.seat, lv);
                   setBotMenu(false);
                 }}
               >
