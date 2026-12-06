@@ -42,7 +42,17 @@ const toyColor: GameModule<ColorState, { t: 'pass' }, ColorView, never> = {
       rankedEligible: false,
       seatMetaSchema: expandedColorSchema,
     },
+    {
+      id: 'toy-color/nobot@1',
+      family: 'toy-color/nobot',
+      nameKey: 'toy.nobot',
+      seats: { min: 2, max: 4 },
+      options: z.object({}),
+      rankedEligible: false,
+      botLevels: ['easy'],
+    },
   ],
+  resume: 'suspend',
   seatMetaSchema: baseColorSchema,
   validateSeatMeta(seats) {
     const seen = new Set<string>();
@@ -355,5 +365,64 @@ describe('seatMeta (SDK 6.1)', () => {
     expect(legacyRep!.seatInit).toEqual([{ attributes: {} }, { attributes: {} }, { attributes: {} }]);
     for (const s of legacyRep!.seatInit) expect('meta' in s).toBe(false);
     for (const s of legacyRep!.seats) expect('meta' in s).toBe(false);
+  });
+
+  it('preserves meta when re-sitting own seat and when bot level is downgraded on ruleset switch', async () => {
+    const w = await makeWorld();
+    const host = await guest(w);
+    const r = await w.lobby.create(host, settings({ seats: 2 }));
+    w.lobby.join(r.id, host, new Recorder(host.id));
+    await w.lobby.setBot(r.id, host.id, 1, 'normal');
+    await w.lobby.setSeatMeta(r.id, host.id, 0, { color: 'red' });
+    await w.lobby.setSeatMeta(r.id, host.id, 1, { color: 'blue' });
+
+    // Re-sitting on own seat preserves meta
+    await w.lobby.sit(r.id, host.id, 0);
+    expect(w.lobby.stateOf(r).seats[0]!.meta).toEqual({ color: 'red' });
+
+    // Switching to ruleset with restricted botLevels downgrades bot and preserves valid meta
+    await w.lobby.updateSettings(r.id, host.id, { rulesetId: 'toy-color/nobot@1' });
+    expect(w.lobby.stateOf(r).seats[1]!.bot).toBe('easy');
+    expect(w.lobby.stateOf(r).seats[1]!.meta).toEqual({ color: 'blue' });
+    expect(w.lobby.stateOf(r).seats[0]!.meta).toEqual({ color: 'red' });
+  });
+
+  it('preserves restored seatMeta across join/stand/sit/leave in a resume room', async () => {
+    const w = await makeWorld();
+    const host = await guest(w);
+    const p2 = await guest(w);
+    const r = await w.lobby.create(host, settings({ seats: 2 }));
+    const rec1 = new Recorder(host.id);
+    const rec2 = new Recorder(p2.id);
+    w.lobby.join(r.id, host, rec1);
+    w.lobby.join(r.id, p2, rec2);
+    await w.lobby.setSeatMeta(r.id, host.id, 0, { color: 'red' });
+    await w.lobby.setSeatMeta(r.id, p2.id, 1, { color: 'blue' });
+    await w.lobby.ready(r.id, p2.id, true);
+
+    const matchId = await w.lobby.start(r.id, host.id);
+    const m = w.matches.get(matchId)!;
+    await m.suspendAction(rec1, 'propose');
+    await m.suspendAction(rec2, 'agree');
+    await m.idle();
+    expect(m.status).toBe('suspended');
+
+    const rr = await w.lobby.openResume(host, matchId);
+    w.lobby.join(rr.id, host, new Recorder(host.id));
+    w.lobby.join(rr.id, p2, new Recorder(p2.id));
+    expect(w.lobby.stateOf(rr).seats[0]!.meta).toEqual({ color: 'red' });
+    expect(w.lobby.stateOf(rr).seats[1]!.meta).toEqual({ color: 'blue' });
+
+    // Stand + re-sit in resume room preserves meta
+    await w.lobby.stand(rr.id, p2.id);
+    expect(w.lobby.stateOf(rr).seats[1]!.meta).toEqual({ color: 'blue' });
+    await w.lobby.sit(rr.id, p2.id, 1);
+    expect(w.lobby.stateOf(rr).seats[1]!.meta).toEqual({ color: 'blue' });
+
+    // Leave + re-join in resume room preserves meta
+    await w.lobby.leave(rr.id, p2.id);
+    expect(w.lobby.stateOf(rr).seats[1]!.meta).toEqual({ color: 'blue' });
+    w.lobby.join(rr.id, p2, new Recorder(p2.id));
+    expect(w.lobby.stateOf(rr).seats[1]!.meta).toEqual({ color: 'blue' });
   });
 });

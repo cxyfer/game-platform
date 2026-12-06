@@ -300,7 +300,10 @@ export class Lobby {
       // 對局中離開房間等於放棄，由電腦代打到結束（P-ROOM-09）
       await this.d.matches.get(r.matchId)?.leave(userId);
     }
-    if (seat >= 0 && r.state !== 'playing') r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    if (seat >= 0 && r.state !== 'playing') {
+      const keepMeta = r.resume && r.seats[seat]!.meta !== undefined ? { meta: r.seats[seat]!.meta } : {};
+      r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0, ...keepMeta };
+    }
     const subs = r.members.get(userId)?.subs ?? new Set();
     r.members.delete(userId);
     for (const s of subs) s.send({ type: 'room.closed', roomId: r.id, reason: 'left' });
@@ -322,8 +325,13 @@ export class Lobby {
 
   private seatUser(r: Room, userId: string, seat: number) {
     const cur = r.seatOf(userId);
-    if (cur >= 0) r.seats[cur] = { userId: null, bot: null, ready: false, seatedAt: 0 };
-    r.seats[seat] = { userId, bot: null, ready: false, seatedAt: this.d.clock.now() };
+    if (cur === seat) return;
+    if (cur >= 0) {
+      const keepCurMeta = r.resume && r.seats[cur]!.meta !== undefined ? { meta: r.seats[cur]!.meta } : {};
+      r.seats[cur] = { userId: null, bot: null, ready: false, seatedAt: 0, ...keepCurMeta };
+    }
+    const keepTargetMeta = r.resume && r.seats[seat]!.meta !== undefined ? { meta: r.seats[seat]!.meta } : {};
+    r.seats[seat] = { userId, bot: null, ready: false, seatedAt: this.d.clock.now(), ...keepTargetMeta };
   }
 
   async sit(roomId: string, userId: string, seat: number): Promise<void> {
@@ -350,7 +358,10 @@ export class Lobby {
     const r = this.mustWaiting(roomId);
     if (this.starting.has(r.id)) throw new LobbyError('start-in-progress');
     const seat = r.seatOf(userId);
-    if (seat >= 0) r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0 };
+    if (seat >= 0) {
+      const keepMeta = r.resume && r.seats[seat]!.meta !== undefined ? { meta: r.seats[seat]!.meta } : {};
+      r.seats[seat] = { userId: null, bot: null, ready: false, seatedAt: 0, ...keepMeta };
+    }
     await this.changed(r);
   }
 
@@ -433,6 +444,7 @@ export class Lobby {
       for (const s of r.seats) {
         if (s.bot && !targetRuleset.botLevels.includes(s.bot)) {
           s.bot = resolveBotLevel(s.bot, targetRuleset.botLevels);
+          if (!s.bot) delete s.meta;
         }
       }
     }
