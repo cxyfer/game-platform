@@ -302,7 +302,7 @@ export function evaluateJp13Win(params: {
       items.push({ key: 'pinfu', units: 1 });
     }
 
-    if (concealed && melds.length === 0 && hasIdenticalSequencePair(decomp)) {
+    if (concealed && hasIdenticalSequencePair(decomp)) {
       items.push({ key: 'iipeikou', units: 1 });
     }
 

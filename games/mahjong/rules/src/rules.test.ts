@@ -642,6 +642,78 @@ describe('麻將模組：日本 13 張立直（jp13@1）', () => {
     expect(tsumoRes.scoreDelta).toEqual([-4000, 8000, -2000, -2000]);
   });
 
+  it('[CARDKIT-11a] 暗槓不破門清：暗槓後仍可成立一盃口榮胡（評估、legal 與 apply 一致），明槓則不成立', () => {
+    // 場風東、門風南（座位 1），西風暗槓 + 123m 123m 789p 55s 榮胡 3m，唯一役種為一盃口（1 飜）
+    const closedKongEval = evaluateJp13Win({
+      handFaces: ['1m', '2m', '3m', '1m', '2m', '3m', '7p', '8p', '9p', '5s', '5s'],
+      melds: [{ kind: 'closedKong', tiles: ['W#0', 'W#1', 'W#2', 'W#3'] }],
+      winFace: '3m',
+      isTsumo: false,
+      isRiichi: false,
+      isDealer: false,
+      roundWind: 'E',
+      seatWind: 'S',
+      lastDrawWasKong: false,
+      doraIndicators: ['N#0'],
+    });
+    expect(closedKongEval).not.toBeNull();
+    expect(closedKongEval?.items).toEqual([{ key: 'iipeikou', units: 1 }]);
+    expect(closedKongEval?.totalUnits).toBe(1);
+    expect(closedKongEval?.doraCount).toBe(0);
+
+    // 明槓會破門清，同樣牌型不得成立一盃口（無役回傳 null）
+    const openKongEval = evaluateJp13Win({
+      handFaces: ['1m', '2m', '3m', '1m', '2m', '3m', '7p', '8p', '9p', '5s', '5s'],
+      melds: [{ kind: 'openKong', tiles: ['W#0', 'W#1', 'W#2', 'W#3'], fromSeat: 0, claimedTile: 'W#0' }],
+      winFace: '3m',
+      isTsumo: false,
+      isRiichi: false,
+      isDealer: false,
+      roundWind: 'E',
+      seatWind: 'S',
+      lastDrawWasKong: false,
+      doraIndicators: ['N#0'],
+    });
+    expect(openKongEval).toBeNull();
+
+    // 真實對局中：座位 0 棄 3m#1 -> 座位 1（門風南）legal() 包含 hu，且 apply() 榮胡結算 1 飜（1000 點）
+    const ronState = rigState(JP13, {
+      hands: [
+        ['3m#1', '1p#0', '1p#1', '2p#0', '2p#1', '3p#0', '3p#1', '4p#0', '4p#1', '5p#0', '5p#1', '6p#0', '6p#1', '9s#0'],
+        ['1m#0', '2m#0', '3m#0', '1m#1', '2m#1', '7p#0', '8p#0', '9p#0', '5s#0', '5s#1'],
+        ['4m#0', '4m#1', '5m#0', '5m#1', '6m#0', '6m#1', '7m#0', '7m#1', '8m#0', '8m#1', '9m#0', '9m#1', 'DR#0'],
+        ['1s#0', '1s#1', '2s#0', '2s#1', '3s#0', '3s#1', '4s#0', '4s#1', '6s#0', '6s#1', '7s#0', '7s#1', 'DG#0'],
+      ],
+      melds: [[], [{ kind: 'closedKong', tiles: ['W#0', 'W#1', 'W#2', 'W#3'] }], [], []],
+      doraIndicators: ['N#0'],
+      totalKongs: 1,
+    });
+    const afterDisc = mahjong.apply(ronState, 0, { t: 'discard', tile: '3m#1' });
+    expect(afterDisc.ok).toBe(true);
+    if (!afterDisc.ok) return;
+
+    const legal1 = mahjong.legal(mahjong.view(afterDisc.state, seatViewer(1)), 1);
+    expect(legal1).toContainEqual({ t: 'hu' });
+
+    const resolved = runScenario(mahjong, {
+      rulesetId: JP13,
+      seatCount: 4,
+      seed: seedBytes(1),
+      prepare: () => afterDisc.state,
+      steps: [
+        { seat: 1, cmd: { t: 'hu' } },
+        { seat: 2, cmd: { t: 'pass' } },
+        { seat: 3, cmd: { t: 'pass' } },
+      ],
+    });
+    expect(resolved.state.done).toBe(true);
+    expect(resolved.state.result?.winner).toBe(1);
+    expect(resolved.state.result?.fromSeat).toBe(0);
+    expect(resolved.state.result?.totalUnits).toBe(1);
+    expect(resolved.state.result?.items).toEqual([{ key: 'iipeikou', units: 1 }]);
+    expect(resolved.state.scores).toEqual([-1000, 1000, 0, 0]);
+  });
+
   it('[CARDKIT-11a] 捨牌振聽（含曾被他家吃碰走之棄牌）禁止榮胡但允許自摸', () => {
     // 座位 1 聽 1m / 4m（斷么？用 23m 456p 789s 555p 88s? 若含 1m 改用 234p 456s 678s 55m 23m 聽 1m/4m，加立直讓 1m/4m 皆有役！）
     // 且座位 1 的棄牌紀錄中曾打出過 1m（即使已被人碰走，discardHistory 仍保有 '1m'）
