@@ -102,6 +102,10 @@ function WaitingRoom({ room }: { room: RoomState }) {
   const preset = forceShell ? 'shell' : (ui?.preset ?? 'shell');
   const [crashed, setCrashed] = useState(false);
 
+  useEffect(() => {
+    setCrashed(false);
+  }, [room.id]);
+
   const useCustomRoom = preset === 'custom' && !!ui?.RoomPage && !crashed;
 
   useEffect(() => {

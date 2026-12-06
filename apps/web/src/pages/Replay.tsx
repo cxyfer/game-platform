@@ -32,9 +32,16 @@ export function Replay({ matchId }: { matchId: string }) {
   const isFullbleed = status === 'ready' && (preset === 'immersive' || preset === 'custom');
 
   useEffect(() => {
-    setState({ fullbleed: isFullbleed });
+    setCrashed(false);
     return () => {
       setState({ fullbleed: false, forceShell: false });
+    };
+  }, [matchId]);
+
+  useEffect(() => {
+    setState({ fullbleed: isFullbleed });
+    return () => {
+      setState({ fullbleed: false });
     };
   }, [isFullbleed]);
 

@@ -1049,13 +1049,13 @@ td.num {
   overflow: hidden;
 }
 
-@layer platform-overlay {
-  .uk-dialog,
-  .uk-drawer,
-  .uk-toasts {
-    isolation: isolate;
-  }
-  .platform-safety-pill {
+/* 平台覆蓋層刻意置於未分層（unlayered）並加 isolation，確保永遠高於 @layer game 且不被未分層遊戲樣式壓過 */
+.uk-dialog,
+.uk-drawer,
+.uk-toasts {
+  isolation: isolate;
+}
+.platform-safety-pill {
     position: fixed;
     top: 10px;
     left: 10px;
@@ -1171,4 +1171,3 @@ td.num {
     overflow: auto;
     background: rgba(10, 12, 16, 0.85);
   }
-}

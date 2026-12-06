@@ -43,6 +43,10 @@ export function MatchView({
   const [reportTarget, setReportTarget] = useState<{ userId: string; name: string } | null>(null);
   const [crashed, setCrashed] = useState(false);
 
+  useEffect(() => {
+    setCrashed(false);
+  }, [match.matchId]);
+
   const { t, locale, client, stylesReady, seated, suspend, chat, actions } = ctrl;
   const ui = client?.ui;
   const preset = forceShell || crashed ? 'shell' : (ui?.preset ?? 'shell');
