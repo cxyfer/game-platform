@@ -12,6 +12,8 @@ type ResultsDialogMod = typeof import('./components/ResultsDialog');
 type ChatPanelMod = typeof import('./components/ChatPanel');
 type MatchMod = typeof import('./pages/Match');
 type HomeMod = typeof import('./pages/Home');
+type PlatformHomeMod = typeof import('./pages/PlatformHome');
+type RulesMod = typeof import('./pages/Rules');
 type LeaderboardMod = typeof import('./pages/Leaderboard');
 type AdminMod = typeof import('./pages/Admin');
 type AppMod = typeof import('./app/App');
@@ -24,6 +26,8 @@ let ResultsDialogMod: ResultsDialogMod;
 let ChatPanelMod: ChatPanelMod;
 let MatchMod: MatchMod;
 let HomeMod: HomeMod;
+let PlatformHomeMod: PlatformHomeMod;
+let RulesMod: RulesMod;
 let LeaderboardMod: LeaderboardMod;
 let AdminMod: AdminMod;
 let AppMod: AppMod;
@@ -44,12 +48,17 @@ beforeAll(async () => {
   ChatPanelMod = await import('./components/ChatPanel');
   MatchMod = await import('./pages/Match');
   HomeMod = await import('./pages/Home');
+  PlatformHomeMod = await import('./pages/PlatformHome');
+  RulesMod = await import('./pages/Rules');
   LeaderboardMod = await import('./pages/Leaderboard');
   AdminMod = await import('./pages/Admin');
   AppMod = await import('./app/App');
 });
 
 afterEach(() => {
+  location.pathname = '/';
+  location.search = '';
+  location.href = 'http://localhost/';
   for (const id of registeredClients.splice(0)) {
     delete gamesMod.GAME_CLIENTS[id];
     delete gamesMod.GAME_RULES[id];
@@ -429,5 +438,127 @@ describe('平台前端外殼一般化（ROOM-11 系列、PKG-06b/06c、CHAT-02a�
     expect(admMixed).toContain('S3');
     expect(admMixed).toContain('開始下一個賽季');
     expect(admMixed).not.toContain('純休閒遊戲');
+  });
+
+  it('TopBar 移除全域 /rules，並在積分遊戲路由下讓排行榜連結帶入該遊戲 gameId', () => {
+    registerMockGame('alpha', {}, { 'zh-TW': { 'alpha.name': '甲遊戲' }, en: { 'alpha.name': 'Alpha' } });
+    registerMockGame('beta', {}, { 'zh-TW': { 'beta.name': '乙遊戲' }, en: { 'beta.name': 'Beta' } });
+    const games: PublicConfig['games'] = [
+      { id: 'alpha', rulesVersion: '1', rulesets: [{ id: 'a/1', family: 'a', nameKey: 'alpha.name', seats: { min: 2, max: 4 }, rankedEligible: true }], playerFields: [], statKeys: [], season: { id: 'alpha:s1', name: 'S1' }, external: null },
+      { id: 'beta', rulesVersion: '1', rulesets: [{ id: 'b/1', family: 'b', nameKey: 'beta.name', seats: { min: 2, max: 4 }, rankedEligible: false }], playerFields: [], statKeys: [], season: null, external: null },
+    ];
+    setBaseStore(games);
+
+    location.pathname = '/';
+    const homeBar = renderToStaticMarkup(<AppMod.TopBar />);
+    expect(homeBar).not.toContain('href="/rules"');
+    expect(homeBar).toContain('href="/leaderboard"');
+    expect(homeBar).not.toContain('href="/leaderboard?gameId=');
+
+    location.pathname = '/alpha';
+    const alphaBar = renderToStaticMarkup(<AppMod.TopBar />);
+    expect(alphaBar).not.toContain('href="/rules"');
+    expect(alphaBar).toContain('href="/leaderboard?gameId=alpha"');
+
+    location.pathname = '/alpha/rules';
+    const alphaRulesBar = renderToStaticMarkup(<AppMod.TopBar />);
+    expect(alphaRulesBar).toContain('href="/leaderboard?gameId=alpha"');
+
+    location.pathname = '/beta';
+    const betaBar = renderToStaticMarkup(<AppMod.TopBar />);
+    expect(betaBar).toContain('href="/leaderboard"');
+    expect(betaBar).not.toContain('href="/leaderboard?gameId=beta"');
+  });
+
+  it('PlatformHome 有積分遊戲時內嵌可切換排行榜並提供規則按鈕，無積分遊戲時不渲染也不發起排行榜請求', () => {
+    registerMockGame('alpha', {}, { 'zh-TW': { 'alpha.name': '甲遊戲' }, en: { 'alpha.name': 'Alpha' } });
+    registerMockGame('beta', {}, { 'zh-TW': { 'beta.name': '乙遊戲' }, en: { 'beta.name': 'Beta' } });
+    registerMockGame('casual', {}, { 'zh-TW': { 'casual.name': '純休閒' }, en: { 'casual.name': 'Casual' } });
+
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockClear();
+
+    // 無積分遊戲時：不渲染排行榜面板，也不呼叫 /api/leaderboard（RATE-03c）
+    setBaseStore([
+      { id: 'casual', rulesVersion: '1', rulesets: [{ id: 'c/1', family: 'c', nameKey: 'casual.name', seats: { min: 2, max: 4 }, rankedEligible: false }], playerFields: [], statKeys: [], season: null, external: null },
+    ]);
+    const casualHome = renderToStaticMarkup(<PlatformHomeMod.PlatformHome />);
+    expect(casualHome).toContain('href="/casual/rules"');
+    expect(casualHome).toContain('href="/casual"');
+    expect(casualHome).not.toContain('排行榜');
+    expect(casualHome).not.toContain('role="tablist"');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 多款積分遊戲時：渲染內嵌排行榜、遊戲切換分頁與完整排行榜連結
+    setBaseStore([
+      { id: 'alpha', rulesVersion: '1', rulesets: [{ id: 'a/1', family: 'a', nameKey: 'alpha.name', seats: { min: 2, max: 4 }, rankedEligible: true }], playerFields: [], statKeys: [], season: { id: 'alpha:s1', name: 'S1' }, external: null },
+      { id: 'beta', rulesVersion: '1', rulesets: [{ id: 'b/1', family: 'b', nameKey: 'beta.name', seats: { min: 2, max: 4 }, rankedEligible: true }], playerFields: [], statKeys: [], season: { id: 'beta:s1', name: 'S1' }, external: null },
+      { id: 'casual', rulesVersion: '1', rulesets: [{ id: 'c/1', family: 'c', nameKey: 'casual.name', seats: { min: 2, max: 4 }, rankedEligible: false }], playerFields: [], statKeys: [], season: null, external: { playUrl: 'https://ext.example/play', messages: { 'zh-TW': {}, en: {} } } },
+    ]);
+    const rankedHome = renderToStaticMarkup(<PlatformHomeMod.PlatformHome />);
+    expect(rankedHome).toContain('排行榜');
+    expect(rankedHome).toContain('role="tablist"');
+    expect(rankedHome).toContain('aria-selected="true"');
+    expect(rankedHome).toContain('href="/leaderboard?gameId=alpha"');
+    expect(rankedHome).toContain('href="/alpha/rules"');
+    expect(rankedHome).toContain('href="/beta/rules"');
+    // 外接遊戲不顯示規則連結，也不出現在積分排行榜分頁
+    expect(rankedHome).not.toContain('href="/casual/rules"');
+    expect(rankedHome).not.toContain('>純休閒</button>');
+  });
+
+  it('GameHome 與 /<gameId>/rules 顯示單一遊戲子導覽，/rules 改為分頁切換單款遊戲規則而非垂直堆疊', () => {
+    registerMockGame(
+      'alpha',
+      { RulesHelp: () => <div data-testid="alpha-rules">甲遊戲規則正文</div> },
+      { 'zh-TW': { 'alpha.name': '甲遊戲', 'alpha.rs': '標準' }, en: { 'alpha.name': 'Alpha', 'alpha.rs': 'Std' } },
+    );
+    registerMockGame(
+      'beta',
+      { RulesHelp: () => <div data-testid="beta-rules">乙遊戲規則正文</div> },
+      { 'zh-TW': { 'beta.name': '乙遊戲', 'beta.rs': '休閒' }, en: { 'beta.name': 'Beta', 'beta.rs': 'Casual' } },
+    );
+    setBaseStore([
+      { id: 'alpha', rulesVersion: '1', rulesets: [{ id: 'a/1', family: 'a', nameKey: 'alpha.rs', seats: { min: 2, max: 4 }, rankedEligible: true }], playerFields: [], statKeys: [], season: { id: 'alpha:s1', name: 'S1' }, external: null },
+      { id: 'beta', rulesVersion: '1', rulesets: [{ id: 'b/1', family: 'b', nameKey: 'beta.rs', seats: { min: 2, max: 4 }, rankedEligible: false }], playerFields: [], statKeys: [], season: null, external: null },
+    ]);
+
+    const lobbyHtml = renderToStaticMarkup(<HomeMod.GameHome gameId="alpha" />);
+    expect(lobbyHtml).toContain('class="game-subnav"');
+    expect(lobbyHtml).toContain('遊戲大廳');
+    expect(lobbyHtml).toContain('遊戲規則');
+    expect(lobbyHtml).toContain('排行榜');
+    expect(lobbyHtml).toContain('href="/alpha/rules"');
+    expect(lobbyHtml).toContain('href="/leaderboard?gameId=alpha"');
+
+    // 無積分規則組的遊戲大廳子導覽不顯示排行榜連結
+    const casualLobbyHtml = renderToStaticMarkup(<HomeMod.GameHome gameId="beta" />);
+    expect(casualLobbyHtml).toContain('遊戲大廳');
+    expect(casualLobbyHtml).toContain('遊戲規則');
+    expect(casualLobbyHtml).not.toContain('href="/leaderboard?gameId=beta"');
+
+    // /<gameId>/rules 顯示該遊戲標題、子導覽，且只渲染該遊戲規則
+    const alphaRulesHtml = renderToStaticMarkup(<RulesMod.Rules gameId="alpha" />);
+    expect(alphaRulesHtml).toContain('class="game-subnav"');
+    expect(alphaRulesHtml).toContain('遊戲大廳');
+    expect(alphaRulesHtml).toContain('遊戲規則');
+    expect(alphaRulesHtml).toContain('排行榜');
+    expect(alphaRulesHtml).toContain('甲遊戲規則正文');
+    expect(alphaRulesHtml).not.toContain('乙遊戲規則正文');
+
+    // 直接造訪 /rules：顯示分頁切換器，預設只渲染第一款遊戲規則，不垂直堆疊全部遊戲
+    location.pathname = '/rules';
+    location.search = '';
+    const allRulesDefaultHtml = renderToStaticMarkup(<RulesMod.Rules />);
+    expect(allRulesDefaultHtml).toContain('role="tablist"');
+    expect(allRulesDefaultHtml).toContain('甲遊戲規則正文');
+    expect(allRulesDefaultHtml).not.toContain('乙遊戲規則正文');
+
+    // /rules?gameId=beta 只渲染 beta 的規則
+    location.search = '?gameId=beta';
+    const allRulesBetaHtml = renderToStaticMarkup(<RulesMod.Rules />);
+    expect(allRulesBetaHtml).toContain('role="tablist"');
+    expect(allRulesBetaHtml).toContain('乙遊戲規則正文');
+    expect(allRulesBetaHtml).not.toContain('甲遊戲規則正文');
   });
 });

@@ -160,6 +160,10 @@ export function TopBar() {
     }
   };
 
+  const ranked = rankedGames(config.games);
+  const activeRankedGame = ranked.find((g) => path === `/${g.id}` || path.startsWith(`/${g.id}/`));
+  const leaderboardTo = activeRankedGame ? `/leaderboard?gameId=${encodeURIComponent(activeRankedGame.id)}` : '/leaderboard';
+
   const links = (
     <>
       <Link to="/" className={path === '/' ? 'is-on' : ''}>
@@ -174,14 +178,11 @@ export function TopBar() {
           </Link>
         );
       })}
-      {rankedGames(config.games).length > 0 && (
-        <Link to="/leaderboard" className={path === '/leaderboard' ? 'is-on' : ''}>
+      {ranked.length > 0 && (
+        <Link to={leaderboardTo} className={path === '/leaderboard' ? 'is-on' : ''}>
           {t('nav.leaderboard')}
         </Link>
       )}
-      <Link to="/rules" className={path === '/rules' ? 'is-on' : ''}>
-        {t('nav.rules')}
-      </Link>
       {me && (
         <Link to={`/u/${me.id}`} className={path.startsWith('/u/') ? 'is-on' : ''}>
           {t('nav.profile')}

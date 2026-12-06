@@ -87,6 +87,11 @@ const zh: Messages = {
   'home.ruleset': '規則組',
   'home.botLevel': '電腦等級',
   'home.rankedUnavailable': '此遊戲目前只提供休閒對局',
+  'game.subnav.aria': '遊戲導覽',
+  'game.subnav.lobby': '遊戲大廳',
+  'game.subnav.rules': '遊戲規則',
+  'rules.game': '選擇遊戲',
+  'rules.unavailable': '這款遊戲目前沒有提供規則說明。',
 
   'room.title': '房間',
   'room.code': '邀請碼',
@@ -227,6 +232,7 @@ const zh: Messages = {
   'leaderboard.hint': '完成 10 局積分局後才會上榜；分數 = 1000 + 40 ×（μ − 3σ）',
   'leaderboard.active': '（進行中）',
   'leaderboard.noRankedGames': '目前沒有開放積分的遊戲',
+  'leaderboard.viewFull': '查看完整排行榜',
 
   'profile.title': '個人頁',
   'profile.totals': '總戰績',
@@ -548,6 +554,11 @@ const en: Messages = {
   'home.ruleset': 'Ruleset',
   'home.botLevel': 'Bot level',
   'home.rankedUnavailable': 'Only casual matches are available for this game',
+  'game.subnav.aria': 'Game navigation',
+  'game.subnav.lobby': 'Game lobby',
+  'game.subnav.rules': 'Game rules',
+  'rules.game': 'Select game',
+  'rules.unavailable': 'No rules guide is available for this game.',
 
   'room.title': 'Room',
   'room.code': 'Invite code',
@@ -688,6 +699,7 @@ const en: Messages = {
   'leaderboard.hint': 'Players appear after 10 ranked games; score = 1000 + 40 × (μ − 3σ)',
   'leaderboard.active': '(current)',
   'leaderboard.noRankedGames': 'No ranked games are currently available',
+  'leaderboard.viewFull': 'Full leaderboard',
 
   'profile.title': 'Profile',
   'profile.totals': 'Record',

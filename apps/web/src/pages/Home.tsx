@@ -2,13 +2,14 @@ import type { BotLevel } from '@platform/game-sdk';
 import type { RoomSettings, RoomSummary } from '@platform/protocol';
 import { Badge, Button, DecoRule, Dialog, Field, Panel, Segmented, Select, TextInput } from '@platform/ui-kit';
 import { useCallback, useEffect, useState } from 'react';
+import { GameSubnav } from '../components/GameSubnav';
 import { Greeting } from '../components/Greeting';
 import { allowedBotLevels, defaultSettings, fallbackBotLevel, RoomSettingsForm, RulesetSelectOptions } from '../components/RoomSettingsForm';
 import { GAME_CLIENTS } from '../games';
 import { useT } from '../i18n';
 import { ApiError, api } from '../lib/http';
 import { realtime } from '../lib/realtime';
-import { Link, navigate } from '../lib/router';
+import { navigate } from '../lib/router';
 import { toast, useStore } from '../state/store';
 
 /** 遊戲大廳（/<gameId>，D-PLAT-37）：快速配對、開房、練習與房間列表 */
@@ -105,14 +106,9 @@ export function GameHome({ gameId }: { gameId: string }) {
         <h1 className="hero__title">{client ? t(client.nameKey) : gameId}</h1>
         {client?.taglineKey && <p className="hero__tagline">{t(client.taglineKey)}</p>}
         <Greeting />
-        {!game.external && (
-          <p className="hero__links">
-            <Link to={`/${gameId}/rules`} className="link">
-              {t('home.rulesLink')}
-            </Link>
-          </p>
-        )}
       </section>
+
+      <GameSubnav gameId={gameId} active="lobby" />
 
       <div className="home__grid">
         {/* 外接遊戲與無快速配對規則組的遊戲不顯示快速配對（EXT-03a、ROOM-11e） */}
