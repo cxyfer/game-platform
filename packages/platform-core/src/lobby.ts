@@ -581,7 +581,11 @@ export class Lobby {
     const g = this.d.registry.current(r.settings.gameId);
     if (g?.module.validateSeatMeta) {
       const err = g.module.validateSeatMeta(
-        r.seats.map((s, idx) => ({ seat: idx, occupied: Boolean(s.userId || s.bot), meta: s.meta })),
+        r.seats.map((s, idx) => ({
+          seat: idx,
+          occupied: Boolean(s.userId || s.bot || r.settings.botFill),
+          meta: s.userId || s.bot ? s.meta : undefined,
+        })),
         r.settings.rulesetId,
       );
       if (err) return err;

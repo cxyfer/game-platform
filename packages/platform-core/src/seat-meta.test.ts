@@ -425,4 +425,30 @@ describe('seatMeta (SDK 6.1)', () => {
     w.lobby.join(rr.id, p2, new Recorder(p2.id));
     expect(w.lobby.stateOf(rr).seats[1]!.meta).toEqual({ color: 'blue' });
   });
+
+  it('includes auto-filled botFill seats as occupied in start-time validateSeatMeta', async () => {
+    const w = await world();
+    const seenOccupied: number[] = [];
+    const strictMetaGame: GameModule<ColorState, { t: 'pass' }, ColorView, never> = {
+      ...toyColor,
+      id: 'toy-strict-meta',
+      rulesets: [{ id: 'toy-strict-meta@1', family: 'toy-strict-meta', nameKey: 'toy.strict', seats: { min: 2, max: 3 }, options: z.object({}), rankedEligible: false }],
+      validateSeatMeta(seats) {
+        const occupied = seats.filter((s) => s.occupied);
+        seenOccupied.push(occupied.length);
+        if (occupied.some((s) => !s.meta?.color)) return 'toy.err.color-required';
+        return null;
+      },
+    };
+    w.registry.register(strictMetaGame, { gameId: 'toy-strict-meta', policies: { normal: { level: 'normal', decide: () => ({ t: 'pass' }) } } });
+    const host = await guest(w);
+    const r = await w.lobby.create(host, settings({ gameId: 'toy-strict-meta', rulesetId: 'toy-strict-meta@1', seats: 3, botFill: 'normal' }));
+    w.lobby.join(r.id, host, new Recorder(host.id));
+    await w.lobby.setSeatMeta(r.id, host.id, 0, { color: 'red' });
+
+    // Empty seats 1 & 2 will be auto-filled by botFill with undefined meta, so start-time validation blocks
+    expect(w.lobby.stateOf(r).blockedKey).toBe('toy.err.color-required');
+    expect(seenOccupied[seenOccupied.length - 1]).toBe(3);
+    await expect(w.lobby.start(r.id, host.id)).rejects.toMatchObject({ code: 'invalid-seat-meta', messageKey: 'toy.err.color-required' });
+  });
 });
