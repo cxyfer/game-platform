@@ -45,6 +45,10 @@ export interface AppState {
   locale: Locale;
   reduceMotion: boolean;
   muted: string[];
+  /** SDK 6.1：immersive / custom 模式隱藏頂欄、滿版呈現 */
+  fullbleed: boolean;
+  /** SDK 6.1：安全出口緊急切換回平台預設 'shell' 外殼 */
+  forceShell: boolean;
 }
 
 const PREFS_KEY = 'platform.prefs';
@@ -76,6 +80,8 @@ let state: AppState = {
   suspend: null,
   chat: {},
   toasts: [],
+  fullbleed: false,
+  forceShell: false,
   ...loadPrefs(),
 };
 
