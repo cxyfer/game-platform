@@ -1,4 +1,4 @@
-import type { GameModule, Outcome, Pending, SeatId, Viewer } from '@platform/game-sdk';
+import type { GameModule, Outcome, Pending, SeatId, SeatMeta, Viewer } from '@platform/game-sdk';
 import type { ComponentType } from 'react';
 
 export type Locale = 'zh-TW' | 'en';
@@ -15,6 +15,8 @@ export interface TableSeat {
   connected: boolean;
   autopilot: boolean;
   left: boolean;
+  /** 開局快照的座位自訂資料（SDK 6.1）；未設定時省略 */
+  meta?: SeatMeta;
 }
 
 export type SendResult = { ok: true; queued?: boolean } | { ok: false; messageKey: string };
@@ -90,6 +92,8 @@ export interface ResultsSummarySeat {
   name: string;
   userId: string | null;
   bot: 'easy' | 'normal' | 'hard' | null;
+  /** 開局快照的座位自訂資料（SDK 6.1）；未設定時省略 */
+  meta?: SeatMeta;
 }
 
 export interface GameClientModule<V = unknown, C = unknown, E = unknown> {

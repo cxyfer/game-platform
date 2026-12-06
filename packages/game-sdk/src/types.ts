@@ -29,12 +29,17 @@ export interface PlayerFieldDef {
 /** 玩家在某款遊戲的資料：只含該遊戲宣告過、且玩家有設定的欄位（鍵 → 選項） */
 export type SeatAttributes = Record<string, string>;
 
+/** 房間座位自訂資料（SDK 6.1）：例如棋子顏色、陣營偏好等，由遊戲宣告的 `seatMetaSchema` 驗證 */
+export type SeatMeta = Record<string, unknown>;
+
 /**
  * 開局時每個座位的初始資訊（平台在開局時快照，與 seed 一起決定 setup 的結果，SDK-06a）。
  * 電腦座位與沒有設定任何欄位的玩家，`attributes` 是空物件。
  */
 export interface SeatInit {
   attributes: SeatAttributes;
+  /** 選用（SDK 6.1）：開局快照的房間座位自訂資料（如棋子顏色），未設定時省略 */
+  meta?: SeatMeta;
 }
 
 /**
@@ -112,6 +117,8 @@ export interface RulesetDef {
   timeBankMs?: number;
   /** 選用：玩家斷線寬限期（毫秒）；省略時沿用平台預設 30_000（SDK-13a） */
   graceMs?: number;
+  /** 選用（SDK 6.1）：房間座位自訂資料 schema；優先於 GameModule.seatMetaSchema */
+  seatMetaSchema?: ZodType;
 }
 
 export type TimeoutClass = 'turn' | 'decision' | 'response';
@@ -181,6 +188,13 @@ export interface GameModule<S, C, V, E> {
   resume?: ResumeLevel;
   /** 選用：遊戲專屬聊天快捷短語鍵（CHAT-02a）；未宣告時由平台通用短語清單負責 */
   quickPhrases?: readonly string[];
+  /** 選用（SDK 6.1）：房間座位自訂資料 schema（解析順序：ruleset.seatMetaSchema ?? module.seatMetaSchema） */
+  seatMetaSchema?: ZodType;
+  /** 選用（SDK 6.1）：跨座位不變量驗證（例如棋子顏色防撞），回傳 i18n error key 或 null */
+  validateSeatMeta?(
+    seats: ReadonlyArray<{ seat: SeatId; occupied: boolean; meta: SeatMeta | undefined }>,
+    rulesetId: string,
+  ): string | null;
   commandSchema: ZodType<C>;
 
   /**

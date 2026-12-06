@@ -79,6 +79,8 @@ export interface RoomSeatsTable {
   user_id: string | null;
   bot_level: string | null;
   ready: number;
+  /** 房間座位自訂資料 JSON（SDK 6.1，migration 0009）；未設定時為 null */
+  meta: Generated<string | null>;
 }
 
 export interface MatchesTable {
@@ -117,6 +119,8 @@ export interface MatchSeatsTable {
   stats: string | null;
   /** 開局時的玩家資料快照（REC-06）：JSON 物件，只含遊戲宣告過、玩家有設定的欄位；電腦與未設定為 {}。重播與重建只讀這一欄 */
   attributes: string;
+  /** 開局時的座位自訂資料快照 JSON（SDK 6.1，migration 0009）；未設定時為 null */
+  meta: Generated<string | null>;
 }
 
 export interface MatchCommandsTable {

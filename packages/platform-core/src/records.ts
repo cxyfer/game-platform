@@ -26,9 +26,18 @@ export async function replayOf(db: Db, cipher: SeedCipher, matchId: string): Pro
     options: opts.gameOptions,
     seatCount: seats.length,
     seed: toBase64(cipher.decrypt(m.seed)),
-    seats: seats.map((s) => ({ seat: s.seat, name: s.name, userId: s.user_id, bot: s.bot_level as 'easy' | 'normal' | 'hard' | null })),
+    seats: seats.map((s) => ({
+      seat: s.seat,
+      name: s.name,
+      userId: s.user_id,
+      bot: s.bot_level as 'easy' | 'normal' | 'hard' | null,
+      ...(s.meta != null ? { meta: JSON.parse(s.meta) as Record<string, unknown> } : {}),
+    })),
     // 開局快照（REC-06a）：公開座位資訊不含玩家資料，重算 state 時才用得到
-    seatInit: seats.map((s) => ({ attributes: JSON.parse(s.attributes) as Record<string, string> })),
+    seatInit: seats.map((s) => ({
+      attributes: JSON.parse(s.attributes) as Record<string, string>,
+      ...(s.meta != null ? { meta: JSON.parse(s.meta) as Record<string, unknown> } : {}),
+    })),
     commands: cmds.map((c) => ({ version: c.version, seat: c.seat, source: c.source, payload: JSON.parse(c.payload), at: Number(c.created_at) })),
     outcome: m.outcome ? JSON.parse(m.outcome) : null,
     // 暫存與續玩的時間與原因（MATCH-38）：重播本身是一場連續的對局

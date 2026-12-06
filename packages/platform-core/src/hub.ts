@@ -102,7 +102,7 @@ export class Hub {
     try {
       await this.dispatch(conn, parsed.data);
     } catch (e) {
-      if (e instanceof LobbyError) return conn.send({ type: 'error', code: e.code, messageKey: `platform.err.${e.code}` });
+      if (e instanceof LobbyError) return conn.send({ type: 'error', code: e.code, messageKey: e.messageKey ?? `platform.err.${e.code}` });
       this.d.log.error('hub dispatch failed', { type: parsed.data.type, error: String((e as Error)?.stack ?? e) });
       conn.send({ type: 'error', code: 'internal', messageKey: 'platform.err.internal' });
     }
@@ -141,6 +141,8 @@ export class Hub {
         return lobby.transfer(msg.roomId, conn.userId, msg.userId);
       case 'room.bot':
         return lobby.setBot(msg.roomId, conn.userId, msg.seat, msg.level);
+      case 'room.seatMeta':
+        return lobby.setSeatMeta(msg.roomId, conn.userId, msg.seat, msg.meta);
       case 'room.start':
         await lobby.start(msg.roomId, conn.userId);
         return;
