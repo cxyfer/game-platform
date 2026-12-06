@@ -354,8 +354,9 @@ describe('migration 0008_harden_login（ID-04b）', () => {
   it('[ID-04b] down 只刪除索引：刪掉的資料不還原、新欄位保留；之後再 up 仍正確', async () => {
     const db = fresh();
     await seed(db);
-    await migrate(db);
-    const { error } = await new Migrator({ db, provider: { getMigrations: async () => MIGRATIONS } }).migrateDown();
+    const upTo8 = { getMigrations: async () => Object.fromEntries(Object.entries(MIGRATIONS).filter(([k]) => k <= '0008_harden_login')) };
+    expect((await new Migrator({ db, provider: upTo8 }).migrateToLatest()).error).toBeUndefined();
+    const { error } = await new Migrator({ db, provider: upTo8 }).migrateDown();
     expect(error).toBeUndefined();
     expect(await state(db)).toEqual(expected);
     expect(await columns(db, 'users')).toContain('auth_epoch');
@@ -364,7 +365,34 @@ describe('migration 0008_harden_login（ID-04b）', () => {
     await db.insertInto('credentials').values({ id: 'a-2', user_id: 'a', type: 'password', subject: 'x@example.com', secret_hash: 'h', verified_at: 2, created_at: 9 }).execute();
 
     // 再升級一次：欄位已存在也不會失敗，新的重複資料一樣被清理
-    await migrate(db);
+    expect((await new Migrator({ db, provider: upTo8 }).migrateToLatest()).error).toBeUndefined();
     expect((await db.selectFrom('credentials').select('id').where('user_id', '=', 'a').where('type', '=', 'password').execute()).map((c) => c.id)).toEqual(['a-m']);
+  });
+});
+
+describe('migration 0009_seat_meta（SDK 6.1）', () => {
+  it('adds nullable meta columns to room_seats and match_seats while preserving legacy null rows', async () => {
+    const db = fresh();
+    const upTo8 = { getMigrations: async () => Object.fromEntries(Object.entries(MIGRATIONS).filter(([k]) => k <= '0008_harden_login')) };
+    expect((await new Migrator({ db, provider: upTo8 }).migrateToLatest()).error).toBeUndefined();
+    await db.insertInto('users').values({ id: 'u1', display_name: 'U1', kind: 'guest', role: 'user', created_at: 1 }).execute();
+    await db
+      .insertInto('rooms')
+      .values({ id: 'r1', invite_code: 'AAA', host_user_id: 'u1', game_id: 'sample', ruleset_id: 'sample/solo@1', options: '{}', visibility: 'public', ranked: 0, state: 'waiting', created_at: 1, updated_at: 1 })
+      .execute();
+    await db.insertInto('room_seats').values({ room_id: 'r1', seat: 0, user_id: 'u1', bot_level: null, ready: 0 }).execute();
+    await db
+      .insertInto('matches')
+      .values({ id: 'm1', room_id: 'r1', game_id: 'sample', rules_version: '1', ruleset_id: 'sample/solo@1', options: '{}', seed: 'x', status: 'finished', ranked: 0, ladder_id: null, version: 0, outcome: null, started_at: 1, ended_at: 2, suspended_at: null })
+      .execute();
+    await db.insertInto('match_seats').values({ match_id: 'm1', seat: 0, user_id: 'u1', bot_level: null, name: 'U1', result: null, team: null, stats: null, attributes: '{}' }).execute();
+
+    await migrate(db);
+    expect(await columns(db, 'room_seats')).toContain('meta');
+    expect(await columns(db, 'match_seats')).toContain('meta');
+    const rs = await db.selectFrom('room_seats').select(['room_id', 'meta']).where('room_id', '=', 'r1').executeTakeFirstOrThrow();
+    const ms = await db.selectFrom('match_seats').select(['match_id', 'meta']).where('match_id', '=', 'm1').executeTakeFirstOrThrow();
+    expect(rs.meta).toBeNull();
+    expect(ms.meta).toBeNull();
   });
 });

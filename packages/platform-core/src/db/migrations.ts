@@ -546,7 +546,22 @@ const m0008: Migration = {
   },
 };
 
-export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005, '0006_external_matches': m0006, '0007_suspend_resume': m0007, '0008_harden_login': m0008 };
+/**
+ * 0009：座位自訂資料（SDK 6.1）
+ * - room_seats.meta：等待房中每個座位的自訂資料（nullable text JSON）
+ * - match_seats.meta：開局快照的座位自訂資料（nullable text JSON）；舊資料庫既有列為 null，視為 undefined
+ */
+const m0009: Migration = {
+  async up(db: Kysely<any>) {
+    await addColumnIfMissing(db, 'room_seats', 'meta', () => db.schema.alterTable('room_seats').addColumn('meta', 'text').execute());
+    await addColumnIfMissing(db, 'match_seats', 'meta', () => db.schema.alterTable('match_seats').addColumn('meta', 'text').execute());
+  },
+  async down() {
+    // 保留欄位，避免 SQLite 舊版或既有資料遺失
+  },
+};
+
+export const MIGRATIONS: Record<string, Migration> = { '0001_init': m0001, '0002_gender': m0002, '0003_player_attributes': m0003, '0004_match_reports': m0004, '0005_achievements': m0005, '0006_external_matches': m0006, '0007_suspend_resume': m0007, '0008_harden_login': m0008, '0009_seat_meta': m0009 };
 
 class InlineProvider implements MigrationProvider {
   async getMigrations() {

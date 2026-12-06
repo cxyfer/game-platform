@@ -43,6 +43,8 @@ export interface RoomSeatState {
   bot: (typeof BOT_LEVELS)[number] | null;
   ready: boolean;
   connected: boolean;
+  /** 房間座位自訂資料（SDK 6.1）；未設定時省略 */
+  meta?: Record<string, unknown>;
 }
 
 export interface RoomState {
@@ -99,6 +101,8 @@ export interface MatchSeatPublic {
   name: string;
   userId: string | null;
   bot: (typeof BOT_LEVELS)[number] | null;
+  /** 開局快照的座位自訂資料（SDK 6.1）；未設定時省略 */
+  meta?: Record<string, unknown>;
 }
 
 export interface RatingChange {
@@ -126,6 +130,7 @@ export const clientMsg = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('room.kick'), roomId: id, userId: id }),
   z.strictObject({ type: z.literal('room.transfer'), roomId: id, userId: id }),
   z.strictObject({ type: z.literal('room.bot'), roomId: id, seat, level: botLevel.nullable() }),
+  z.strictObject({ type: z.literal('room.seatMeta'), roomId: id, seat, meta: z.record(z.string(), z.unknown()).nullable() }),
   z.strictObject({ type: z.literal('room.start'), roomId: id }),
   z.strictObject({ type: z.literal('room.rematch'), roomId: id }),
   z.strictObject({ type: z.literal('queue.join'), gameId: id, rulesetId: id, ranked: z.boolean() }),
@@ -409,7 +414,7 @@ export interface ReplayResponse {
    * 開局時的座位快照，重算時傳給 `GameModule.setup` 的第 5 個參數（REC-06）。
    * 刻意與 `seats` 分開：公開座位資訊不含玩家資料，由遊戲自己決定怎麼公開。
    */
-  seatInit: Array<{ attributes: Record<string, string> }>;
+  seatInit: Array<{ attributes: Record<string, string>; meta?: Record<string, unknown> }>;
   commands: Array<{ version: number; seat: number; source: string; payload: unknown; at: number }>;
   outcome: unknown | null;
   status: string;
