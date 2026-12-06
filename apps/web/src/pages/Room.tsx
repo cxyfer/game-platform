@@ -165,9 +165,11 @@ function WaitingRoom({ room }: { room: RoomState }) {
   }
 
   return (
-    <div style={themeStyle}>
-      <ShellWaitingRoom ctrl={ctrl} useImmersiveSlots={preset === 'immersive'} />
-    </div>
+    <PlatformHostContext.Provider value={hostValue}>
+      <div style={themeStyle}>
+        <ShellWaitingRoom ctrl={ctrl} useImmersiveSlots={preset === 'immersive'} />
+      </div>
+    </PlatformHostContext.Provider>
   );
 }
 

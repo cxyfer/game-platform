@@ -251,24 +251,29 @@ export function MatchView({
         <div className="match-immersive">
           <PlatformStatusBanner controller={matchController} />
           <div className="match-immersive__table">
-            <Table
-              view={ctrl.view}
-              viewer={ctrl.viewer}
-              legal={ctrl.legal}
-              pending={ctrl.pending}
-              deadlines={ctrl.deadlines}
-              banks={ctrl.banks}
-              timeBankMs={ctrl.timeBankMs}
-              events={ctrl.events}
-              eventSeq={ctrl.eventSeq}
-              queued={ctrl.queued}
-              seats={ctrl.seats}
-              locale={locale}
-              t={t}
-              serverNow={ctrl.serverNow}
-              send={ctrl.send}
-              mode="live"
-            />
+            <GameErrorBoundary
+              resetKey={match.matchId}
+              fallback={<div className="notice notice--danger">{t('platform.err.internal')}</div>}
+            >
+              <Table
+                view={ctrl.view}
+                viewer={ctrl.viewer}
+                legal={ctrl.legal}
+                pending={ctrl.pending}
+                deadlines={ctrl.deadlines}
+                banks={ctrl.banks}
+                timeBankMs={ctrl.timeBankMs}
+                events={ctrl.events}
+                eventSeq={ctrl.eventSeq}
+                queued={ctrl.queued}
+                seats={ctrl.seats}
+                locale={locale}
+                t={t}
+                serverNow={ctrl.serverNow}
+                send={ctrl.send}
+                mode="live"
+              />
+            </GameErrorBoundary>
           </div>
           <PlatformMenuButton controller={matchController} />
           {sharedOverlays}

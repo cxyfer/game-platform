@@ -1,6 +1,6 @@
 import type { Outcome } from '@platform/game-sdk';
 import type { PublicConfig, RoomSettings } from '@platform/protocol';
-import type { GameClientModule } from '@platform/ui-kit';
+import { usePlatformHost, type GameClientModule } from '@platform/ui-kit';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -510,7 +510,10 @@ describe('SDK 6.1 三階 UI Presets（shell / immersive / custom）、ErrorBound
     registerMockGame('imm-game', {
       ui: {
         preset: 'immersive',
-        RoomOptionsPanel: ({ controller }) => <div data-testid="imm-options-slot">rulesets:{controller.availableRulesets.length}</div>,
+        RoomOptionsPanel: ({ controller }) => {
+          const host = usePlatformHost();
+          return <div data-testid="imm-options-slot">rulesets:{controller.availableRulesets.length}:host:{host?.room?.room.code ?? 'none'}</div>;
+        },
         SeatControl: ({ seat }) => <span data-testid={`imm-seat-${seat.seat}`}>color:{String(seat.meta?.color ?? '')}</span>,
       },
     });
@@ -520,6 +523,7 @@ describe('SDK 6.1 三階 UI Presets（shell / immersive / custom）、ErrorBound
 
     const roomHtml = renderToStaticMarkup(<RoomMod.RoomPage roomId="r1" />);
     expect(roomHtml).toContain('data-testid="imm-options-slot"');
+    expect(roomHtml).toContain('host:ABCD');
     expect(roomHtml).toContain('data-testid="imm-seat-0"');
     expect(roomHtml).toContain('color:red');
     expect(roomHtml).toContain('data-testid="imm-seat-1"');

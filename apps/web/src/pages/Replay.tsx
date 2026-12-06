@@ -142,7 +142,12 @@ export function Replay({ matchId }: { matchId: string }) {
       <PlatformHostContext.Provider value={hostValue}>
         <div className="match-immersive">
           <div className="match-immersive__table">
-            <Table key={replay.viewerKey} {...tableProps} />
+            <GameErrorBoundary
+              resetKey={`${matchId}:${replay.viewerKey}`}
+              fallback={<div className="notice notice--danger">{t('platform.err.internal')}</div>}
+            >
+              <Table key={replay.viewerKey} {...tableProps} />
+            </GameErrorBoundary>
           </div>
           <PlatformReplayBar controller={replay} onBack={goHome} />
           {preset === 'custom' && <PlatformSafetyPill onLeave={goHome} />}
