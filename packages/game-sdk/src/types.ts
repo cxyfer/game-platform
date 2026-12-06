@@ -190,10 +190,11 @@ export interface GameModule<S, C, V, E> {
   quickPhrases?: readonly string[];
   /** 選用（SDK 6.1）：房間座位自訂資料 schema（解析順序：ruleset.seatMetaSchema ?? module.seatMetaSchema） */
   seatMetaSchema?: ZodType;
-  /** 選用（SDK 6.1）：跨座位不變量驗證（例如棋子顏色防撞），回傳 i18n error key 或 null */
+  /** 選用（SDK 6.1）：跨座位不變量驗證（例如棋子顏色防撞），回傳 i18n error key 或 null；`phase` 區分單座編輯（`'edit'`）與開局完整名單檢查（`'start'`） */
   validateSeatMeta?(
     seats: ReadonlyArray<{ seat: SeatId; occupied: boolean; meta: SeatMeta | undefined }>,
     rulesetId: string,
+    phase?: 'edit' | 'start',
   ): string | null;
   commandSchema: ZodType<C>;
 

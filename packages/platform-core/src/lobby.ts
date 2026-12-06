@@ -547,7 +547,7 @@ export class Lobby {
         occupied: Boolean(slot.userId || slot.bot),
         meta: idx === seat ? nextMeta : slot.meta,
       }));
-      const err = g.module.validateSeatMeta(candidate, r.settings.rulesetId);
+      const err = g.module.validateSeatMeta(candidate, r.settings.rulesetId, 'edit');
       if (err) throw new LobbyError('invalid-seat-meta', err);
     }
     if (nextMeta === undefined) delete s.meta;
@@ -587,6 +587,7 @@ export class Lobby {
           meta: s.userId || s.bot ? s.meta : undefined,
         })),
         r.settings.rulesetId,
+        'start',
       );
       if (err) return err;
     }

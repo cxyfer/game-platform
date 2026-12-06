@@ -426,29 +426,53 @@ describe('seatMeta (SDK 6.1)', () => {
     expect(w.lobby.stateOf(rr).seats[1]!.meta).toEqual({ color: 'blue' });
   });
 
-  it('includes auto-filled botFill seats as occupied in start-time validateSeatMeta', async () => {
+  it('distinguishes edit vs start phase in validateSeatMeta and includes auto-filled botFill seats at start', async () => {
     const w = await world();
-    const seenOccupied: number[] = [];
+    const seenStartOccupied: number[] = [];
     const strictMetaGame: GameModule<ColorState, { t: 'pass' }, ColorView, never> = {
       ...toyColor,
       id: 'toy-strict-meta',
       rulesets: [{ id: 'toy-strict-meta@1', family: 'toy-strict-meta', nameKey: 'toy.strict', seats: { min: 2, max: 3 }, options: z.object({}), rankedEligible: false }],
-      validateSeatMeta(seats) {
+      validateSeatMeta(seats, _rulesetId, phase) {
         const occupied = seats.filter((s) => s.occupied);
-        seenOccupied.push(occupied.length);
-        if (occupied.some((s) => !s.meta?.color)) return 'toy.err.color-required';
+        const colors = new Set<string>();
+        for (const s of occupied) {
+          const c = typeof s.meta?.color === 'string' ? s.meta.color : null;
+          if (c) {
+            if (colors.has(c)) return 'toy.err.color-taken';
+            colors.add(c);
+          }
+        }
+        if (phase === 'start') {
+          seenStartOccupied.push(occupied.length);
+          if (occupied.some((s) => !s.meta?.color)) return 'toy.err.color-required';
+        }
         return null;
       },
     };
     w.registry.register(strictMetaGame, { gameId: 'toy-strict-meta', policies: { normal: { level: 'normal', decide: () => ({ t: 'pass' }) } } });
     const host = await guest(w);
+    const p2 = await guest(w);
     const r = await w.lobby.create(host, settings({ gameId: 'toy-strict-meta', rulesetId: 'toy-strict-meta@1', seats: 3, botFill: 'normal' }));
     w.lobby.join(r.id, host, new Recorder(host.id));
-    await w.lobby.setSeatMeta(r.id, host.id, 0, { color: 'red' });
+    w.lobby.join(r.id, p2, new Recorder(p2.id));
 
-    // Empty seats 1 & 2 will be auto-filled by botFill with undefined meta, so start-time validation blocks
+    // Both players can configure sequentially without deadlocking edit-time validation
+    await w.lobby.setSeatMeta(r.id, host.id, 0, { color: 'red' });
+    await expect(w.lobby.setSeatMeta(r.id, p2.id, 1, { color: 'red' })).rejects.toMatchObject({ code: 'invalid-seat-meta', messageKey: 'toy.err.color-taken' });
+    await w.lobby.setSeatMeta(r.id, p2.id, 1, { color: 'blue' });
+    await w.lobby.ready(r.id, p2.id, true);
+
+    // Empty seat 2 will be auto-filled by botFill with undefined meta, so start-time validation blocks
     expect(w.lobby.stateOf(r).blockedKey).toBe('toy.err.color-required');
-    expect(seenOccupied[seenOccupied.length - 1]).toBe(3);
+    expect(seenStartOccupied[seenStartOccupied.length - 1]).toBe(3);
     await expect(w.lobby.start(r.id, host.id)).rejects.toMatchObject({ code: 'invalid-seat-meta', messageKey: 'toy.err.color-required' });
+
+    // Disabling botFill lets the 2 configured players start cleanly
+    await w.lobby.updateSettings(r.id, host.id, { botFill: null });
+    await w.lobby.ready(r.id, p2.id, true);
+    expect(w.lobby.stateOf(r).blockedKey).toBeNull();
+    const matchId = await w.lobby.start(r.id, host.id);
+    expect(matchId).toBeTruthy();
   });
 });
