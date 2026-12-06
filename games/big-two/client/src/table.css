@@ -1,0 +1,231 @@
+/*
+ * 大老二牌桌專屬樣式
+ * 嚴格使用 .b2-* 命名空間，避免污染其他遊戲與平台外殼（PKG-06）。
+ */
+
+.b2-table {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  color: var(--text-on-ink);
+}
+
+.b2-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-sm);
+  color: var(--text-on-ink-muted);
+}
+
+.b2-meta__item {
+  display: inline-flex;
+  align-items: center;
+}
+
+.b2-center {
+  min-height: 148px;
+}
+
+.b2-combo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.b2-combo__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+}
+
+.b2-combo__owner {
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+.b2-combo__cards {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-1);
+}
+
+.b2-free-lead {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 80px;
+}
+
+.b2-hand-area {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--radius-md);
+  border: var(--hairline);
+  background: var(--ink-900);
+}
+
+.b2-hand-area__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.b2-hand-area__label {
+  font-weight: 700;
+}
+
+.b2-hand-area__selected {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+.b2-open-hands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--radius-md);
+  border: var(--hairline);
+  background: var(--ink-900);
+}
+
+.b2-open-hands__title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-on-ink-muted);
+}
+
+.b2-open-hands__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sp-2);
+}
+
+.b2-open-hands__seat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: var(--ink-800);
+}
+
+.b2-open-hands__name {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--text-on-ink-muted);
+}
+
+.b2-open-hands__cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* 規則說明頁 */
+.b2-help {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.b2-help__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.b2-help__title {
+  margin: 0;
+  font-size: var(--fs-md);
+  color: var(--brass-300);
+}
+
+.b2-help__body {
+  margin: 0;
+  line-height: 1.6;
+  color: var(--text-on-ink);
+}
+
+/* 結算摘要插槽 */
+.b2-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--radius-md);
+  border: var(--hairline);
+  background: var(--ink-800);
+}
+
+.b2-results__winner {
+  margin: 0;
+  font-weight: 700;
+  color: var(--brass-300);
+}
+
+.b2-results__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.b2-results__row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: var(--ink-900);
+  font-size: var(--fs-sm);
+}
+
+.b2-results__row.is-winner {
+  border: 1px solid var(--brass-500);
+}
+
+.b2-results__name {
+  font-weight: 600;
+}
+
+.b2-results__cards {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+.b2-results__score {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  min-width: 48px;
+  text-align: right;
+}
+
+.b2-results__score.is-pos {
+  color: var(--ok-500);
+}
+
+.b2-results__score.is-neg {
+  color: var(--vermilion-400);
+}
+
+.b2-results__note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
