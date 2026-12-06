@@ -1,0 +1,523 @@
+/*
+ * @platform/card-game-kit 牌桌元件樣式
+ * 嚴格使用 .cgk-* 命名空間，所有色彩、字體、間距與觸控尺寸皆取自 @platform/ui-kit/tokens.css。
+ */
+
+.cgk-card {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 80px;
+  padding: var(--sp-1);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--paper-400);
+  background: var(--paper-50);
+  color: var(--text-on-paper);
+  font-family: var(--font-body);
+  font-weight: 700;
+  box-shadow: var(--shadow-1);
+  user-select: none;
+  flex: none;
+  transition: transform 140ms var(--ease-out), box-shadow 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.cgk-card--sm {
+  width: 44px;
+  height: 62px;
+  font-size: var(--fs-xs);
+}
+
+.cgk-card--md {
+  width: 56px;
+  height: 80px;
+  font-size: var(--fs-sm);
+}
+
+.cgk-card--lg {
+  width: 68px;
+  height: 96px;
+  font-size: var(--fs-md);
+}
+
+.cgk-card--interactive {
+  min-width: var(--tap, 44px);
+  min-height: var(--tap, 44px);
+  cursor: pointer;
+}
+
+.cgk-card--interactive:hover:not(:disabled) {
+  border-color: var(--brass-500);
+  transform: translateY(-3px);
+}
+
+.cgk-card--interactive:focus-visible {
+  outline: none;
+  box-shadow: var(--glow-brass);
+}
+
+.cgk-card--interactive:disabled,
+.cgk-card.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cgk-card.is-selected {
+  border-color: var(--brass-500);
+  box-shadow: var(--glow-brass);
+  transform: translateY(-8px);
+}
+
+.cgk-card--red {
+  color: var(--vermilion-600);
+}
+
+.cgk-card--black {
+  color: var(--ink-900);
+}
+
+.cgk-card--joker-red {
+  border-color: var(--vermilion-400);
+}
+
+.cgk-card--joker-black {
+  border-color: var(--brass-500);
+}
+
+.cgk-card--back {
+  background: linear-gradient(135deg, var(--ink-800), var(--ink-950));
+  border-color: var(--brass-700);
+  color: var(--brass-300);
+}
+
+.cgk-card__pattern {
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--radius-md) - 3px);
+  border: 1px solid rgba(176, 138, 62, 0.45);
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(176, 138, 62, 0.14) 0,
+    rgba(176, 138, 62, 0.14) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+}
+
+.cgk-card__corner {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+}
+
+.cgk-card__corner--tl {
+  top: 4px;
+  left: 5px;
+}
+
+.cgk-card__corner--br {
+  right: 5px;
+  bottom: 4px;
+  transform: rotate(180deg);
+}
+
+.cgk-card__rank {
+  font-size: 0.85em;
+  letter-spacing: -0.02em;
+}
+
+.cgk-card__suit {
+  font-size: 0.8em;
+}
+
+.cgk-card__pip {
+  font-size: 1.45em;
+  line-height: 1;
+}
+
+/* 麻將牌 */
+.cgk-tile {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 44px;
+  height: 60px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--paper-400);
+  border-bottom: 3px solid var(--kraft-400);
+  background: linear-gradient(180deg, var(--paper-50), var(--paper-100));
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-weight: 800;
+  box-shadow: var(--shadow-1);
+  user-select: none;
+  flex: none;
+  transition: transform 140ms var(--ease-out), box-shadow 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.cgk-tile--sm {
+  width: 34px;
+  height: 46px;
+  font-size: var(--fs-xs);
+}
+
+.cgk-tile--md {
+  width: 44px;
+  height: 60px;
+  font-size: var(--fs-md);
+}
+
+.cgk-tile--lg {
+  width: 54px;
+  height: 74px;
+  font-size: var(--fs-lg);
+}
+
+.cgk-tile--interactive {
+  min-width: var(--tap, 44px);
+  min-height: var(--tap, 44px);
+  cursor: pointer;
+}
+
+.cgk-tile--interactive:hover:not(:disabled) {
+  border-color: var(--brass-500);
+  transform: translateY(-3px);
+}
+
+.cgk-tile--interactive:focus-visible {
+  outline: none;
+  box-shadow: var(--glow-brass);
+}
+
+.cgk-tile--interactive:disabled,
+.cgk-tile.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cgk-tile.is-selected {
+  border-color: var(--brass-500);
+  box-shadow: var(--glow-brass);
+  transform: translateY(-8px);
+}
+
+.cgk-tile--highlighted {
+  border-color: var(--brass-300);
+}
+
+.cgk-tile--rotated {
+  transform: rotate(90deg);
+  margin: 0 var(--sp-2);
+}
+
+.cgk-tile--m,
+.cgk-tile--dr {
+  color: var(--vermilion-600);
+}
+
+.cgk-tile--p {
+  color: var(--class-a);
+}
+
+.cgk-tile--s,
+.cgk-tile--dg {
+  color: var(--ok-500);
+}
+
+.cgk-tile--wind {
+  color: var(--ink-900);
+}
+
+.cgk-tile--dw {
+  color: var(--ink-700);
+  box-shadow: inset 0 0 0 2px var(--paper-400), var(--shadow-1);
+}
+
+.cgk-tile--back {
+  background: linear-gradient(180deg, var(--class-a), var(--ink-800));
+  border-color: var(--brass-700);
+  border-bottom-color: var(--ink-950);
+}
+
+.cgk-tile__back-face {
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  border: 1px solid rgba(212, 182, 115, 0.35);
+}
+
+.cgk-tile__primary {
+  font-size: 1.1em;
+  line-height: 1.05;
+}
+
+.cgk-tile__secondary {
+  font-size: 0.65em;
+  line-height: 1;
+  font-family: var(--font-body);
+  opacity: 0.85;
+}
+
+/* 手牌區 */
+.cgk-hand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-1);
+  padding: var(--sp-3) var(--sp-2) var(--sp-2);
+}
+
+.cgk-hand--hidden {
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.cgk-hand__backs {
+  display: inline-flex;
+  align-items: center;
+}
+
+.cgk-hand__backs > * + * {
+  margin-left: -18px;
+}
+
+.cgk-hand__count {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text-on-ink);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: var(--hairline);
+  background: var(--ink-800);
+}
+
+.cgk-hand__item {
+  display: inline-flex;
+}
+
+.cgk-hand__item--separated {
+  margin-left: var(--sp-3);
+}
+
+/* 座位資訊列與徽章 */
+.cgk-seats {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--sp-2);
+}
+
+.cgk-seats__item {
+  display: flex;
+}
+
+.cgk-seat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-md);
+  border: var(--hairline);
+  background: var(--ink-800);
+  color: var(--text-on-ink);
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.cgk-seat.is-turn {
+  border-color: var(--brass-500);
+  box-shadow: var(--glow-brass);
+}
+
+.cgk-seat--viewer {
+  background: var(--ink-700);
+}
+
+.cgk-seat--offline {
+  opacity: 0.65;
+}
+
+.cgk-seat__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.cgk-seat__name {
+  font-weight: 700;
+  font-size: var(--fs-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cgk-seat__tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cgk-seat__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+.cgk-seat__cards {
+  color: var(--text-on-ink);
+  font-weight: 700;
+}
+
+.cgk-seat__score {
+  color: var(--brass-300);
+  font-weight: 700;
+}
+
+.cgk-seat__preview {
+  display: inline-flex;
+  align-items: center;
+}
+
+.cgk-seat__preview > * + * {
+  margin-left: -24px;
+}
+
+/* 牌桌中央區 */
+.cgk-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border-radius: var(--radius-lg);
+  border: var(--deco-line);
+  background: radial-gradient(circle at center, var(--ink-700), var(--ink-900));
+  box-shadow: var(--shadow-2);
+}
+
+.cgk-center__deck {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.cgk-center__deck-count {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text-on-ink-muted);
+}
+
+.cgk-center__body {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+}
+
+.cgk-center__status {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--brass-300);
+  text-align: center;
+}
+
+.cgk-center__error {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--vermilion-400);
+  text-align: center;
+}
+
+/* 操作列 */
+.cgk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+}
+
+/* 事件紀錄 */
+.cgk-log {
+  border: var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--ink-900);
+  padding: var(--sp-3);
+}
+
+.cgk-log__title {
+  margin: 0 0 var(--sp-2);
+  font-family: var(--font-display);
+  font-size: var(--fs-sm);
+  color: var(--text-on-ink-muted);
+}
+
+.cgk-log__list {
+  margin: 0;
+  padding-left: var(--sp-4);
+  max-height: 180px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cgk-log__empty {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cgk-card,
+  .cgk-tile,
+  .cgk-seat,
+  .cgk-hand__item {
+    transition: none;
+    animation: none;
+  }
+
+  .cgk-card--interactive:hover:not(:disabled),
+  .cgk-tile--interactive:hover:not(:disabled),
+  .cgk-card.is-selected,
+  .cgk-tile.is-selected {
+    transform: none;
+  }
+}
+
+:root.reduce-motion .cgk-card,
+:root.reduce-motion .cgk-tile,
+:root.reduce-motion .cgk-seat,
+:root.reduce-motion .cgk-hand__item {
+  transition: none;
+  animation: none;
+}
+
+:root.reduce-motion .cgk-card--interactive:hover:not(:disabled),
+:root.reduce-motion .cgk-tile--interactive:hover:not(:disabled),
+:root.reduce-motion .cgk-card.is-selected,
+:root.reduce-motion .cgk-tile.is-selected {
+  transform: none;
+}

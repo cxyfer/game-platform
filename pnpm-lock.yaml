@@ -202,6 +202,25 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
 
+  packages/card-game-kit:
+    dependencies:
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../game-sdk
+      '@platform/ui-kit':
+        specifier: workspace:*
+        version: link:../ui-kit
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+
   packages/game-build:
     dependencies:
       '@platform/game-sdk':
