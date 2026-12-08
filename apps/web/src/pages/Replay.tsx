@@ -9,9 +9,9 @@ import {
   Spinner,
   type MatchController,
 } from '@platform/ui-kit';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { GameErrorBoundary } from '../components/GameErrorBoundary';
-import { PlatformSafetyPill } from '../components/PlatformSafetyPill';
+import { PlatformSafetyPill, restoreFullGameUi, SafeShellBanner } from '../components/PlatformSafetyPill';
 import { useReplayController, type WebReplayController } from '../controllers';
 import { Link, navigate } from '../lib/router';
 import { setState, useStore } from '../state/store';
@@ -22,14 +22,21 @@ import { setState, useStore } from '../state/store';
  */
 export function Replay({ matchId }: { matchId: string }) {
   const ctrl = useReplayController(matchId);
+  return <ReplayView matchId={matchId} ctrl={ctrl} />;
+}
+
+export function ReplayView({ matchId, ctrl }: { matchId: string; ctrl: WebReplayController }) {
   const forceShell = useStore((s) => s.forceShell);
   const [crashed, setCrashed] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const { status, data, client, locale, t, replay, tableProps } = ctrl;
 
   const ui = client?.ui;
-  const preset = forceShell || crashed ? 'shell' : (ui?.preset ?? 'shell');
+  const declaredPreset = ui?.preset ?? 'shell';
+  const preset = forceShell || crashed ? 'shell' : declaredPreset;
   const isFullbleed = status === 'ready' && (preset === 'immersive' || preset === 'custom');
+  const canRestoreGameUi = (declaredPreset === 'custom' || declaredPreset === 'immersive') && (forceShell || crashed);
+  const handleRestoreGameUi = () => restoreFullGameUi(() => setCrashed(false));
 
   useEffect(() => {
     setCrashed(false);
@@ -121,7 +128,7 @@ export function Replay({ matchId }: { matchId: string }) {
               setCrashed(true);
               setState({ fullbleed: false });
             }}
-            fallback={<ShellReplay ctrl={ctrl} />}
+            fallback={<ShellReplay ctrl={ctrl} restoreBanner={<SafeShellBanner crashed onRestore={handleRestoreGameUi} />} />}
           >
             <CustomMatchPage controller={replayMatchController} />
           </GameErrorBoundary>
@@ -156,10 +163,15 @@ export function Replay({ matchId }: { matchId: string }) {
     );
   }
 
-  return <ShellReplay ctrl={ctrl} />;
+  return (
+    <ShellReplay
+      ctrl={ctrl}
+      restoreBanner={canRestoreGameUi ? <SafeShellBanner crashed={crashed} onRestore={handleRestoreGameUi} /> : null}
+    />
+  );
 }
 
-function ShellReplay({ ctrl }: { ctrl: WebReplayController }) {
+function ShellReplay({ ctrl, restoreBanner }: { ctrl: WebReplayController; restoreBanner?: ReactNode }) {
   const { data, client, locale, t, replay, tableProps } = ctrl;
   if (!client || !data || !tableProps) return null;
   const Table = client.Table;
@@ -185,6 +197,7 @@ function ShellReplay({ ctrl }: { ctrl: WebReplayController }) {
           </Link>
         </div>
       </div>
+      {restoreBanner}
       {replay.suspensions.length > 0 && (
         <div className="notice" data-testid="replay-suspensions">
           <span>{t('replay.suspensions', { n: replay.suspensions.length })}</span>

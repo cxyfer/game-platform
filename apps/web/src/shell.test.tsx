@@ -12,6 +12,8 @@ type ResultsDialogMod = typeof import('./components/ResultsDialog');
 type ChatPanelMod = typeof import('./components/ChatPanel');
 type MatchMod = typeof import('./pages/Match');
 type RoomMod = typeof import('./pages/Room');
+type ReplayMod = typeof import('./pages/Replay');
+type SafetyPillMod = typeof import('./components/PlatformSafetyPill');
 type ErrorBoundaryMod = typeof import('./components/GameErrorBoundary');
 type HomeMod = typeof import('./pages/Home');
 type PlatformHomeMod = typeof import('./pages/PlatformHome');
@@ -28,6 +30,8 @@ let ResultsDialogMod: ResultsDialogMod;
 let ChatPanelMod: ChatPanelMod;
 let MatchMod: MatchMod;
 let RoomMod: RoomMod;
+let ReplayMod: ReplayMod;
+let SafetyPillMod: SafetyPillMod;
 let ErrorBoundaryMod: ErrorBoundaryMod;
 let HomeMod: HomeMod;
 let PlatformHomeMod: PlatformHomeMod;
@@ -52,6 +56,8 @@ beforeAll(async () => {
   ChatPanelMod = await import('./components/ChatPanel');
   MatchMod = await import('./pages/Match');
   RoomMod = await import('./pages/Room');
+  ReplayMod = await import('./pages/Replay');
+  SafetyPillMod = await import('./components/PlatformSafetyPill');
   ErrorBoundaryMod = await import('./components/GameErrorBoundary');
   HomeMod = await import('./pages/Home');
   PlatformHomeMod = await import('./pages/PlatformHome');
@@ -725,5 +731,156 @@ describe('SDK 6.1 三階 UI Presets（shell / immersive / custom）、ErrorBound
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it('supports full round-trip between custom/immersive UI and safe platform shell for Room, Match, and Replay', () => {
+    registerMockGame('custom-toggle', {
+      ui: {
+        preset: 'custom',
+        RoomPage: ({ controller }) => <div data-testid="custom-room-page">room:{controller.room.code}</div>,
+        MatchPage: ({ controller }) => <div data-testid="custom-match-page">mode:{controller.mode}</div>,
+      },
+    });
+    const room = makeRoom('custom-toggle', 'waiting');
+    setBaseStore([{ id: 'custom-toggle', rulesVersion: '1', rulesets: [{ id: 'custom-toggle/1', family: 'c', nameKey: 'custom-toggle.name', seats: { min: 2, max: 4 }, rankedEligible: false }], playerFields: [], statKeys: [], season: null, external: null }]);
+    storeMod.setState({ room, match: null, end: null, forceShell: false, fullbleed: true, locale: 'zh-TW' });
+
+    const client = gamesMod.GAME_CLIENTS['custom-toggle']!;
+    const makeReplayCtrl = (gameId: string): import('./controllers').WebReplayController => {
+      const c = gamesMod.GAME_CLIENTS[gameId]!;
+      const noop = () => undefined;
+      return {
+        status: 'ready',
+        data: {
+          matchId: 'm1',
+          gameId,
+          rulesetId: `${gameId}/1`,
+          rulesVersion: '1',
+          status: 'finished',
+          seed: '',
+          options: {},
+          seatCount: 2,
+          seatInit: [{ attributes: {} }, { attributes: {} }],
+          outcome: null,
+          seats: [
+            { seat: 0, userId: 'u1', name: 'Alice', bot: null },
+            { seat: 1, userId: 'u2', name: 'Bob', bot: null },
+          ],
+          commands: [],
+          suspensions: [],
+        },
+        client: c,
+        stylesReady: true,
+        locale: storeMod.getState().locale,
+        t: (k) => k,
+        replay: {
+          step: 0,
+          maxStep: 0,
+          playing: false,
+          speed: 1,
+          viewerKey: 'omniscient',
+          viewerOptions: [{ value: 'omniscient', label: 'Omniscient' }],
+          suspensions: [],
+          seek: noop,
+          first: noop,
+          prev: noop,
+          next: noop,
+          last: noop,
+          togglePlay: noop,
+          setSpeed: noop,
+          setViewerKey: noop,
+        },
+        tableProps: {
+          view: {},
+          viewer: { kind: 'omniscient' },
+          legal: [],
+          pending: [],
+          deadlines: {},
+          banks: {},
+          events: [],
+          eventSeq: 0,
+          queued: null,
+          seats: [
+            { seat: 0, userId: 'u1', name: 'Alice', bot: null, connected: true, autopilot: false, left: false },
+            { seat: 1, userId: 'u2', name: 'Bob', bot: null, connected: true, autopilot: false, left: false },
+          ],
+          locale: storeMod.getState().locale,
+          t: (k) => k,
+          serverNow: Date.now,
+          send: async () => ({ ok: false as const, messageKey: 'replay.readonly' }),
+          mode: 'replay',
+        },
+      };
+    };
+
+    // 1. Initial custom mode: Room, Match, Replay all render custom UI without restore banner
+    expect(renderToStaticMarkup(<RoomMod.RoomPage roomId="r1" />)).toContain('data-testid="custom-room-page"');
+    expect(renderToStaticMarkup(<RoomMod.RoomPage roomId="r1" />)).not.toContain('data-testid="safe-shell-banner"');
+    expect(renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('custom-toggle', 'playing')} match={makeMatch('custom-toggle')} end={null} onDismissEnd={() => undefined} />)).toContain('data-testid="custom-match-page"');
+    expect(renderToStaticMarkup(<ReplayMod.ReplayView matchId="m1" ctrl={makeReplayCtrl('custom-toggle')} />)).toContain('data-testid="custom-match-page"');
+    expect(client.ui?.preset).toBe('custom');
+
+    // 2. Click "Switch to safe platform UI" -> forceShell: true, fullbleed: false -> shell UI + restore banner shown
+    SafetyPillMod.switchToSafeShell();
+    expect(storeMod.getState().forceShell).toBe(true);
+    expect(storeMod.getState().fullbleed).toBe(false);
+
+    const safeRoomZh = renderToStaticMarkup(<RoomMod.RoomPage roomId="r1" />);
+    expect(safeRoomZh).toContain('class="page room"');
+    expect(safeRoomZh).not.toContain('data-testid="custom-room-page"');
+    expect(safeRoomZh).toContain('data-testid="safe-shell-banner"');
+    expect(safeRoomZh).toContain('data-testid="safety-restore-game-ui"');
+    expect(safeRoomZh).toContain('切換回完整遊戲介面');
+
+    const safeMatchZh = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('custom-toggle', 'playing')} match={makeMatch('custom-toggle')} end={null} onDismissEnd={() => undefined} />);
+    expect(safeMatchZh).toContain('class="match__bar"');
+    expect(safeMatchZh).not.toContain('data-testid="custom-match-page"');
+    expect(safeMatchZh).toContain('data-testid="safe-shell-banner"');
+    expect(safeMatchZh).toContain('data-testid="safety-restore-game-ui"');
+
+    const safeReplayZh = renderToStaticMarkup(<ReplayMod.ReplayView matchId="m1" ctrl={makeReplayCtrl('custom-toggle')} />);
+    expect(safeReplayZh).toContain('class="match replay"');
+    expect(safeReplayZh).not.toContain('data-testid="custom-match-page"');
+    expect(safeReplayZh).toContain('data-testid="safe-shell-banner"');
+    expect(safeReplayZh).toContain('data-testid="safety-restore-game-ui"');
+
+    // Verify English i18n labels on restore banner
+    storeMod.setState({ locale: 'en' });
+    const safeMatchEn = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('custom-toggle', 'playing')} match={makeMatch('custom-toggle')} end={null} onDismissEnd={() => undefined} />);
+    expect(safeMatchEn).toContain('Currently using the safe platform UI');
+    expect(safeMatchEn).toContain('Switch back to full game UI');
+
+    // 3. Click "Switch back to full game UI" -> forceShell: false -> restores custom UI on Room, Match, Replay
+    const resetCrash = vi.fn();
+    SafetyPillMod.restoreFullGameUi(resetCrash);
+    expect(resetCrash).toHaveBeenCalledTimes(1);
+    expect(storeMod.getState().forceShell).toBe(false);
+
+    const restoredRoom = renderToStaticMarkup(<RoomMod.RoomPage roomId="r1" />);
+    expect(restoredRoom).toContain('data-testid="custom-room-page"');
+    expect(restoredRoom).not.toContain('data-testid="safe-shell-banner"');
+
+    const restoredMatch = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('custom-toggle', 'playing')} match={makeMatch('custom-toggle')} end={null} onDismissEnd={() => undefined} />);
+    expect(restoredMatch).toContain('data-testid="custom-match-page"');
+    expect(restoredMatch).not.toContain('data-testid="safe-shell-banner"');
+
+    const restoredReplay = renderToStaticMarkup(<ReplayMod.ReplayView matchId="m1" ctrl={makeReplayCtrl('custom-toggle')} />);
+    expect(restoredReplay).toContain('data-testid="custom-match-page"');
+    expect(restoredReplay).not.toContain('data-testid="safe-shell-banner"');
+
+    // 4. Immersive preset also shows restore banner when forceShell is active, while shell preset never does
+    registerMockGame('imm-toggle', { ui: { preset: 'immersive' } });
+    registerMockGame('plain-shell', {});
+    storeMod.setState({ forceShell: true, locale: 'zh-TW' });
+    const immSafe = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('imm-toggle', 'playing')} match={makeMatch('imm-toggle')} end={null} onDismissEnd={() => undefined} />);
+    expect(immSafe).toContain('data-testid="safe-shell-banner"');
+    const shellSafe = renderToStaticMarkup(<MatchMod.MatchView room={makeRoom('plain-shell', 'playing')} match={makeMatch('plain-shell')} end={null} onDismissEnd={() => undefined} />);
+    expect(shellSafe).not.toContain('data-testid="safe-shell-banner"');
+
+    // 5. Crashed fallback banner shows danger tone and error copy
+    const crashedBanner = renderToStaticMarkup(<SafetyPillMod.SafeShellBanner crashed onRestore={() => undefined} />);
+    expect(crashedBanner).toContain('notice--danger');
+    expect(crashedBanner).toContain('自訂遊戲介面發生錯誤，已切換至安全平台介面');
+    storeMod.setState({ forceShell: false });
   });
 });
