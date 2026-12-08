@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 驗證 Dockerfile 指定 target 的容器是否正常運作：
 #   - /healthz 回應正常（ok: true），並確認回傳的 version 與預期一致
-#   - bundled：/api/config 的遊戲清單包含驗證遊戲 sample；platform：遊戲清單為空
+#   - bundled：/api/config 的遊戲清單包含內建四款遊戲（big-two,mahjong,mini-bridge,sample）；platform：遊戲清單為空
 #
 # 用法：
 #   scripts/docker-smoke.sh <platform|bundled>                                  # 本機建置並測試（CI docker job 用）
@@ -84,11 +84,11 @@ if [ -n "$expected_version" ] && [ "$actual_version" != "$expected_version" ]; t
   exit 1
 fi
 
-games="$(curl -fsS "http://127.0.0.1:$port/api/config" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).games.map(g=>g.id).join(',')))")"
+games="$(curl -fsS "http://127.0.0.1:$port/api/config" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).games.map(g=>g.id).sort().join(',')))")"
 if [ "$target" = bundled ]; then
-  [ "$games" = "sample" ] || {
+  [ "$games" = "big-two,mahjong,mini-bridge,sample" ] || {
     docker logs "$name" >&2 || true
-    echo "✗ bundled 的遊戲清單應該是 sample，實際：[$games]" >&2
+    echo "✗ bundled 的遊戲清單應該是 big-two,mahjong,mini-bridge,sample，實際：[$games]" >&2
     exit 1
   }
 else

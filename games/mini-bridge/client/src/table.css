@@ -1,0 +1,249 @@
+/* 迷你橋牌專屬樣式：嚴格使用 .mb-* 命名空間，並沿用 @platform/ui-kit/tokens.css 變數 */
+.mb-table {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  color: var(--text-on-ink);
+}
+
+.mb-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--ink-800);
+}
+
+.mb-banner__group,
+.mb-banner__tricks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.mb-banner__hcp,
+.mb-banner__progress {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text-on-ink-muted);
+}
+
+.mb-trick-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: var(--hairline);
+  background: var(--ink-900);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}
+
+.mb-trick-pill.is-declaring {
+  border-color: var(--brass-500);
+  color: var(--brass-300);
+}
+
+.mb-trick-area {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  min-height: 92px;
+}
+
+.mb-trick-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.mb-trick-card__seat {
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+.mb-last-trick {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+.mb-contract-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--brass-500);
+  background: var(--ink-800);
+  box-shadow: var(--glow-brass);
+}
+
+.mb-contract-panel__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-md);
+  color: var(--brass-300);
+}
+
+.mb-contract-panel__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.mb-contract-panel__label {
+  font-size: var(--fs-sm);
+  color: var(--text-on-ink-muted);
+}
+
+.mb-contract-panel__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.mb-choice-btn {
+  min-width: var(--tap, 44px);
+  min-height: var(--tap, 44px);
+  padding: var(--sp-1) var(--sp-3);
+  border: var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--ink-900);
+  color: var(--text-on-ink);
+  font-family: var(--font-body);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+
+.mb-choice-btn:hover {
+  border-color: var(--brass-500);
+}
+
+.mb-choice-btn.is-selected {
+  border-color: var(--brass-500);
+  background: var(--ink-700);
+  color: var(--brass-300);
+  box-shadow: var(--glow-brass);
+}
+
+.mb-contract-panel__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.mb-dummy-zone,
+.mb-own-zone,
+.mb-omniscient {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border: var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--ink-800);
+}
+
+.mb-dummy-zone.is-active {
+  border-color: var(--brass-500);
+  box-shadow: var(--glow-brass);
+}
+
+.mb-zone-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.mb-zone-head h3,
+.mb-omniscient h3 {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-on-ink-muted);
+}
+
+.mb-zone-note {
+  font-size: var(--fs-xs);
+  color: var(--brass-300);
+}
+
+.mb-omniscient__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sp-2);
+}
+
+.mb-omniscient__seat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.mb-omniscient__name {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+.mb-help {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.mb-help__section h2 {
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-md);
+}
+
+.mb-help__section p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.mb-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-3);
+}
+
+.mb-results__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.mb-results__meta,
+.mb-results__breakdown,
+.mb-results__headline {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.mb-results__breakdown {
+  font-family: var(--font-mono);
+  color: var(--brass-300);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mb-choice-btn {
+    transition: none;
+  }
+}
+
+:root.reduce-motion .mb-choice-btn {
+  transition: none;
+}

@@ -2225,7 +2225,7 @@ describe('外接遊戲的註冊（EXT-01）', () => {
     writeFileSync(file, JSON.stringify([descriptor, { ...descriptor, id: 'broken', secretEnv: 'EXT_MISSING' }]));
     const { base } = await boot('sqlite::memory:', { EXTERNAL_GAMES_FILE: file, EXT_SECRET_ARENA: 'x'.repeat(40) });
     const cfg = (await new Client(base).req('GET', '/api/config')).json as { games: Array<{ id: string; external: { playUrl: string; messages: Record<string, Record<string, string>> } | null; rulesets: Array<{ rankedEligible: boolean }> }> };
-    expect(cfg.games.map((g) => g.id).sort()).toEqual(['arena', 'sample']);
+    expect(cfg.games.map((g) => g.id).sort()).toEqual(['arena', 'big-two', 'mahjong', 'mini-bridge', 'sample']);
     const arena = cfg.games.find((g) => g.id === 'arena')!;
     expect(arena.external).toEqual({ playUrl: 'http://127.0.0.1:9/play', messages: descriptor.messages });
     expect(arena.rulesets.every((r) => !r.rankedEligible)).toBe(true);

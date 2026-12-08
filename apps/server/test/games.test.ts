@@ -1,11 +1,13 @@
 // 遊戲套件載入（ADR-0005、GAME_MODULE §9）：用一款純 JS 的玩具遊戲模擬「平台以外建置的遊戲套件」
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { silentLogger, type Logger } from '@platform/core';
 import { SDK_VERSION, resumeLevelOf } from '@platform/game-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildGamePackage } from '../../../packages/game-build/src/index';
 import { createPlatformServer, type PlatformServer } from '../src/app';
 import { loadConfig } from '../src/config';
 import { buildRegistry, checkServerEntry, loadGames } from '../src/games';
@@ -126,8 +128,8 @@ describe('遊戲套件載入（ADR-0005）', () => {
     expect(await loadGames({ production: true }, log)).toEqual([]);
     expect(lines.some((l) => l.level === 'warn' && /GAMES_DIR/.test(l.msg))).toBe(true);
     const dev = await loadGames({ production: false }, silentLogger);
-    expect(dev.map((g) => g.id)).toEqual(['sample']);
-    expect(dev[0]!.client).toBeNull();
+    expect(dev.map((g) => g.id)).toEqual(['sample', 'big-two', 'mini-bridge', 'mahjong']);
+    expect(dev.every((g) => g.client === null)).toBe(true);
     expect(await loadGames({ gamesDir: join(tmp(), 'missing'), production: true }, silentLogger)).toEqual([]);
   });
 
@@ -581,4 +583,104 @@ describe('[PKG-06][RATE-03a][RATE-03b][RATE-03c] 多遊戲外殼：樣式不預�
     expect(nextRes.status).toBe(400);
     expect((await nextRes.json()) as { error: string }).toMatchObject({ error: 'ranked-ruleset' });
   });
+});
+
+describe('多款範例牌桌遊戲並存整合（CARDKIT-12）', () => {
+  const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
+
+  it('[CARDKIT-12] 開發模式載入四款內建遊戲且 sample 維持於第 0 位，/api/config 回傳完整四款遊戲、規則組與賽季', async () => {
+    const dev = await loadGames({ production: false }, silentLogger);
+    expect(dev.map((g) => g.id)).toEqual(['sample', 'big-two', 'mini-bridge', 'mahjong']);
+    for (const id of ['big-two', 'mini-bridge', 'mahjong']) {
+      const g = dev.find((x) => x.id === id)!;
+      expect(g.entry.modules.every((m) => m.module.resume === 'suspend')).toBe(true);
+    }
+
+    const config = loadConfig({ NODE_ENV: 'test', DATABASE_URL: 'sqlite::memory:', PUBLIC_ORIGIN: ORIGIN, BOT_WORKERS: '0' });
+    const server = await createPlatformServer({ config, log: silentLogger, mailer: null });
+    servers.push(server);
+    const base = `http://127.0.0.1:${await server.listen(0, '127.0.0.1')}`;
+
+    const cfg = (await (await fetch(`${base}/api/config`)).json()) as {
+      games: Array<{
+        id: string;
+        external: unknown;
+        season: { id: string; name: string } | null;
+        rulesets: Array<{ id: string }>;
+      }>;
+    };
+    expect(cfg.games[0]?.id).toBe('sample');
+    expect(cfg.games.map((g) => g.id)).toEqual(['sample', 'big-two', 'mini-bridge', 'mahjong']);
+    const byId = Object.fromEntries(cfg.games.map((g) => [g.id, g]));
+    expect(byId['sample']!.rulesets.map((r) => r.id)).toEqual(['sample/solo@1', 'sample/teams@1']);
+    expect(byId['big-two']!.rulesets.map((r) => r.id)).toEqual(['big-two/classic@1']);
+    expect(byId['mini-bridge']!.rulesets.map((r) => r.id)).toEqual(['mini-bridge/single@1']);
+    expect(byId['mahjong']!.rulesets.map((r) => r.id)).toEqual(['mahjong/tw16@1', 'mahjong/jp13@1']);
+    for (const id of ['sample', 'big-two', 'mini-bridge', 'mahjong']) {
+      expect(byId[id]!.external).toBeNull();
+      expect(byId[id]!.season).toEqual({ id: `${id}:s1`, name: 'S1' });
+    }
+  });
+
+  it('[CARDKIT-12] 四款遊戲套件皆建置為格式版本 6、具獨立樣式資產且首頁不預載樣式表', async () => {
+    const gamesDir = tmp();
+    const expectedIds = ['big-two', 'mahjong', 'mini-bridge', 'sample'] as const;
+    const expectedPrefixes: Record<(typeof expectedIds)[number], string> = {
+      'big-two': '.b2-',
+      mahjong: '.mj-',
+      'mini-bridge': '.mb-',
+      sample: '.sm-',
+    };
+
+    for (const id of expectedIds) {
+      const bundleRoot = join(REPO_ROOT, 'games', id, 'bundle');
+      const pkg = JSON.parse(readFileSync(join(bundleRoot, 'package.json'), 'utf8')) as { version: string };
+      const manifest = await buildGamePackage({
+        id,
+        version: pkg.version,
+        server: join(bundleRoot, 'src', 'server.ts'),
+        client: join(bundleRoot, 'src', 'client.ts'),
+        outDir: gamesDir,
+      });
+      expect(manifest.format).toBe(SDK_VERSION);
+      expect(manifest.id).toBe(id);
+      expect(manifest.client.styles.length).toBeGreaterThan(0);
+    }
+
+    const web = tmp();
+    writeFileSync(join(web, 'index.html'), '<!doctype html><html><head><title>t</title></head><body></body></html>');
+    const config = loadConfig({ NODE_ENV: 'test', DATABASE_URL: 'sqlite::memory:', PUBLIC_ORIGIN: ORIGIN, BOT_WORKERS: '0', WEB_DIST: web, GAMES_DIR: gamesDir });
+    const server = await createPlatformServer({ config, log: silentLogger, mailer: null });
+    servers.push(server);
+    const base = `http://127.0.0.1:${await server.listen(0, '127.0.0.1')}`;
+
+    const html = await (await fetch(`${base}/`)).text();
+    // 首頁不預載任何遊戲樣式表（按遊戲掛載隔離）
+    expect(html).not.toContain('<link rel="stylesheet"');
+    const rawList = html.match(/<script type="application\/json" id="platform-games">(.*?)<\/script>/)?.[1];
+    const assets = JSON.parse(rawList!) as Array<{ id: string; script: string; styles: string[] }>;
+    expect(assets.map((a) => a.id)).toEqual([...expectedIds]);
+
+    for (const asset of assets) {
+      expect(asset.styles.length).toBeGreaterThan(0);
+      const cssParts = await Promise.all(
+        asset.styles.map(async (href) => {
+          const res = await fetch(`${base}${href}`);
+          expect(res.status, href).toBe(200);
+          return res.text();
+        }),
+      );
+      const css = cssParts.join('\n');
+      const ownPrefix = expectedPrefixes[asset.id as (typeof expectedIds)[number]];
+      expect(css).toContain(ownPrefix);
+      for (const [otherId, otherPrefix] of Object.entries(expectedPrefixes)) {
+        if (otherId !== asset.id) {
+          expect(css, `${asset.id} CSS 不應包含 ${otherId} 前綴 ${otherPrefix}`).not.toContain(otherPrefix);
+        }
+      }
+    }
+
+    const cfg = (await (await fetch(`${base}/api/config`)).json()) as { games: Array<{ id: string }> };
+    expect(cfg.games.map((g) => g.id)).toEqual([...expectedIds]);
+  }, 60_000);
 });

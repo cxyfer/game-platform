@@ -1,0 +1,29 @@
+{
+  "name": "@big-two/bundle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./meta": "./src/meta.ts",
+    "./server": "./src/server.ts",
+    "./client": "./src/client.ts"
+  },
+  "scripts": {
+    "build": "tsx scripts/build.ts"
+  },
+  "dependencies": {
+    "@big-two/bots": "workspace:*",
+    "@big-two/client": "workspace:*",
+    "@big-two/rules": "workspace:*",
+    "@platform/card-game-kit": "workspace:*",
+    "@platform/game-sdk": "workspace:*",
+    "@platform/ui-kit": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@platform/game-build": "workspace:*",
+    "react": "19.3.1"
+  }
+}

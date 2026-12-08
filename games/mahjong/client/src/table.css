@@ -1,0 +1,216 @@
+/* 麻將牌桌樣式：嚴格使用 .mj-* 命名空間，並僅引用 @platform/ui-kit/tokens.css 設計變數 */
+.mj-table {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  color: var(--text-on-ink);
+}
+
+.mj-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-md);
+  border: var(--hairline);
+  background: var(--ink-800);
+  font-size: var(--fs-sm);
+}
+
+.mj-meta-item {
+  font-family: var(--font-mono);
+  color: var(--text-on-ink-muted);
+}
+
+.mj-dora {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+  padding: 2px var(--sp-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--brass-700);
+  background: var(--ink-900);
+}
+
+.mj-dora__label {
+  font-size: var(--fs-xs);
+  color: var(--brass-300);
+  font-weight: 700;
+}
+
+.mj-dora__target {
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+.mj-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sp-2);
+}
+
+.mj-lane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border-radius: var(--radius-md);
+  border: var(--hairline);
+  background: var(--ink-900);
+  transition: border-color 140ms var(--ease-out);
+}
+
+.mj-lane.is-turn {
+  border-color: var(--brass-500);
+  box-shadow: var(--glow-brass);
+}
+
+.mj-lane__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: var(--fs-xs);
+}
+
+.mj-lane__name {
+  font-weight: 700;
+  color: var(--text-on-ink);
+}
+
+.mj-lane__melds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.mj-meld {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--ink-800);
+  border: var(--hairline);
+}
+
+.mj-meld__tag {
+  font-size: 0.65rem;
+  color: var(--text-on-ink-muted);
+  padding-left: 2px;
+}
+
+.mj-lane__river {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 46px;
+}
+
+.mj-window-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-1);
+}
+
+.mj-hand-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  border-radius: var(--radius-md);
+  border: var(--hairline);
+  background: var(--ink-800);
+}
+
+.mj-waits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+}
+
+.mj-omni {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.mj-omni__seat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  border-radius: var(--radius-md);
+  border: var(--hairline);
+  background: var(--ink-900);
+}
+
+.mj-omni__name {
+  font-size: var(--fs-xs);
+  color: var(--text-on-ink-muted);
+}
+
+.mj-help {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.mj-help__section h2 {
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-md);
+  color: var(--brass-300);
+}
+
+.mj-help__section p {
+  margin: 0;
+  line-height: 1.6;
+  color: var(--text-on-ink);
+}
+
+.mj-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+
+.mj-results__summary {
+  margin: 0;
+  font-weight: 700;
+  color: var(--brass-300);
+}
+
+.mj-results__headline,
+.mj-results__tenpai {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-on-ink);
+}
+
+.mj-results__hand {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.mj-results__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mj-lane {
+    transition: none;
+  }
+}
+
+:root.reduce-motion .mj-lane {
+  transition: none;
+}

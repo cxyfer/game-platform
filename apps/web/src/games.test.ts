@@ -6,6 +6,7 @@ import type { GameModule } from '@platform/game-sdk';
 import { timerFraction, type GameClientModule } from '@platform/ui-kit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatGameStat, GAME_CLIENTS, GAME_RULES, hasGameStyles, legalCommands, loadGames, mountGameStyles, pickGame, preloadGame, rankedGames, registerGame, registerGameStyles, unmountGameStyles } from './games';
+import { DEV_GAMES } from './dev-games';
 
 const dummyRules = (id: string): GameModule<unknown, unknown, unknown, unknown> => ({
   id,
@@ -232,5 +233,76 @@ describe('多遊戲與零遊戲選擇輔助', () => {
         { id: 'mixed', rulesets: [{ rankedEligible: false }, { rankedEligible: true }] },
       ]).map((g) => g.id),
     ).toEqual(['mixed']);
+  });
+
+  it('[CARDKIT-12] 前端 DEV_GAMES 同時註冊四款範例遊戲且 sample 位於第 0 位，雙語鍵完整且樣式按遊戲隔離掛載與卸載', async () => {
+    expect(DEV_GAMES.map((g) => g.client.id)).toEqual(['sample', 'big-two', 'mini-bridge', 'mahjong']);
+
+    for (const entry of DEV_GAMES) {
+      const { client } = entry;
+      expect(typeof client.Table).toBe('function');
+      expect(typeof client.RulesHelp).toBe('function');
+      const zhKeys = Object.keys(client.messages['zh-TW']).sort();
+      const enKeys = Object.keys(client.messages.en).sort();
+      expect(zhKeys.length).toBeGreaterThan(0);
+      expect(enKeys).toEqual(zhKeys);
+      expect(zhKeys.every((k) => k.startsWith(`${client.id}.`))).toBe(true);
+    }
+
+    const headLinks: Array<{ rel: string; href: string; dataset: Record<string, string>; remove: () => void }> = [];
+    const fakeDocument = {
+      createElement: () => {
+        const listeners: Record<string, Array<() => void>> = {};
+        const el = {
+          rel: '',
+          href: '',
+          dataset: {} as Record<string, string>,
+          sheet: null as unknown,
+          addEventListener: (ev: string, fn: () => void) => {
+            (listeners[ev] ??= []).push(fn);
+          },
+          remove: () => {
+            const idx = headLinks.indexOf(el);
+            if (idx >= 0) headLinks.splice(idx, 1);
+          },
+          _emitLoad: () => {
+            el.sheet = {};
+            for (const fn of listeners.load ?? []) fn();
+          },
+        };
+        return el;
+      },
+      querySelector: (sel: string) => {
+        const gid = sel.match(/data-game-style="([^"]+)"/)?.[1];
+        const href = sel.match(/href="([^"]+)"/)?.[1];
+        return headLinks.find((l) => (!gid || l.dataset.gameStyle === gid) && (!href || l.href === href)) ?? null;
+      },
+      querySelectorAll: (sel: string) => {
+        const gid = sel.match(/data-game-style="([^"]+)"/)?.[1];
+        return headLinks.filter((l) => !gid || l.dataset.gameStyle === gid);
+      },
+      head: {
+        append: (el: (typeof headLinks)[number] & { _emitLoad?: () => void }) => {
+          headLinks.push(el);
+          el._emitLoad?.();
+        },
+      },
+    };
+    vi.stubGlobal('CSS', { escape: (s: string) => s });
+    vi.stubGlobal('document', fakeDocument);
+
+    const gameIds = ['sample', 'big-two', 'mini-bridge', 'mahjong'] as const;
+    for (const id of gameIds) {
+      createdIds.push(id);
+      registerGameStyles(id, [`/games/${id}/client.css`]);
+    }
+    expect(headLinks).toEqual([]);
+
+    for (const id of gameIds) {
+      await mountGameStyles(id);
+      expect(headLinks.map((l) => [l.dataset.gameStyle, l.href])).toEqual([[id, `/games/${id}/client.css`]]);
+      unmountGameStyles(id);
+      expect(headLinks).toEqual([]);
+    }
   });
 });

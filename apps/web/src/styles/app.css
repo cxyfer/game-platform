@@ -51,6 +51,9 @@ h3 {
 a {
   color: var(--brass-300);
 }
+a.uk-btn {
+  text-decoration: none;
+}
 button {
   font: inherit;
 }
@@ -493,10 +496,96 @@ td.num {
 .game-list__main p {
   margin: 0 0 var(--sp-2);
 }
-.hero__links {
-  position: relative;
-  z-index: 1;
+.game-list__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+.hero:has(+ .game-subnav) {
+  margin-bottom: var(--sp-3);
+}
+/* 單款遊戲子導覽（遊戲大廳／遊戲規則／排行榜） */
+.game-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0 0 var(--sp-4);
+  border-bottom: var(--hairline);
+}
+.game-subnav__item {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: var(--sp-2) var(--sp-4);
+  color: var(--text-on-ink-muted);
+  text-decoration: none;
+  font-weight: 600;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: color 120ms, border-color 120ms, background 120ms;
+}
+.game-subnav__item:hover {
+  color: var(--text-on-ink);
+  background: rgba(176, 138, 62, 0.06);
+}
+.game-subnav__item.is-on {
+  color: var(--brass-300);
+  border-bottom-color: var(--brass-500);
+}
+/* 多遊戲切換分頁（排行榜與 /rules 共用） */
+.game-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-4);
+}
+.game-tabs__tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: var(--sp-1) var(--sp-4);
+  border: 1px solid var(--ink-600);
+  border-radius: 999px;
+  background: var(--ink-900);
+  color: var(--text-on-ink-muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms, color 120ms, border-color 120ms;
+}
+.game-tabs__tab:hover {
+  color: var(--text-on-ink);
+  border-color: var(--brass-700);
+  background: rgba(176, 138, 62, 0.08);
+}
+.game-tabs__tab.is-on {
+  background: var(--brass-500);
+  color: var(--ink-950);
+  border-color: var(--brass-300);
+  font-weight: 700;
+}
+.leaderboard-section__hint {
   margin: var(--sp-3) 0 0;
+}
+@media (pointer: coarse) {
+  .game-tabs__tab {
+    min-height: var(--tap);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .game-subnav__item,
+  .game-tabs__tab {
+    transition: none;
+  }
+}
+:root.reduce-motion .game-subnav__item,
+:root.reduce-motion .game-tabs__tab {
+  transition: none;
 }
 
 .room-list {
@@ -1013,7 +1102,15 @@ td.num {
   max-width: 860px;
   margin: 0 auto;
 }
-
+.rules-head {
+  margin-bottom: var(--sp-3);
+}
+.rules-head h1 {
+  margin-bottom: var(--sp-1);
+}
+.rules-head p {
+  margin: 0;
+}
 
 /* ─── SDK 6.1: Full-bleed & Platform Overlay Primitives ─── */
 .app--fullbleed {

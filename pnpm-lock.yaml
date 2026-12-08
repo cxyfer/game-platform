@@ -78,6 +78,15 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@big-two/bundle':
+        specifier: workspace:*
+        version: link:../../games/big-two/bundle
+      '@mahjong/bundle':
+        specifier: workspace:*
+        version: link:../../games/mahjong/bundle
+      '@mini-bridge/bundle':
+        specifier: workspace:*
+        version: link:../../games/mini-bridge/bundle
       '@sample/bundle':
         specifier: workspace:*
         version: link:../../games/sample/bundle
@@ -130,6 +139,15 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
+      '@big-two/bundle':
+        specifier: workspace:*
+        version: link:../../games/big-two/bundle
+      '@mahjong/bundle':
+        specifier: workspace:*
+        version: link:../../games/mahjong/bundle
+      '@mini-bridge/bundle':
+        specifier: workspace:*
+        version: link:../../games/mini-bridge/bundle
       '@sample/bundle':
         specifier: workspace:*
         version: link:../../games/sample/bundle
@@ -142,6 +160,225 @@ importers:
       vite:
         specifier: 8.3.8
         version: 8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(tsx@4.23.15)
+
+  games/big-two/bots:
+    dependencies:
+      '@big-two/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+
+  games/big-two/bundle:
+    dependencies:
+      '@big-two/bots':
+        specifier: workspace:*
+        version: link:../bots
+      '@big-two/client':
+        specifier: workspace:*
+        version: link:../client
+      '@big-two/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      '@platform/ui-kit':
+        specifier: workspace:*
+        version: link:../../../packages/ui-kit
+    devDependencies:
+      '@platform/game-build':
+        specifier: workspace:*
+        version: link:../../../packages/game-build
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+
+  games/big-two/client:
+    dependencies:
+      '@big-two/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      '@platform/ui-kit':
+        specifier: workspace:*
+        version: link:../../../packages/ui-kit
+    devDependencies:
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+
+  games/big-two/rules:
+    dependencies:
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
+  games/mahjong/bots:
+    dependencies:
+      '@mahjong/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+
+  games/mahjong/bundle:
+    dependencies:
+      '@mahjong/bots':
+        specifier: workspace:*
+        version: link:../bots
+      '@mahjong/client':
+        specifier: workspace:*
+        version: link:../client
+      '@mahjong/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      '@platform/ui-kit':
+        specifier: workspace:*
+        version: link:../../../packages/ui-kit
+    devDependencies:
+      '@platform/game-build':
+        specifier: workspace:*
+        version: link:../../../packages/game-build
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+
+  games/mahjong/client:
+    dependencies:
+      '@mahjong/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      '@platform/ui-kit':
+        specifier: workspace:*
+        version: link:../../../packages/ui-kit
+    devDependencies:
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+
+  games/mahjong/rules:
+    dependencies:
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
+  games/mini-bridge/bots:
+    dependencies:
+      '@mini-bridge/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+
+  games/mini-bridge/bundle:
+    dependencies:
+      '@mini-bridge/bots':
+        specifier: workspace:*
+        version: link:../bots
+      '@mini-bridge/client':
+        specifier: workspace:*
+        version: link:../client
+      '@mini-bridge/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      '@platform/ui-kit':
+        specifier: workspace:*
+        version: link:../../../packages/ui-kit
+    devDependencies:
+      '@platform/game-build':
+        specifier: workspace:*
+        version: link:../../../packages/game-build
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+
+  games/mini-bridge/client:
+    dependencies:
+      '@mini-bridge/rules':
+        specifier: workspace:*
+        version: link:../rules
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      '@platform/ui-kit':
+        specifier: workspace:*
+        version: link:../../../packages/ui-kit
+    devDependencies:
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+
+  games/mini-bridge/rules:
+    dependencies:
+      '@platform/card-game-kit':
+        specifier: workspace:*
+        version: link:../../../packages/card-game-kit
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/game-sdk
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   games/sample/bots:
     dependencies:
@@ -201,6 +438,25 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+
+  packages/card-game-kit:
+    dependencies:
+      '@platform/game-sdk':
+        specifier: workspace:*
+        version: link:../game-sdk
+      '@platform/ui-kit':
+        specifier: workspace:*
+        version: link:../ui-kit
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
 
   packages/game-build:
     dependencies:

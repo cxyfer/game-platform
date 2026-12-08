@@ -15,6 +15,7 @@
     "build": "pnpm --filter @platform/web build && pnpm --filter @platform/server build && pnpm build:games",
     "build:games": "pnpm --filter \"./games/*/bundle\" build && node scripts/collect-games.mjs",
     "build:sdk": "node scripts/build-sdk-packages.mjs",
+    "new:card-game": "node scripts/create-card-game.mjs",
     "start": "node apps/server/dist/main.js",
     "e2e": "playwright test",
     "trace": "tsx scripts/traceability/check.ts",

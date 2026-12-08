@@ -1,15 +1,21 @@
 import type { PublicConfig } from '@platform/protocol';
 import { Badge, Panel } from '@platform/ui-kit';
+import { useState } from 'react';
 import { Greeting } from '../components/Greeting';
-import { GAME_CLIENTS } from '../games';
+import { GAME_CLIENTS, pickGame, rankedGames } from '../games';
 import { useT } from '../i18n';
 import { Link } from '../lib/router';
 import { useStore } from '../state/store';
+import { LeaderboardSection } from './Leaderboard';
 
-/** 平台首頁（D-PLAT-37）：列出安裝的遊戲，每款遊戲的大廳在 /<gameId> */
+/** 平台首頁（D-PLAT-37）：列出安裝的遊戲與可切換遊戲的排行榜，每款遊戲的大廳在 /<gameId> */
 export function PlatformHome() {
   const t = useT();
   const config = useStore((s) => s.config)!;
+  const ranked = rankedGames(config.games);
+  const [lbGameId, setLbGameId] = useState<string | null>(null);
+  const lbGame = pickGame(ranked, lbGameId);
+
   return (
     <div className="page home">
       <section className="hero">
@@ -31,6 +37,18 @@ export function PlatformHome() {
           </ul>
         )}
       </Panel>
+      {lbGame && (
+        <Panel
+          title={t('leaderboard.title')}
+          actions={
+            <Link to={`/leaderboard?gameId=${encodeURIComponent(lbGame.id)}`} className="uk-btn uk-btn--ghost uk-btn--sm">
+              {t('leaderboard.viewFull')}
+            </Link>
+          }
+        >
+          <LeaderboardSection embedded games={ranked} gameId={lbGame.id} onSelectGame={setLbGameId} />
+        </Panel>
+      )}
     </div>
   );
 }
@@ -52,9 +70,16 @@ function GameCard({ game }: { game: PublicConfig['games'][number] }) {
           <span className="muted small num">{t('home.seatsRange', { min, max })}</span>
         </div>
       </div>
-      <Link to={`/${game.id}`} className="uk-btn uk-btn--primary">
-        {t('home.enter')}
-      </Link>
+      <div className="game-list__actions">
+        {!game.external && (
+          <Link to={`/${game.id}/rules`} className="uk-btn uk-btn--secondary">
+            {t('home.rulesLink')}
+          </Link>
+        )}
+        <Link to={`/${game.id}`} className="uk-btn uk-btn--primary">
+          {t('home.enter')}
+        </Link>
+      </div>
     </li>
   );
 }

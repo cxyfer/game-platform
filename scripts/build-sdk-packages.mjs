@@ -22,6 +22,7 @@ const DEFAULT_VERSION = '6.1.0';
 const PACKAGE_MAP = {
   '@platform/game-sdk': `${SCOPE}/platform-game-sdk`,
   '@platform/ui-kit': `${SCOPE}/platform-ui-kit`,
+  '@platform/card-game-kit': `${SCOPE}/platform-card-game-kit`,
   '@platform/game-build': `${SCOPE}/platform-game-build`,
 };
 
@@ -48,6 +49,22 @@ const SPECS = [
       '.': { types: './dist/index.d.ts', import: './dist/index.js' },
       './tokens.css': './dist/tokens.css',
       './kit.css': './dist/kit.css',
+    },
+  },
+  {
+    dir: 'card-game-kit',
+    entries: {
+      index: 'index.ts',
+      'ui/index': 'ui/index.ts',
+      'testing/index': 'testing/index.ts',
+    },
+    platform: 'browser',
+    assets: ['ui.css'],
+    exports: {
+      '.': { types: './dist/index.d.ts', import: './dist/index.js' },
+      './ui': { types: './dist/ui/index.d.ts', import: './dist/ui/index.js' },
+      './ui.css': './dist/ui.css',
+      './testing': { types: './dist/testing/index.d.ts', import: './dist/testing/index.js' },
     },
   },
   {
@@ -169,7 +186,16 @@ function emitDeclarations(srcDir, distDir, outRoot, useBuiltSdk) {
     emitDeclarationOnly: true,
     rootDir: srcDir,
     outDir: distDir,
-    ...(useBuiltSdk ? { baseUrl: outRoot, paths: { '@platform/game-sdk': ['./game-sdk/dist/index.d.ts'] } } : {}),
+    ...(useBuiltSdk
+      ? {
+          baseUrl: outRoot,
+          paths: {
+            '@platform/game-sdk': ['./game-sdk/dist/index.d.ts'],
+            '@platform/game-sdk/testing': ['./game-sdk/dist/testing/index.d.ts'],
+            '@platform/ui-kit': ['./ui-kit/dist/index.d.ts'],
+          },
+        }
+      : {}),
   };
   const { options, errors } = ts.convertCompilerOptionsFromJson(rawOptions, REPO_ROOT);
   if (errors.length) {
