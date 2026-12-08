@@ -10,6 +10,44 @@ export interface SafetyReportTarget {
   name: string;
 }
 
+/** 切換至安全平台介面（停用 custom/immersive 全版面模式）。 */
+export function switchToSafeShell() {
+  setState({ forceShell: true, fullbleed: false });
+}
+
+/** 切換回遊戲原本宣告的完整介面（並可選擇重設錯誤狀態讓使用者重試）。 */
+export function restoreFullGameUi(onReset?: () => void) {
+  onReset?.();
+  setState({ forceShell: false });
+}
+
+/**
+ * 當支援 `'custom'` / `'immersive'` 介面的遊戲因使用者切換或錯誤而處於安全平台介面時，
+ * 於 `'shell'` 頂部顯示提示橫幅，讓使用者隨時一鍵切換回完整遊戲介面。
+ */
+export function SafeShellBanner({
+  crashed = false,
+  onRestore,
+}: {
+  crashed?: boolean;
+  onRestore: () => void;
+}) {
+  const t = useT();
+  return (
+    <div className={`notice${crashed ? ' notice--danger' : ''}`} role="status" data-testid="safe-shell-banner">
+      <span>{t(crashed ? 'platform.safety.crashedFallback' : 'platform.safety.safeShellActive')}</span>
+      <Button
+        size="sm"
+        variant="primary"
+        data-testid="safety-restore-game-ui"
+        onClick={onRestore}
+      >
+        {t('platform.safety.restoreGameUi')}
+      </Button>
+    </div>
+  );
+}
+
 /**
  * 不可隱藏的平台安全出口（SDK 6.1 `'custom'` 模式）：
  * 透過頂層 Portal 渲染於遊戲 React 子樹之外（`z-index: 2147483000`），
@@ -26,6 +64,7 @@ export function PlatformSafetyPill({
 }) {
   const t = useT();
   const conn = useStore((s) => s.conn);
+  const forceShell = useStore((s) => s.forceShell);
   const [expanded, setExpanded] = useState(false);
   const [reportTarget, setReportTarget] = useState<SafetyReportTarget | null>(null);
 
@@ -48,13 +87,17 @@ export function PlatformSafetyPill({
           <Button
             size="sm"
             variant="secondary"
-            data-testid="safety-switch-shell"
+            data-testid={forceShell ? 'safety-restore-game-ui' : 'safety-switch-shell'}
             onClick={() => {
               setExpanded(false);
-              setState({ forceShell: true, fullbleed: false });
+              if (forceShell) {
+                restoreFullGameUi();
+              } else {
+                switchToSafeShell();
+              }
             }}
           >
-            {t('platform.safety.safeShell')}
+            {t(forceShell ? 'platform.safety.restoreGameUi' : 'platform.safety.safeShell')}
           </Button>
           {reportTargets.length > 0 && (
             <div className="platform-safety-pill__reports">

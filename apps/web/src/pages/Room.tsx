@@ -1,9 +1,9 @@
 import type { RoomSeatState, RoomState } from '@platform/protocol';
 import { Badge, Button, Dialog, Drawer, Panel, PlatformHostContext, Spinner } from '@platform/ui-kit';
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChatPanel } from '../components/ChatPanel';
 import { GameErrorBoundary } from '../components/GameErrorBoundary';
-import { PlatformSafetyPill } from '../components/PlatformSafetyPill';
+import { PlatformSafetyPill, restoreFullGameUi, SafeShellBanner } from '../components/PlatformSafetyPill';
 import { PlayerFieldsForm } from '../components/PlayerFieldsForm';
 import { RoomSettingsForm } from '../components/RoomSettingsForm';
 import { useGameStyles, useRoomController, type WebRoomController } from '../controllers';
@@ -99,7 +99,8 @@ function WaitingRoom({ room }: { room: RoomState }) {
   const forceShell = useStore((s) => s.forceShell);
   const client = GAME_CLIENTS[room.settings.gameId];
   const ui = client?.ui;
-  const preset = forceShell ? 'shell' : (ui?.preset ?? 'shell');
+  const declaredPreset = ui?.preset ?? 'shell';
+  const preset = forceShell ? 'shell' : declaredPreset;
   const [crashed, setCrashed] = useState(false);
 
   useEffect(() => {
@@ -107,6 +108,8 @@ function WaitingRoom({ room }: { room: RoomState }) {
   }, [room.id]);
 
   const useCustomRoom = preset === 'custom' && !!ui?.RoomPage && !crashed;
+  const canRestoreGameUi = (declaredPreset === 'custom' || declaredPreset === 'immersive') && (forceShell || crashed);
+  const handleRestoreGameUi = () => restoreFullGameUi(() => setCrashed(false));
 
   useEffect(() => {
     setState({ fullbleed: useCustomRoom });
@@ -154,7 +157,7 @@ function WaitingRoom({ room }: { room: RoomState }) {
               setCrashed(true);
               setState({ fullbleed: false });
             }}
-            fallback={<ShellWaitingRoom ctrl={ctrl} useImmersiveSlots={false} />}
+            fallback={<ShellWaitingRoom ctrl={ctrl} useImmersiveSlots={false} restoreBanner={<SafeShellBanner crashed onRestore={handleRestoreGameUi} />} />}
           >
             <CustomRoomPage controller={ctrl} />
           </GameErrorBoundary>
@@ -167,13 +170,25 @@ function WaitingRoom({ room }: { room: RoomState }) {
   return (
     <PlatformHostContext.Provider value={hostValue}>
       <div style={themeStyle}>
-        <ShellWaitingRoom ctrl={ctrl} useImmersiveSlots={preset === 'immersive'} />
+        <ShellWaitingRoom
+          ctrl={ctrl}
+          useImmersiveSlots={preset === 'immersive'}
+          restoreBanner={canRestoreGameUi ? <SafeShellBanner crashed={crashed} onRestore={handleRestoreGameUi} /> : null}
+        />
       </div>
     </PlatformHostContext.Provider>
   );
 }
 
-function ShellWaitingRoom({ ctrl, useImmersiveSlots }: { ctrl: WebRoomController; useImmersiveSlots: boolean }) {
+function ShellWaitingRoom({
+  ctrl,
+  useImmersiveSlots,
+  restoreBanner,
+}: {
+  ctrl: WebRoomController;
+  useImmersiveSlots: boolean;
+  restoreBanner?: ReactNode;
+}) {
   const { room, t, config, isHost, selfSeat: mySeat, canRanked, game, currentRuleset: rs } = ctrl;
   const [chat, setChat] = useState(false);
   const ui = GAME_CLIENTS[room.settings.gameId]?.ui;
@@ -182,6 +197,7 @@ function ShellWaitingRoom({ ctrl, useImmersiveSlots }: { ctrl: WebRoomController
 
   return (
     <div className="page room">
+      {restoreBanner}
       <div className="room__head">
         <div>
           <h1 className="room__title">

@@ -12,10 +12,10 @@ import {
   type MatchController,
   type MatchEndInfo,
 } from '@platform/ui-kit';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ChatPanel, ReportDialog } from '../components/ChatPanel';
 import { GameErrorBoundary } from '../components/GameErrorBoundary';
-import { PlatformSafetyPill } from '../components/PlatformSafetyPill';
+import { PlatformSafetyPill, restoreFullGameUi, SafeShellBanner } from '../components/PlatformSafetyPill';
 import { ResultsDialog } from '../components/ResultsDialog';
 import { useMatchController, type WebMatchController } from '../controllers';
 import { setState, useStore, type MatchEnd, type MatchState } from '../state/store';
@@ -49,8 +49,11 @@ export function MatchView({
 
   const { t, locale, client, stylesReady, seated, suspend, chat, actions } = ctrl;
   const ui = client?.ui;
-  const preset = forceShell || crashed ? 'shell' : (ui?.preset ?? 'shell');
+  const declaredPreset = ui?.preset ?? 'shell';
+  const preset = forceShell || crashed ? 'shell' : declaredPreset;
   const isFullbleed = preset === 'immersive' || preset === 'custom';
+  const canRestoreGameUi = (declaredPreset === 'custom' || declaredPreset === 'immersive') && (forceShell || crashed);
+  const handleRestoreGameUi = () => restoreFullGameUi(() => setCrashed(false));
 
   useEffect(() => {
     setState({ fullbleed: isFullbleed });
@@ -231,6 +234,7 @@ export function MatchView({
                 }}
                 onOpenRules={() => setRulesOpen(true)}
                 onRequestLeave={() => (seated ? setLeaving(true) : actions.leave())}
+                restoreBanner={<SafeShellBanner crashed onRestore={handleRestoreGameUi} />}
               />
             }
           >
@@ -297,6 +301,7 @@ export function MatchView({
         }}
         onOpenRules={() => setRulesOpen(true)}
         onRequestLeave={() => (seated ? setLeaving(true) : actions.leave())}
+        restoreBanner={canRestoreGameUi ? <SafeShellBanner crashed={crashed} onRestore={handleRestoreGameUi} /> : null}
       />
       {sharedOverlays}
     </div>
@@ -309,12 +314,14 @@ function ShellMatchView({
   onOpenChat,
   onOpenRules,
   onRequestLeave,
+  restoreBanner,
 }: {
   ctrl: WebMatchController;
   chatOpen: boolean;
   onOpenChat: () => void;
   onOpenRules: () => void;
   onRequestLeave: () => void;
+  restoreBanner?: ReactNode;
 }) {
   const { t, locale, client, summary, seated, suspend, chat } = ctrl;
   if (!client) return null;
@@ -360,6 +367,7 @@ function ShellMatchView({
           </Button>
         </div>
       </div>
+      {restoreBanner}
       {suspend.canSuspend && proposal && (
         <div className="notice" role="status" data-testid="suspend-proposal">
           <span>{t('match.suspend.proposal', { name: suspend.nameOf(proposal.proposedBy), agreed: proposal.agreed.length, total: proposal.required.length })}</span>
