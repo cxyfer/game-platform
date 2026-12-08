@@ -39,6 +39,7 @@
 - 實測（變更 `sdk-v6-hosted-extensions`，2026-12-04）：ADDED 建立新 spec（`bot` 6 條，delta 的 `## Purpose` 被採用）正常；對既有的 `sdk`、`match` 用 ADDED 新增帶編號的需求，archive 合併正常（`sdk` 由 24 條變 35 條、`match` 由 44 條變 53 條，總計 +26 條），`## Purpose` 與 `## Requirements` 之間空行完整保留；這個變更沒有 MODIFIED。
 - 實測（變更 `platform-multi-game-shell`，2026-12-04）：ADDED 建立新 spec（`room` 18 條、`chat` 4 條，delta 的 `## Purpose` 被採用）正常；對既有的 `pkg`、`rate` 用 ADDED 新增帶編號的需求，archive 合併正常（`pkg` 由 5 條變 9 條、`rate` 由 11 條變 14 條，總計 +29 條），`## Purpose` 與 `## Requirements` 之間空行完整保留；這個變更沒有 MODIFIED。
 - 實測（變更 `bot-recheck-attempt`，2026-12-04）：首次使用帶編號標題的 MODIFIED（`SDK-12a`），archive 比對精準就地更新需求本文並附加上新增情境（無重複條目），`sdk` 條數維持 35 條不變，`## Purpose` 與 `## Requirements` 之間空行完整保留（`openspec validate --all --strict` 通過）。
+- 實測（變更 `add-card-game-template`，2026-12-09）：ADDED 建立新 spec（`cardkit` 24 條，delta 的 `## Purpose` 被採用）正常；對既有的 `pkg` 用 ADDED 新增 1 條帶編號的需求（`PKG-06d`，`pkg` 由 9 條變 10 條），總計 +25 條，`## Purpose` 與 `## Requirements` 之間空行完整保留（`openspec validate --all --strict` 13/13 與 `pnpm trace --base origin/main` 292/292 皆通過）；這個變更沒有 MODIFIED。
 
 ### 追溯
 
